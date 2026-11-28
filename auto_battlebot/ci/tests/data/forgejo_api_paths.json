@@ -1,0 +1,1179 @@
+{
+ "forgejo": "17.0.2+gitea-1.22.0",
+ "paths": {
+  "/actions/run": [
+   "get"
+  ],
+  "/activitypub/actor": [
+   "get"
+  ],
+  "/activitypub/actor/inbox": [
+   "post"
+  ],
+  "/activitypub/actor/outbox": [
+   "post"
+  ],
+  "/activitypub/repository-id/{repository-id}": [
+   "get"
+  ],
+  "/activitypub/repository-id/{repository-id}/inbox": [
+   "post"
+  ],
+  "/activitypub/repository-id/{repository-id}/outbox": [
+   "post"
+  ],
+  "/activitypub/user-id/{user-id}": [
+   "get"
+  ],
+  "/activitypub/user-id/{user-id}/activities/{activity-id}": [
+   "get"
+  ],
+  "/activitypub/user-id/{user-id}/activities/{activity-id}/activity": [
+   "get"
+  ],
+  "/activitypub/user-id/{user-id}/inbox": [
+   "post"
+  ],
+  "/activitypub/user-id/{user-id}/outbox": [
+   "get"
+  ],
+  "/admin/actions/runners": [
+   "get",
+   "post"
+  ],
+  "/admin/actions/runners/jobs": [
+   "get"
+  ],
+  "/admin/actions/runners/registration-token": [
+   "get"
+  ],
+  "/admin/actions/runners/{runner_id}": [
+   "delete",
+   "get"
+  ],
+  "/admin/cron": [
+   "get"
+  ],
+  "/admin/cron/{task}": [
+   "post"
+  ],
+  "/admin/emails": [
+   "get"
+  ],
+  "/admin/emails/search": [
+   "get"
+  ],
+  "/admin/hooks": [
+   "get",
+   "post"
+  ],
+  "/admin/hooks/{id}": [
+   "delete",
+   "get",
+   "patch"
+  ],
+  "/admin/orgs": [
+   "get"
+  ],
+  "/admin/quota/groups": [
+   "get",
+   "post"
+  ],
+  "/admin/quota/groups/{quotagroup}": [
+   "delete",
+   "get"
+  ],
+  "/admin/quota/groups/{quotagroup}/rules/{quotarule}": [
+   "delete",
+   "put"
+  ],
+  "/admin/quota/groups/{quotagroup}/users": [
+   "get"
+  ],
+  "/admin/quota/groups/{quotagroup}/users/{username}": [
+   "delete",
+   "put"
+  ],
+  "/admin/quota/rules": [
+   "get",
+   "post"
+  ],
+  "/admin/quota/rules/{quotarule}": [
+   "delete",
+   "get",
+   "patch"
+  ],
+  "/admin/runners/jobs": [
+   "get"
+  ],
+  "/admin/runners/registration-token": [
+   "get"
+  ],
+  "/admin/unadopted": [
+   "get"
+  ],
+  "/admin/unadopted/{owner}/{repo}": [
+   "delete",
+   "post"
+  ],
+  "/admin/users": [
+   "get",
+   "post"
+  ],
+  "/admin/users/{username}": [
+   "delete",
+   "patch"
+  ],
+  "/admin/users/{username}/emails": [
+   "delete",
+   "get"
+  ],
+  "/admin/users/{username}/keys": [
+   "post"
+  ],
+  "/admin/users/{username}/keys/{id}": [
+   "delete"
+  ],
+  "/admin/users/{username}/orgs": [
+   "post"
+  ],
+  "/admin/users/{username}/quota": [
+   "get"
+  ],
+  "/admin/users/{username}/quota/groups": [
+   "post"
+  ],
+  "/admin/users/{username}/rename": [
+   "post"
+  ],
+  "/admin/users/{username}/repos": [
+   "post"
+  ],
+  "/admin/users/{username}/tokens": [
+   "get",
+   "post"
+  ],
+  "/admin/users/{username}/tokens/{token}": [
+   "delete"
+  ],
+  "/gitignore/templates": [
+   "get"
+  ],
+  "/gitignore/templates/{name}": [
+   "get"
+  ],
+  "/label/templates": [
+   "get"
+  ],
+  "/label/templates/{name}": [
+   "get"
+  ],
+  "/licenses": [
+   "get"
+  ],
+  "/licenses/{name}": [
+   "get"
+  ],
+  "/markdown": [
+   "post"
+  ],
+  "/markdown/raw": [
+   "post"
+  ],
+  "/markup": [
+   "post"
+  ],
+  "/nodeinfo": [
+   "get"
+  ],
+  "/notifications": [
+   "get",
+   "put"
+  ],
+  "/notifications/new": [
+   "get"
+  ],
+  "/notifications/threads/{id}": [
+   "get",
+   "patch"
+  ],
+  "/org/{org}/repos": [
+   "post"
+  ],
+  "/orgs": [
+   "get",
+   "post"
+  ],
+  "/orgs/{org}": [
+   "delete",
+   "get",
+   "patch"
+  ],
+  "/orgs/{org}/actions/runners": [
+   "get",
+   "post"
+  ],
+  "/orgs/{org}/actions/runners/jobs": [
+   "get"
+  ],
+  "/orgs/{org}/actions/runners/registration-token": [
+   "get"
+  ],
+  "/orgs/{org}/actions/runners/{runner_id}": [
+   "delete",
+   "get"
+  ],
+  "/orgs/{org}/actions/secrets": [
+   "get"
+  ],
+  "/orgs/{org}/actions/secrets/{secretname}": [
+   "delete",
+   "put"
+  ],
+  "/orgs/{org}/actions/variables": [
+   "get"
+  ],
+  "/orgs/{org}/actions/variables/{variablename}": [
+   "delete",
+   "get",
+   "post",
+   "put"
+  ],
+  "/orgs/{org}/activities/feeds": [
+   "get"
+  ],
+  "/orgs/{org}/avatar": [
+   "delete",
+   "post"
+  ],
+  "/orgs/{org}/block/{username}": [
+   "put"
+  ],
+  "/orgs/{org}/hooks": [
+   "get",
+   "post"
+  ],
+  "/orgs/{org}/hooks/{id}": [
+   "delete",
+   "get",
+   "patch"
+  ],
+  "/orgs/{org}/labels": [
+   "get",
+   "post"
+  ],
+  "/orgs/{org}/labels/{id}": [
+   "delete",
+   "get",
+   "patch"
+  ],
+  "/orgs/{org}/list_blocked": [
+   "get"
+  ],
+  "/orgs/{org}/members": [
+   "get"
+  ],
+  "/orgs/{org}/members/{username}": [
+   "delete",
+   "get"
+  ],
+  "/orgs/{org}/public_members": [
+   "get"
+  ],
+  "/orgs/{org}/public_members/{username}": [
+   "delete",
+   "get",
+   "put"
+  ],
+  "/orgs/{org}/quota": [
+   "get"
+  ],
+  "/orgs/{org}/quota/artifacts": [
+   "get"
+  ],
+  "/orgs/{org}/quota/attachments": [
+   "get"
+  ],
+  "/orgs/{org}/quota/check": [
+   "get"
+  ],
+  "/orgs/{org}/quota/packages": [
+   "get"
+  ],
+  "/orgs/{org}/rename": [
+   "post"
+  ],
+  "/orgs/{org}/repos": [
+   "get",
+   "post"
+  ],
+  "/orgs/{org}/teams": [
+   "get",
+   "post"
+  ],
+  "/orgs/{org}/teams/search": [
+   "get"
+  ],
+  "/orgs/{org}/unblock/{username}": [
+   "put"
+  ],
+  "/packages/{owner}": [
+   "get"
+  ],
+  "/packages/{owner}/{type}/{name}/-/link/{repo_name}": [
+   "post"
+  ],
+  "/packages/{owner}/{type}/{name}/-/unlink": [
+   "post"
+  ],
+  "/packages/{owner}/{type}/{name}/{version}": [
+   "delete",
+   "get"
+  ],
+  "/packages/{owner}/{type}/{name}/{version}/files": [
+   "get"
+  ],
+  "/repos/issues/search": [
+   "get"
+  ],
+  "/repos/migrate": [
+   "post"
+  ],
+  "/repos/search": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}": [
+   "delete",
+   "get",
+   "patch"
+  ],
+  "/repos/{owner}/{repo}/actions/artifacts": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/actions/artifacts/{artifact_id}": [
+   "delete",
+   "get"
+  ],
+  "/repos/{owner}/{repo}/actions/artifacts/{artifact_id}/zip": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/actions/jobs/{job_id}": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/actions/jobs/{job_id}/logs": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/actions/jobs/{job_id}/rerun": [
+   "post"
+  ],
+  "/repos/{owner}/{repo}/actions/runners": [
+   "get",
+   "post"
+  ],
+  "/repos/{owner}/{repo}/actions/runners/jobs": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/actions/runners/registration-token": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/actions/runners/{runner_id}": [
+   "delete",
+   "get"
+  ],
+  "/repos/{owner}/{repo}/actions/runs": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/actions/runs/{run_id}": [
+   "delete",
+   "get"
+  ],
+  "/repos/{owner}/{repo}/actions/runs/{run_id}/artifacts": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/actions/runs/{run_id}/cancel": [
+   "post"
+  ],
+  "/repos/{owner}/{repo}/actions/runs/{run_id}/jobs": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/actions/runs/{run_id}/logs": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/actions/runs/{run_id}/rerun": [
+   "post"
+  ],
+  "/repos/{owner}/{repo}/actions/secrets": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/actions/secrets/{secretname}": [
+   "delete",
+   "put"
+  ],
+  "/repos/{owner}/{repo}/actions/tasks": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/actions/variables": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/actions/variables/{variablename}": [
+   "delete",
+   "get",
+   "post",
+   "put"
+  ],
+  "/repos/{owner}/{repo}/actions/workflows/{workflowfilename}/dispatches": [
+   "post"
+  ],
+  "/repos/{owner}/{repo}/activities/feeds": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/archive/{archive}": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/assignees": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/avatar": [
+   "delete",
+   "post"
+  ],
+  "/repos/{owner}/{repo}/branch_protections": [
+   "get",
+   "post"
+  ],
+  "/repos/{owner}/{repo}/branch_protections/{name}": [
+   "delete",
+   "get",
+   "patch"
+  ],
+  "/repos/{owner}/{repo}/branches": [
+   "get",
+   "post"
+  ],
+  "/repos/{owner}/{repo}/branches/{branch}": [
+   "delete",
+   "get",
+   "patch"
+  ],
+  "/repos/{owner}/{repo}/collaborators": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/collaborators/{collaborator}": [
+   "delete",
+   "get",
+   "put"
+  ],
+  "/repos/{owner}/{repo}/collaborators/{collaborator}/permission": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/commits": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/commits/{ref}/status": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/commits/{ref}/statuses": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/commits/{sha}/pull": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/compare/{basehead}": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/contents": [
+   "get",
+   "post"
+  ],
+  "/repos/{owner}/{repo}/contents/{filepath}": [
+   "delete",
+   "get",
+   "post",
+   "put"
+  ],
+  "/repos/{owner}/{repo}/convert": [
+   "post"
+  ],
+  "/repos/{owner}/{repo}/diffpatch": [
+   "post"
+  ],
+  "/repos/{owner}/{repo}/editorconfig/{filepath}": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/flags": [
+   "delete",
+   "get",
+   "put"
+  ],
+  "/repos/{owner}/{repo}/flags/{flag}": [
+   "delete",
+   "get",
+   "put"
+  ],
+  "/repos/{owner}/{repo}/forks": [
+   "get",
+   "post"
+  ],
+  "/repos/{owner}/{repo}/git/blobs": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/git/blobs/{sha}": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/git/commits/{sha}": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/git/commits/{sha}.{diffType}": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/git/notes/{sha}": [
+   "delete",
+   "get",
+   "post"
+  ],
+  "/repos/{owner}/{repo}/git/refs": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/git/refs/{ref}": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/git/tags/{sha}": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/git/trees/{sha}": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/hooks": [
+   "get",
+   "post"
+  ],
+  "/repos/{owner}/{repo}/hooks/git": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/hooks/git/{id}": [
+   "delete",
+   "get",
+   "patch"
+  ],
+  "/repos/{owner}/{repo}/hooks/{id}": [
+   "delete",
+   "get",
+   "patch"
+  ],
+  "/repos/{owner}/{repo}/hooks/{id}/tests": [
+   "post"
+  ],
+  "/repos/{owner}/{repo}/issue_config": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/issue_config/validate": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/issue_templates": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/issues": [
+   "get",
+   "post"
+  ],
+  "/repos/{owner}/{repo}/issues/comments": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/issues/comments/{id}": [
+   "delete",
+   "get",
+   "patch"
+  ],
+  "/repos/{owner}/{repo}/issues/comments/{id}/assets": [
+   "get",
+   "post"
+  ],
+  "/repos/{owner}/{repo}/issues/comments/{id}/assets/{attachment_id}": [
+   "delete",
+   "get",
+   "patch"
+  ],
+  "/repos/{owner}/{repo}/issues/comments/{id}/reactions": [
+   "delete",
+   "get",
+   "post"
+  ],
+  "/repos/{owner}/{repo}/issues/pinned": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/issues/{index}": [
+   "delete",
+   "get",
+   "patch"
+  ],
+  "/repos/{owner}/{repo}/issues/{index}/assets": [
+   "get",
+   "post"
+  ],
+  "/repos/{owner}/{repo}/issues/{index}/assets/{attachment_id}": [
+   "delete",
+   "get",
+   "patch"
+  ],
+  "/repos/{owner}/{repo}/issues/{index}/blocks": [
+   "delete",
+   "get",
+   "post"
+  ],
+  "/repos/{owner}/{repo}/issues/{index}/comments": [
+   "get",
+   "post"
+  ],
+  "/repos/{owner}/{repo}/issues/{index}/comments/{id}": [
+   "delete",
+   "patch"
+  ],
+  "/repos/{owner}/{repo}/issues/{index}/deadline": [
+   "post"
+  ],
+  "/repos/{owner}/{repo}/issues/{index}/dependencies": [
+   "delete",
+   "get",
+   "post"
+  ],
+  "/repos/{owner}/{repo}/issues/{index}/labels": [
+   "delete",
+   "get",
+   "post",
+   "put"
+  ],
+  "/repos/{owner}/{repo}/issues/{index}/labels/{identifier}": [
+   "delete"
+  ],
+  "/repos/{owner}/{repo}/issues/{index}/lock": [
+   "delete",
+   "put"
+  ],
+  "/repos/{owner}/{repo}/issues/{index}/pin": [
+   "delete",
+   "post"
+  ],
+  "/repos/{owner}/{repo}/issues/{index}/pin/{position}": [
+   "patch"
+  ],
+  "/repos/{owner}/{repo}/issues/{index}/reactions": [
+   "delete",
+   "get",
+   "post"
+  ],
+  "/repos/{owner}/{repo}/issues/{index}/stopwatch/delete": [
+   "delete"
+  ],
+  "/repos/{owner}/{repo}/issues/{index}/stopwatch/start": [
+   "post"
+  ],
+  "/repos/{owner}/{repo}/issues/{index}/stopwatch/stop": [
+   "post"
+  ],
+  "/repos/{owner}/{repo}/issues/{index}/subscriptions": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/issues/{index}/subscriptions/check": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/issues/{index}/subscriptions/{user}": [
+   "delete",
+   "put"
+  ],
+  "/repos/{owner}/{repo}/issues/{index}/timeline": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/issues/{index}/times": [
+   "delete",
+   "get",
+   "post"
+  ],
+  "/repos/{owner}/{repo}/issues/{index}/times/{id}": [
+   "delete"
+  ],
+  "/repos/{owner}/{repo}/keys": [
+   "get",
+   "post"
+  ],
+  "/repos/{owner}/{repo}/keys/{id}": [
+   "delete",
+   "get"
+  ],
+  "/repos/{owner}/{repo}/labels": [
+   "get",
+   "post"
+  ],
+  "/repos/{owner}/{repo}/labels/{id}": [
+   "delete",
+   "get",
+   "patch"
+  ],
+  "/repos/{owner}/{repo}/languages": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/media/{filepath}": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/milestones": [
+   "get",
+   "post"
+  ],
+  "/repos/{owner}/{repo}/milestones/{id}": [
+   "delete",
+   "get",
+   "patch"
+  ],
+  "/repos/{owner}/{repo}/mirror-sync": [
+   "post"
+  ],
+  "/repos/{owner}/{repo}/new_pin_allowed": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/notifications": [
+   "get",
+   "put"
+  ],
+  "/repos/{owner}/{repo}/pulls": [
+   "get",
+   "post"
+  ],
+  "/repos/{owner}/{repo}/pulls/pinned": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/pulls/{base}/{head}": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/pulls/{index}": [
+   "get",
+   "patch"
+  ],
+  "/repos/{owner}/{repo}/pulls/{index}.{diffType}": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/pulls/{index}/commits": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/pulls/{index}/files": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/pulls/{index}/merge": [
+   "delete",
+   "get",
+   "post"
+  ],
+  "/repos/{owner}/{repo}/pulls/{index}/requested_reviewers": [
+   "delete",
+   "post"
+  ],
+  "/repos/{owner}/{repo}/pulls/{index}/reviews": [
+   "get",
+   "post"
+  ],
+  "/repos/{owner}/{repo}/pulls/{index}/reviews/{id}": [
+   "delete",
+   "get",
+   "post"
+  ],
+  "/repos/{owner}/{repo}/pulls/{index}/reviews/{id}/comments": [
+   "get",
+   "post"
+  ],
+  "/repos/{owner}/{repo}/pulls/{index}/reviews/{id}/comments/{comment}": [
+   "delete",
+   "get"
+  ],
+  "/repos/{owner}/{repo}/pulls/{index}/reviews/{id}/dismissals": [
+   "post"
+  ],
+  "/repos/{owner}/{repo}/pulls/{index}/reviews/{id}/undismissals": [
+   "post"
+  ],
+  "/repos/{owner}/{repo}/pulls/{index}/update": [
+   "post"
+  ],
+  "/repos/{owner}/{repo}/push_mirrors": [
+   "get",
+   "post"
+  ],
+  "/repos/{owner}/{repo}/push_mirrors-sync": [
+   "post"
+  ],
+  "/repos/{owner}/{repo}/push_mirrors/{name}": [
+   "delete",
+   "get"
+  ],
+  "/repos/{owner}/{repo}/raw/{filepath}": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/releases": [
+   "get",
+   "post"
+  ],
+  "/repos/{owner}/{repo}/releases/latest": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/releases/tags/{tag}": [
+   "delete",
+   "get"
+  ],
+  "/repos/{owner}/{repo}/releases/{id}": [
+   "delete",
+   "get",
+   "patch"
+  ],
+  "/repos/{owner}/{repo}/releases/{id}/assets": [
+   "get",
+   "post"
+  ],
+  "/repos/{owner}/{repo}/releases/{id}/assets/{attachment_id}": [
+   "delete",
+   "get",
+   "patch"
+  ],
+  "/repos/{owner}/{repo}/reviewers": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/signing-key.gpg": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/stargazers": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/statuses/{sha}": [
+   "get",
+   "post"
+  ],
+  "/repos/{owner}/{repo}/subscribers": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/subscription": [
+   "delete",
+   "get",
+   "put"
+  ],
+  "/repos/{owner}/{repo}/sync_fork": [
+   "get",
+   "post"
+  ],
+  "/repos/{owner}/{repo}/sync_fork/{branch}": [
+   "get",
+   "post"
+  ],
+  "/repos/{owner}/{repo}/tag_protections": [
+   "get",
+   "post"
+  ],
+  "/repos/{owner}/{repo}/tag_protections/{id}": [
+   "delete",
+   "get",
+   "patch"
+  ],
+  "/repos/{owner}/{repo}/tags": [
+   "get",
+   "post"
+  ],
+  "/repos/{owner}/{repo}/tags/{tag}": [
+   "delete",
+   "get"
+  ],
+  "/repos/{owner}/{repo}/teams": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/teams/{team}": [
+   "delete",
+   "get",
+   "put"
+  ],
+  "/repos/{owner}/{repo}/times": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/times/{user}": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/topics": [
+   "get",
+   "put"
+  ],
+  "/repos/{owner}/{repo}/topics/{topic}": [
+   "delete",
+   "put"
+  ],
+  "/repos/{owner}/{repo}/transfer": [
+   "post"
+  ],
+  "/repos/{owner}/{repo}/transfer/accept": [
+   "post"
+  ],
+  "/repos/{owner}/{repo}/transfer/reject": [
+   "post"
+  ],
+  "/repos/{owner}/{repo}/wiki/new": [
+   "post"
+  ],
+  "/repos/{owner}/{repo}/wiki/page/{pageName}": [
+   "delete",
+   "get",
+   "patch"
+  ],
+  "/repos/{owner}/{repo}/wiki/pages": [
+   "get"
+  ],
+  "/repos/{owner}/{repo}/wiki/revisions/{pageName}": [
+   "get"
+  ],
+  "/repos/{template_owner}/{template_repo}/generate": [
+   "post"
+  ],
+  "/repositories/{id}": [
+   "get"
+  ],
+  "/settings/api": [
+   "get"
+  ],
+  "/settings/attachment": [
+   "get"
+  ],
+  "/settings/repository": [
+   "get"
+  ],
+  "/settings/ui": [
+   "get"
+  ],
+  "/signing-key.gpg": [
+   "get"
+  ],
+  "/signing-key.ssh": [
+   "get"
+  ],
+  "/teams/{id}": [
+   "delete",
+   "get",
+   "patch"
+  ],
+  "/teams/{id}/activities/feeds": [
+   "get"
+  ],
+  "/teams/{id}/members": [
+   "get"
+  ],
+  "/teams/{id}/members/{username}": [
+   "delete",
+   "get",
+   "put"
+  ],
+  "/teams/{id}/repos": [
+   "get"
+  ],
+  "/teams/{id}/repos/{org}/{repo}": [
+   "delete",
+   "get",
+   "put"
+  ],
+  "/topics/search": [
+   "get"
+  ],
+  "/user": [
+   "get"
+  ],
+  "/user/actions/runners": [
+   "get",
+   "post"
+  ],
+  "/user/actions/runners/jobs": [
+   "get"
+  ],
+  "/user/actions/runners/registration-token": [
+   "get"
+  ],
+  "/user/actions/runners/{runner_id}": [
+   "delete",
+   "get"
+  ],
+  "/user/actions/secrets": [
+   "get"
+  ],
+  "/user/actions/secrets/{secretname}": [
+   "delete",
+   "put"
+  ],
+  "/user/actions/variables": [
+   "get"
+  ],
+  "/user/actions/variables/{variablename}": [
+   "delete",
+   "get",
+   "post",
+   "put"
+  ],
+  "/user/activitypub/follow": [
+   "post"
+  ],
+  "/user/applications/oauth2": [
+   "get",
+   "post"
+  ],
+  "/user/applications/oauth2/{id}": [
+   "delete",
+   "get",
+   "patch"
+  ],
+  "/user/avatar": [
+   "delete",
+   "post"
+  ],
+  "/user/block/{username}": [
+   "put"
+  ],
+  "/user/emails": [
+   "delete",
+   "get",
+   "post"
+  ],
+  "/user/followers": [
+   "get"
+  ],
+  "/user/following": [
+   "get"
+  ],
+  "/user/following/{username}": [
+   "delete",
+   "get",
+   "put"
+  ],
+  "/user/gpg_key_token": [
+   "get"
+  ],
+  "/user/gpg_key_verify": [
+   "post"
+  ],
+  "/user/gpg_keys": [
+   "get",
+   "post"
+  ],
+  "/user/gpg_keys/{id}": [
+   "delete",
+   "get"
+  ],
+  "/user/hooks": [
+   "get",
+   "post"
+  ],
+  "/user/hooks/{id}": [
+   "delete",
+   "get",
+   "patch"
+  ],
+  "/user/keys": [
+   "get",
+   "post"
+  ],
+  "/user/keys/{id}": [
+   "delete",
+   "get"
+  ],
+  "/user/list_blocked": [
+   "get"
+  ],
+  "/user/orgs": [
+   "get"
+  ],
+  "/user/quota": [
+   "get"
+  ],
+  "/user/quota/artifacts": [
+   "get"
+  ],
+  "/user/quota/attachments": [
+   "get"
+  ],
+  "/user/quota/check": [
+   "get"
+  ],
+  "/user/quota/packages": [
+   "get"
+  ],
+  "/user/repos": [
+   "get",
+   "post"
+  ],
+  "/user/settings": [
+   "get",
+   "patch"
+  ],
+  "/user/starred": [
+   "get"
+  ],
+  "/user/starred/{owner}/{repo}": [
+   "delete",
+   "get",
+   "put"
+  ],
+  "/user/stopwatches": [
+   "get"
+  ],
+  "/user/subscriptions": [
+   "get"
+  ],
+  "/user/teams": [
+   "get"
+  ],
+  "/user/times": [
+   "get"
+  ],
+  "/user/unblock/{username}": [
+   "put"
+  ],
+  "/users/search": [
+   "get"
+  ],
+  "/users/{username}": [
+   "get"
+  ],
+  "/users/{username}/activities/feeds": [
+   "get"
+  ],
+  "/users/{username}/followers": [
+   "get"
+  ],
+  "/users/{username}/following": [
+   "get"
+  ],
+  "/users/{username}/following/{target}": [
+   "get"
+  ],
+  "/users/{username}/gpg_keys": [
+   "get"
+  ],
+  "/users/{username}/heatmap": [
+   "get"
+  ],
+  "/users/{username}/keys": [
+   "get"
+  ],
+  "/users/{username}/orgs": [
+   "get"
+  ],
+  "/users/{username}/orgs/{org}/permissions": [
+   "get"
+  ],
+  "/users/{username}/repos": [
+   "get"
+  ],
+  "/users/{username}/starred": [
+   "get"
+  ],
+  "/users/{username}/subscriptions": [
+   "get"
+  ],
+  "/users/{username}/tokens": [
+   "get",
+   "post"
+  ],
+  "/users/{username}/tokens/{token}": [
+   "delete"
+  ],
+  "/version": [
+   "get"
+  ]
+ }
+}
