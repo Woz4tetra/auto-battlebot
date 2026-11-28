@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -180,8 +179,11 @@ def digest(hashes: dict[str, str], **metrics: float) -> playback.Digest:
     return playback.Digest(hashes=hashes, metrics=base, red_checks=[])
 
 
-def baselines_with(machine: str, clip: str, got: playback.Digest) -> dict[str, Any]:
-    return {"lockstep": {machine: {clip: got.entry()}}, "realtime": {}}
+def baselines_with(machine: str, clip: str, got: playback.Digest) -> playback.Baselines:
+    baselines = playback.Baselines()
+    baselines.machine(machine).lockstep[clip] = got.lockstep_baseline()
+    baselines.machine(machine).lockstep[clip].series = None
+    return baselines
 
 
 DEPTH_TOPIC = "/robot_markers"
@@ -190,16 +192,18 @@ DEPTH_TOPIC = "/robot_markers"
 def tracked(hashes: dict[str, str], x: float = 1.0, angular: float = 0.2) -> playback.Digest:
     got = digest(hashes)
     got.series = playback.Series(
-        robots=[{"our_robot_1": [x, 0.5]}, {"our_robot_1": [x, 0.6]}],
-        linear=[0.1, 0.1],
-        angular=[angular, angular],
+        robots=[
+            playback.RobotFrame({"our_robot_1": playback.Position(x, 0.5)}),
+            playback.RobotFrame({"our_robot_1": playback.Position(x, 0.6)}),
+        ],
+        commands=[playback.Command(0.1, angular), playback.Command(0.1, angular)],
     )
     return got
 
 
-def baselines_with_series(got: playback.Digest) -> dict[str, Any]:
-    baselines = baselines_with("m", "clip", got)
-    baselines["series"] = {"m": {"clip": asdict(got.series)}}
+def baselines_with_series(got: playback.Digest) -> playback.Baselines:
+    baselines = playback.Baselines()
+    baselines.machine("m").lockstep["clip"] = got.lockstep_baseline()
     return baselines
 
 
@@ -224,7 +228,9 @@ def test_depth_driven_topics_fail_past_tolerance_or_without_a_series() -> None:
     steered, _ = playback.compare_lockstep(
         "clip", tracked({"/a": "1", DEPTH_TOPIC: "2"}, angular=0.21), baselines, "m"
     )
-    assert steered[0] == "clip: angular command 0 off by 0.010000"
+    assert steered[0] == (
+        "clip: command 0 off by 0.010000 (linear 0.1 -> 0.1, angular 0.2 -> 0.21)"
+    )
     bare, _ = playback.compare_lockstep(
         "clip", tracked({"/a": "1", DEPTH_TOPIC: "2"}), baselines_with("m", "clip", stored), "m"
     )
@@ -243,11 +249,10 @@ def test_baselines_keep_series_in_a_compact_file_per_machine_class(tmp_path: Pat
     got = tracked({"/a": "1"})
     baselines = baselines_with_series(got)
     playback.save_baselines(baselines, tmp_path / "b.json", tmp_path / "series")
-    assert "series" not in json.loads((tmp_path / "b.json").read_text())
+    assert "series" not in json.loads((tmp_path / "b.json").read_text())["lockstep"]["m"]["clip"]
     assert (tmp_path / "series" / "m.json").read_text().count("\n") == 1
     loaded = playback.load_baselines(tmp_path / "b.json", tmp_path / "series")
-    assert loaded["series"] == baselines["series"]
-    assert loaded["lockstep"] == baselines["lockstep"]
+    assert loaded == baselines
 
 
 def test_compare_lockstep_fails_on_any_hash_change_on_the_same_machine_class() -> None:
@@ -286,8 +291,12 @@ def realtime_digest(latency: float, drop: float, red: list[str] | None = None) -
 def test_realtime_bounds_widen_by_the_aa_spread_with_a_floor() -> None:
     runs = [realtime_digest(20.0, 0.0), realtime_digest(30.0, 0.01, ["imu_link"])]
     bounds = playback.realtime_bounds(runs)
-    assert bounds["metrics"] == {"latency_p95_ms": [20.0, 30.0], "frame_drop_rate": [0.0, 0.01]}
-    baselines = {"lockstep": {}, "realtime": {"m": {"clip": bounds}}}
+    assert bounds.metrics == {
+        "latency_p95_ms": playback.Bounds(20.0, 30.0),
+        "frame_drop_rate": playback.Bounds(0.0, 0.01),
+    }
+    baselines = playback.Baselines()
+    baselines.machine("m").realtime["clip"] = bounds
     assert playback.compare_realtime("clip", realtime_digest(39.9, 0.03), baselines, "m") == []
     assert (
         playback.compare_realtime("clip", realtime_digest(10.5, 0.0, ["imu_link"]), baselines, "m")
@@ -387,10 +396,10 @@ def test_every_committed_clip_resolves_and_has_a_lockstep_baseline() -> None:
     for c in clips:
         assert (playback.REPO_ROOT / "config" / f"{c.profile('lockstep')}.toml").exists()
         assert (playback.REPO_ROOT / "config" / f"{c.profile('realtime')}.toml").exists()
-    stored = playback.load_baselines()["lockstep"]
-    assert stored, "no lockstep baseline recorded"
-    for machine, entries in stored.items():
-        assert sorted(entries) == sorted(c.name for c in clips), machine
+    stored = playback.load_baselines().machines
+    assert any(own.lockstep for own in stored.values()), "no lockstep baseline recorded"
+    for machine, own in stored.items():
+        assert sorted(own.lockstep) == sorted(c.name for c in clips), machine
 
 
 def test_prune_keeps_the_newest_runs(tmp_path: Path) -> None:
@@ -425,12 +434,16 @@ def test_lockstep_baseline_accepts_depth_noise_and_stores_the_series(
         monkeypatch,
         [tracked({"/a": "1", DEPTH_TOPIC: "1"}), tracked({"/a": "1", DEPTH_TOPIC: "2"}, x=1.00001)],
     )
-    saved: list[dict[str, Any]] = []
+    saved: list[playback.Baselines] = []
     monkeypatch.setattr(playback, "machine_class", lambda: "m")
     monkeypatch.setattr(playback, "selected_clips", lambda names: [clip()])
     monkeypatch.setattr(playback, "new_run_dir", lambda tier: tmp_path)
-    monkeypatch.setattr(playback, "load_baselines", lambda: {"lockstep": {}, "series": {}})
+    monkeypatch.setattr(playback, "load_baselines", playback.Baselines)
     monkeypatch.setattr(playback, "save_baselines", saved.append)
     assert playback.record_baseline("lockstep") == 0
-    assert saved[0]["lockstep"]["m"]["clip"]["hashes"][DEPTH_TOPIC] == "1"
-    assert saved[0]["series"]["m"]["clip"]["robots"][0] == {"our_robot_1": [1.0, 0.5]}
+    stored = saved[0].lockstep("m", "clip")
+    assert stored is not None and stored.series is not None
+    assert stored.hashes[DEPTH_TOPIC] == "1"
+    assert stored.series.robots[0] == playback.RobotFrame(
+        {"our_robot_1": playback.Position(1.0, 0.5)}
+    )
