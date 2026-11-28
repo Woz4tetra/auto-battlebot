@@ -11,6 +11,7 @@ from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TextIO
 
 from auto_battlebot.gpu_queue import gpu_busy_processes
 from auto_battlebot.verify.selection import PythonIndex, Selection, gtest_filter
@@ -34,6 +35,18 @@ PROTOCOL_DUMP_TARGET = "remote_protocol_dump"
 RELEASE_BUILD_DIR = "build"
 ASAN_BUILD_DIR = "build-asan"
 TARGETS = ("jetson", "x86")
+GROUPS = (
+    "lint",
+    "gtest",
+    "pytest",
+    "synthetic",
+    "firmware",
+    "web",
+    "release",
+    "gtest-asan",
+    "playback-lockstep",
+    "playback-realtime",
+)
 JETSON_MARK = "pytest.mark.jetson"
 TARGET_SUITES = {
     "jetson": ("gtest", "pytest"),
@@ -350,27 +363,62 @@ def log_name(step: Step) -> str:
     return step.name.replace(" ", "_").replace("-", "") + ".log"
 
 
-def run_step(step: Step, log_dir: Path) -> StepResult:
+def group_slug(name: str) -> str:
+    return name.replace(" ", "-")
+
+
+def only_group(
+    before: Sequence[Step], groups: Sequence[Group], name: str
+) -> tuple[list[Step], list[Group]]:
+    """Keep the one group `name` picks; `lint` picks the `before` steps."""
+    if name == "lint":
+        return list(before), []
+    return [], [group for group in groups if group_slug(group.name) == name]
+
+
+def execute(step: Step, env: dict[str, str], out: TextIO, stream: bool) -> int:
+    """Run one command into its log, and also to stdout when `stream` is set."""
+    if not stream:
+        return subprocess.run(
+            step.command, cwd=step.cwd, env=env, stdout=out, stderr=subprocess.STDOUT
+        ).returncode
+    with subprocess.Popen(
+        step.command, cwd=step.cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+    ) as proc:
+        assert proc.stdout is not None
+        for raw in iter(proc.stdout.readline, b""):
+            line = raw.decode(errors="replace")
+            out.write(line)
+            out.flush()
+            sys.stdout.write(line)
+            sys.stdout.flush()
+        return proc.wait()
+
+
+def run_step(step: Step, log_dir: Path, stream: bool = False) -> StepResult:
     log = log_dir / log_name(step)
     start = time.monotonic()
     env = {**os.environ, **step.env}
+    header = "$ " + " ".join(step.command) + f"\n# cwd {step.cwd}\n"
+    if stream:
+        print(header, end="", flush=True)
     with log.open("w") as out:
-        out.write("$ " + " ".join(step.command) + f"\n# cwd {step.cwd}\n")
+        out.write(header)
         out.flush()
         try:
-            code = subprocess.run(
-                step.command, cwd=step.cwd, env=env, stdout=out, stderr=subprocess.STDOUT
-            ).returncode
+            code = execute(step, env, out, stream)
         except FileNotFoundError as error:
             out.write(f"{error}\n")
+            if stream:
+                print(error, flush=True)
             code = 127
     return StepResult(step.name, code == 0, time.monotonic() - start, log, step.command)
 
 
-def run_group(group: Group, log_dir: Path) -> list[StepResult]:
+def run_group(group: Group, log_dir: Path, stream: bool = False) -> list[StepResult]:
     results = []
     for step in group.steps:
-        result = run_step(step, log_dir)
+        result = run_step(step, log_dir, stream)
         results.append(result)
         if not result.ok:
             break
@@ -383,17 +431,18 @@ def run(
     before: Sequence[Step] = (),
     report: Callable[[StepResult], None] = lambda _: None,
     parallel: bool = True,
+    stream: bool = False,
 ) -> list[StepResult]:
-    """Run the `before` steps in order, then every group, side by side unless `parallel` is off."""
+    """Run the `before` steps in order, then every group, side by side unless off or streaming."""
     log_dir.mkdir(parents=True, exist_ok=True)
     results = []
     for step in before:
-        result = run_step(step, log_dir)
+        result = run_step(step, log_dir, stream)
         report(result)
         results.append(result)
-    workers = max(1, len(groups)) if parallel else 1
+    workers = max(1, len(groups)) if parallel and not stream else 1
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        for group_results in pool.map(lambda g: run_group(g, log_dir), groups):
+        for group_results in pool.map(lambda g: run_group(g, log_dir, stream), groups):
             for result in group_results:
                 report(result)
             results.extend(group_results)

@@ -109,6 +109,8 @@ def verify(
     suites_too: bool = True,
     target: str | None = None,
     nightly: bool = False,
+    group: str | None = None,
+    stream: bool = False,
 ) -> Outcome:
     """Run lint (with --fast), the suites a file list selects or every suite, and playback tiers."""
     selection = everything() if files is None else select(files, root)
@@ -135,12 +137,17 @@ def verify(
     groups = suites.plan(root, selection, fast, target, nightly, gpu_ok) + [
         suites.playback_group(root, tier) for tier in tiers
     ]
+    if group is not None:
+        before, groups = suites.only_group(before, groups, group)
+        if not before and not groups:
+            print(f"{group}: not part of this run", flush=True)
     results = suites.run(
         groups,
         log_dir or root / LOG_DIR,
         before,
         report,
         parallel=target != "jetson",
+        stream=stream,
     )
     return Outcome(all(r.ok for r in results), results, selection)
 
@@ -176,6 +183,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--nightly",
         action="store_true",
         help="With --target, add slow and gpu tests, real time, release and ASan builds",
+    )
+    parser.add_argument(
+        "--group", choices=suites.GROUPS, help="Run only this group of the plan (CI: one per step)"
+    )
+    parser.add_argument(
+        "--stream", action="store_true", help="Echo each step's output live; groups run in order"
     )
     for tier in LATER_TIERS:
         parser.add_argument(f"--{tier}", action="store_true", help=f"Lands in {LATER_TIERS[tier]}")
@@ -251,6 +264,8 @@ def main(argv: list[str] | None = None) -> int:
         suites_too=suites_too,
         target=args.target,
         nightly=args.nightly,
+        group=args.group,
+        stream=args.stream,
     )
     for failure in outcome.failures():
         print(f"\n==> {failure.name} failed; last lines of {failure.log}:")

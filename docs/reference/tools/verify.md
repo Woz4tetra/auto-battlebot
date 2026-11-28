@@ -56,6 +56,15 @@ pytest set for a filter-and-RL change dropped from about 250 s to 17 s.
 CI runs `verify` with `--target jetson|x86` and `--nightly`; the dev box never passes them and runs
 every suite. What each target and the nightly run: `ci/CLAUDE.md`.
 
+CI also passes `--stream --group <name>`, one workflow step per group, so each group shows as
+its own step with live output:
+
+- `--group` runs one group of the plan: `lint`, `gtest`, `pytest`, `synthetic`, `firmware`,
+  `web`, `release`, `gtest-asan`, `playback-lockstep`, `playback-realtime`. A group the plan
+  does not hold prints `<name>: not part of this run` and passes.
+- `--stream` copies every step's output to stdout as well as its log, and runs groups one after
+  another. Without it, output goes only to the logs, so local runs stay short.
+
 ## Selection
 
 `--changed` maps each path to suites:
