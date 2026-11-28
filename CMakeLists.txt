@@ -517,7 +517,7 @@ if(BUILD_TESTING)
     )
 
     include(GoogleTest)
-    if(AUTO_BATTLEBOT_SANITIZER STREQUAL "thread")
+    if(NOT AUTO_BATTLEBOT_SANITIZER STREQUAL "none")
         gtest_discover_tests(auto_battlebot_test DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 300)
     else()
         gtest_discover_tests(auto_battlebot_test PROPERTIES TIMEOUT 300)
