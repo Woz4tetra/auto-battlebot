@@ -163,7 +163,8 @@ def _image_size(image_path: Path) -> tuple[int, int]:
     from PIL import Image
 
     with Image.open(image_path) as img:
-        return img.size
+        width, height = img.size
+    return int(width), int(height)
 
 
 def _parse_rows(label_path: Path, names: list[str], width: int, height: int) -> GtFrame:

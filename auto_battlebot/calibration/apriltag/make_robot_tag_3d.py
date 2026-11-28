@@ -10,6 +10,7 @@ import cv2
 import numpy as np
 import trimesh
 
+from auto_battlebot.meshes import merged_mesh
 from auto_battlebot.paths import REPO_ROOT
 
 DICTIONARY = cv2.aruco.DICT_APRILTAG_36h11
@@ -164,10 +165,7 @@ def main() -> None:
     plate = tag_mm + 2 * args.margin
     white = base_box(plate, plate, args.base_height)
     origin = np.array([args.margin, args.margin])
-    black = trimesh.util.concatenate(
-        black_cell_boxes(origin, tag_mm, grid, args.base_height, args.tag_height)
-    )
-    black.merge_vertices()
+    black = merged_mesh(black_cell_boxes(origin, tag_mm, grid, args.base_height, args.tag_height))
 
     print(
         f"robot tag: id {args.tag_id}, {tag_mm:.0f} mm tag on a {plate:.0f} x {plate:.0f} mm "

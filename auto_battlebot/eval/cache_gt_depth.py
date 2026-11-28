@@ -50,7 +50,7 @@ def gt_frame_indices(subdataset: Path) -> dict[int, int]:
 
 def extract(svo_path: Path, wanted: dict[int, int], out_path: Path, depth_mode: str) -> dict:
     """Grab depth at each wanted SVO index. Seeks forward in index order, never backwards."""
-    import pyzed.sl as sl  # type: ignore[import-untyped]
+    import pyzed.sl as sl
 
     init = sl.InitParameters()
     init.set_from_svo_file(str(svo_path))
