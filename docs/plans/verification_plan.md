@@ -12,8 +12,9 @@ The decisions come from a grilling session on 2026-11-15. The full question and 
   native (216), and the web check plus vitest (9); all green in 5 min 38 s. The one red suite was
   `training/synthetic/tests`, which could not import `synthgen` after be3a4302 dropped the venv
   `.pth`; `training/synthetic/pyproject.toml` now sets the pytest `pythonpath`.
-- Phase 1 done: `--fast`, `--changed`, touched-files log, stop hook, verifier agent and verdict
-  hook. Reference: `docs/reference/tools/verify.md`.
+- Phase 1 done: `--fast` and `--changed`. Reference: `docs/reference/tools/verify.md`. The stop
+  hook, touched-files log and verifier agent were removed 2026-11-28 (Q55): lint runs as a git
+  pre-push hook, and review moves to an agentic reviewer on Forgejo PRs.
 - Phase 1.5 done 2026-11-21; see [Outcome](#outcome-2026-11-21).
 - Phase 2 done 2026-11-21 except grading the 2026-10-25 recordings, which are on neither this
   laptop nor megamind; see [Phase 2 outcome](#phase-2-outcome-2026-11-21).
@@ -423,7 +424,8 @@ exact `scripts/verify --only <ids>` command.
 
 ### Phase 5: CI
 
-The repo is public, so no runner is attached to GitHub. A tailnet-only forge mirrors it.
+The repo is public, so no runner is attached to GitHub. A tailnet-only forge holds PRs and CI,
+and GitHub mirrors it (Q54).
 Build plan, diagrams and UI mockups: `docs/plans/forgejo_ci_plan.md`.
 
 **Forge.** Forgejo as a home-apps service on genericservername:
@@ -434,10 +436,11 @@ Build plan, diagrams and UI mockups: `docs/plans/forgejo_ci_plan.md`.
   tailnet `/forgejo/` URL; a landing-page tile
 - Registration disabled; one account
 - SSH published on the tailnet IP only, port 2222
-- Added as a second push URL on `origin`, so `git push` updates GitHub and Forgejo together:
+- `origin` points at Forgejo only; `github-sync` pushes every non-`ci/*` branch to GitHub on push
+  and on PR merge:
 
 ```bash
-git remote set-url --add --push origin ssh://git@<genericservername-tailnet-ip>:2222/<user>/auto-battlebot.git
+git remote set-url origin forgejo:beb/auto-battlebot.git
 ```
 
 The existing GitHub runner in `~/actions-runner` on genericservername (GenericWebsiteName) is
@@ -553,6 +556,8 @@ The script never sends autonomous drive commands; the user drives. HIL runs on d
 | Q50 | Every playground file promoted or deleted, then the directory removed |
 | Q51 | One-off analyses run from the scratchpad, results in `docs/experiments/` |
 | Q53 | CI split: Jetson runs C++ and robot-side Python, megamind runs the rest; nightly runs only when `main` moved (2026-11-27) |
+| Q54 | Forgejo is the primary forge: PRs, review and CI there; `github-sync` mirrors non-`ci/*` branches to GitHub; Forgejo is not kept highly available (2026-11-28) |
+| Q55 | Stop hook, touched-files log and verifier agent removed; `scripts/lint --dry-run` runs as a git pre-push hook; an agentic reviewer on megamind (opencode, open-weight models) comments on Forgejo PRs, built later. Supersedes Q4, Q16, Q24, Q33, Q44, Q47 (2026-11-28) |
 | F1, F8 | Lint discovers reach points from eight sources and fails on unclaimed; firmware pages and other boards excluded for now |
 | F2 | Per-run results store in `data/verify/runs/`, pruned to 500 runs |
 | F3 | Hand `code` stays; coverage adds derived `touches` |

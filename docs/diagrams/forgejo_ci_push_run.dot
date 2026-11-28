@@ -11,7 +11,7 @@ digraph ForgejoCiPushRun {
   ];
   edge [color="#475569" penwidth=1.4 arrowsize=0.8 fontname="Helvetica" fontsize=11];
 
-  push [label="git push (dev box)\nGitHub first, then Forgejo" fillcolor="#E0F2FE" color="#7DD3FC"];
+  push [label="git push (dev box)\nto Forgejo" fillcolor="#E0F2FE" color="#7DD3FC"];
 
   subgraph cluster_forgejo {
     label="Forgejo (genericservername)" fontname="Helvetica" fontsize=14 style="rounded" color="#FB923C"

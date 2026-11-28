@@ -3,30 +3,39 @@
 This plan builds phase 5 of `docs/plans/verification_plan.md`: a tailnet-only Forgejo on
 genericservername, a runner on the spare Orin NX, and status checks that the deploy script and the
 agent read. It covers WP-V12, WP-V13 and WP-V14. The decisions behind it are Q8, Q15, Q22, Q23,
-Q28 to Q31 and Q38 to Q43 in the verification plan's decision log. This plan does not revisit them.
+Q28 to Q31, Q38 to Q43 and Q54 in the verification plan's decision log. This plan does not revisit them.
 
-GitHub stays the public source of truth and gets no runner. Each `git push` also goes to Forgejo,
-which runs C++ and robot-side Python on the Jetson and everything else on megamind ("CI split").
-Forgejo runs `.forgejo/workflows/*.yml` on the Jetson and stores a pass or fail status on the
+Forgejo is the primary forge. Every push, PR, review and CI run happens there. `origin` on the dev
+box points at Forgejo only. Forgejo runs `.forgejo/workflows/*.yml`, C++ and robot-side Python on
+the Jetson and everything else on megamind ("CI split"), and stores a pass or fail status on the
 commit.
 
-## Status (2026-11-27)
+GitHub is a public mirror with no runner. A home-apps service, `github-sync`, pushes every branch
+except the runner's own `ci/*` branches to GitHub whenever Forgejo gets a push or merges a PR.
 
-WP-V12 is up except the landing tile and README row: Forgejo 17.0.2 serves `/forgejo/`, SSH on
-2222 takes pushes, and `origin` pushes to GitHub and Forgejo. compute-1 runs the `jetson` runner
-(`auto-battlebot-compute-1`) under systemd, `ci` egress-limited and tagged `tag:ci`.
+Forgejo going down blocks nothing that matters. It exists so I can review AI work in chunks as
+PRs. At a competition I work on a local branch anyway and push when the tailnet is back, so
+Forgejo gets no high-availability setup and no backup job.
+
+## Status (2026-11-28)
+
+WP-V12 is up except the landing tile and the README row: Forgejo 17.0.2 serves `/forgejo/`, SSH
+on 2222 takes pushes, and `origin` points at Forgejo only. compute-1 runs the `jetson` runner
+(`auto-battlebot-compute-1`) under systemd, `ci` egress-limited and tagged `tag:ci`. megamind
+runs the `x86` runner.
 
 Code written: `verify --target`/`--nightly`, the `jetson` and `gpu` markers, `scripts/lint
 --strict/--only/--skip/--protocol-dump`, `verify.ci_clips`, `verify.ci_engines` with
 `ci/build_engines.sh`, `push.yml`, `nightly.yml`, `auto_battlebot/ci/status.py`, the deploy
-warning, and `auto_battlebot/ci/relay.py`. The playback profiles list the `aarch64_sm87` engines
-beside the x86 ones. Still on boxes and accounts: the megamind runner, Jetson playback baselines,
-the relay container and its GitHub token, the `main` ruleset, the landing tile.
+warning, `auto_battlebot/ci/forge.py`, and `auto_battlebot/ci/github_sync.py`. The playback
+profiles list the `aarch64_sm87` engines beside the x86 ones. `github-sync` runs on
+genericservername since 2026-11-28: its first reconcile fast-forwarded GitHub `main` from
+be34af4c to 5bc5ed44, and a webhook test pushed and deleted a test branch within 5 s while a
+`ci/` branch stayed off GitHub. Still on boxes and accounts: Jetson playback baselines, the
+Forgejo `main` protection, the landing tile.
 
 - The status client reads the forge URL and repo from `~/.config/auto-battlebot/forgejo.toml`, so
   the tailnet hostname stays out of the code.
-- The relay is one stdlib file with no `auto_battlebot` imports, so the home-apps container runs
-  it with a stock Python image and the file mounted.
 - `ci/forgejo-runner.service` is the runner unit for both boxes; megamind adds
   `ci/forgejo-runner-x86-limits.conf` as a drop-in.
 
@@ -50,22 +59,24 @@ Facts this plan depends on, checked on 2026-11-26:
 
 There are three machines and one rule for each link:
 
-- **Dev box to Forgejo.** `git push` writes to two push URLs on `origin`: GitHub first, then
-  Forgejo over SSH on genericservername's tailnet IP, port 2222. API calls (agent report-back and
+- **Dev box to Forgejo.** `git push` goes to `origin`, which is Forgejo over SSH on
+  genericservername's tailnet IP, port 2222. The dev box never pushes to GitHub. API calls (agent report-back and
   the deploy check) go over HTTPS through `tailscale serve` and Caddy.
 - **Runner to Forgejo.** The runner long-polls Forgejo over HTTPS and only makes outbound
   connections. Nothing on the Jetson listens for Forgejo, so the Jetson needs only Tailscale and
   no open ports.
 - **Runner to the robot network.** There is no route. The `ci` user cannot reach
   `10.42.42.0/24`.
+- **Forgejo to GitHub.** Forgejo calls `github-sync` over the compose network. `github-sync`
+  fetches from Forgejo and pushes to GitHub with a deploy key. It is the only writer to GitHub.
 
 ## How one push runs
 
 ![One push, start to finish](../diagrams/forgejo_ci_push_run.svg)
 
-1. `git push` updates GitHub, then Forgejo. If the Forgejo push fails because the dev box is off
-   the tailnet, git prints the error and exits non-zero after GitHub already took the push. Run
-   `git push` again once back on the tailnet.
+1. `git push` updates Forgejo. Off the tailnet the push fails and the commits stay local until the
+   next push. Forgejo also calls the `github-sync` webhook, which mirrors the branch to GitHub
+   ("GitHub mirror").
 2. Forgejo reads `.forgejo/workflows/` at the pushed sha. `push.yml` matches `on: push`. A new push
    to the same branch cancels the older run, which is Forgejo's default for `on: push`.
 3. Forgejo queues one job with `runs-on: jetson` and sets the commit status to pending.
@@ -140,6 +151,7 @@ Add to `~/home-app/docker-compose.yml` and add `forgejo` to Caddy's `depends_on`
       - FORGEJO__service__REQUIRE_SIGNIN_VIEW=true
       - FORGEJO__actions__ENABLED=true
       - FORGEJO__repository__DEFAULT_PRIVATE=private
+      - FORGEJO__webhook__ALLOWED_HOST_LIST=github-sync
     volumes:
       - ./forgejo/data:/data
     ports:
@@ -195,18 +207,27 @@ docker exec -u git home-apps-forgejo forgejo admin user create \
 
 1. Log in at `/forgejo/`, change the password, add the dev box's SSH public key.
 2. Create an empty private repo `auto-battlebot`.
-3. On the dev box:
-   ```bash
-   git remote set-url --add --push origin git@github.com:Woz4tetra/auto-battlebot.git
-   git remote set-url --add --push origin ssh://git@<genericservername-tailnet-ip>:2222/<user>/auto-battlebot.git
-   git push origin --all
-   ```
-   The first `--add --push` keeps GitHub as a push URL. Once any push URL is set, git stops using
-   the fetch URL for pushes.
-4. Check `git remote -v` shows one fetch URL and two push URLs.
+3. Push every branch once from the dev box: `git push forgejo:beb/auto-battlebot.git --all`.
 
-GitHub stays the source of truth. If `forgejo/data` is lost, recreate the repo and push again.
-Only the run history is lost, so Forgejo gets no backup job.
+### Remotes
+
+`origin` is Forgejo for fetch and push. `github` stays for reading the mirror and fork PRs, with
+pushes disabled so nothing on the dev box can write to GitHub. Switched 2026-11-28:
+
+```bash
+git config --unset-all remote.origin.pushurl
+git remote set-url origin forgejo:beb/auto-battlebot.git
+git remote add github git@github.com:Woz4tetra/auto-battlebot.git
+git remote set-url --push github DISABLED
+git fetch origin
+```
+
+- Branch upstreams name `origin`, so they follow the new URL with no `git branch -u`.
+- `forgejo` is the `~/.ssh/config` host alias for `<genericservername-tailnet-ip>:2222`.
+- Check: `git remote -v` shows Forgejo for both `origin` lines and `DISABLED` as `github`'s push.
+
+If `forgejo/data` is lost, recreate the repo and push every branch from the dev box again. The
+dev box and GitHub both hold the code; only PR discussion and run history are lost.
 
 ## WP-V13: CI Jetson and runner
 
@@ -448,9 +469,9 @@ jobs:
 Only C++ and the Python that runs on the robot needs the Jetson. Everything else runs on
 megamind, which has an NVIDIA GPU, x86 TensorRT 10.14, `mujoco`, the datasets and the tailnet.
 GitHub gets no runner: a GitHub self-hosted runner on a public repo runs fork PRs' code, and a
-Forgejo runner only runs what I push to Forgejo.
+Forgejo runner only runs what I push to Forgejo or open as a Forgejo PR.
 
-| Suite | Jetson (`jetson`) | megamind (`x86`) | Dev box / Stop hook |
+| Suite | Jetson (`jetson`) | megamind (`x86`) | Dev box |
 |---|---|---|---|
 | gtest, debug build | push | | yes |
 | `--playback` lockstep | nightly | | yes |
@@ -523,8 +544,8 @@ with label `x86:host`, with these differences:
   cache, two `mujoco_warp` collision kernels were still compiling after 60 minutes under
   `CPUQuota=400%` (2026-11-27, task 21).
 
-**Merge gate.** The relay posts one GitHub status per job, `forgejo/push/verify-jetson` and
-`forgejo/push/verify-x86`, and the `main` ruleset requires both. Forgejo expands each reusable
+**Merge gate.** Forgejo's `main` protection requires one status per job, `push / verify jetson (push)`
+and `push / verify x86 (push)` ("Forgejo merge gate" below). Forgejo expands each reusable
 workflow call into its own job keyed `verify`, and names a repeat `verify-1` in whichever order it
 expands them, so `verify.yml` names the job `verify ${{ inputs.runs-on }}` to keep the status
 name tied to the box. The caller jobs `jetson` and `x86` are placeholders that wait on the
@@ -559,8 +580,9 @@ python -m auto_battlebot.ci.status --wait HEAD     # polls every 30 s, stops at 
 - It reads `GET /api/v1/repos/<user>/auto-battlebot/commits/<sha>/status`, which returns the
   combined state plus each status's `target_url`.
 - Exit codes: 0 success, 1 failure, 2 pending or no status, 3 unreachable or dirty tree.
-- Token: `~/.config/auto-battlebot/forgejo_token`, a Forgejo access token with only
-  `read:repository`. It lives outside the repo, like other runtime state.
+- Token: `~/.config/auto-battlebot/forgejo_token`, a Forgejo access token with
+  `write:repository` so `forge.py` can open PRs ("Agent report-back"). It lives outside the
+  repo, like other runtime state.
 - On failure it prints the run URL. Printing the failed step name and its last 40 log lines needs
   a job-log API. Check whether Forgejo 17 has one during WP-V14. If it does not, the report gives
   the run URL only.
@@ -573,37 +595,110 @@ python -m auto_battlebot.ci.status --wait HEAD     # polls every 30 s, stops at 
 anything other than success it prints one `WARNING:` line saying why (red, pending, dirty tree,
 HEAD not pushed, Forgejo unreachable) and continues. It never refuses (Q42).
 
-### GitHub merge gate
+### Forgejo merge gate
 
-GitHub blocks merges to `main` until the Forgejo run on the PR head passes.
+Work reaches `main` through a Forgejo PR. I review an agent's branch there as one chunk, and the
+PR merges once both jobs pass.
 
-- **Relay.** A home-apps service, `ci-status-relay`, on genericservername polls Forgejo's runs
-  every 30 s and posts each result to GitHub as a commit status with context `forgejo/push`
-  (pending, success, failure, error). It sets no `target_url`, since the repo is public and the
-  URL would show the tailnet hostname. Its token is a fine-grained GitHub PAT with only Commit
-  statuses read and write on `Woz4tetra/auto-battlebot`, in an env file of its own and not the
-  shared home-apps `.env`. It only reads Forgejo and only writes statuses, so it never starts a
-  run.
-- **Ruleset.** On `main`: require a pull request, require status check `forgejo/push`, admin may
-  bypass.
-- **Merging.** Merge locally with a fast-forward, so the sha that passed is the sha on `main` and
-  the dual-push `origin` updates both forges in one push. GitHub marks the PR merged on its own.
+- **Branch protection** on `main` in Forgejo: no direct pushes, require a PR, require status
+  checks `push / verify jetson (push)` and `push / verify x86 (push)`, admin may bypass. The bypass covers a hotfix pushed
+  from the pits once back on the tailnet.
+- **Merge style.** Any of Forgejo's merge buttons works. The merge happens on Forgejo, so the sha
+  that nightly tests, that `deploy_to_jetson.sh` checks, and that `github-sync` mirrors is the
+  same sha.
+- **PRs on a fresh push.** `push.yml` runs on every branch push, so a PR's head already has its
+  statuses when the PR opens. No `pull_request` trigger is needed.
+
+### GitHub mirror
+
+`github-sync`, a home-apps service on genericservername, mirrors Forgejo to GitHub. It replaces
+`relay.py`: GitHub no longer gets statuses, since nothing merges there.
+
+- **What syncs.** Every Forgejo branch except `ci/*`, plus tags. Workflows that push a branch
+  (baseline updates, engine bumps) must name it `ci/<something>`. That prefix is the only rule,
+  so the webhook path and the reconcile path agree without reading who pushed.
+- **When.** A Forgejo repo webhook calls `http://github-sync:8080/hook` on push, branch create,
+  branch delete and pull request events. Any event is a doorbell: the service runs one full
+  reconcile, so a merged PR (which also pushes `main`) and a plain push take the same path. It
+  also reconciles on start and every 10 minutes (`INTERVAL_S`), which heals hooks missed while the
+  container was down. A reconcile that cannot run (Forgejo still starting) retries after 30 s
+  (`RETRY_S`).
+- **Reconcile.** In a bare clone at `/data/repo.git`:
+  1. Fetch Forgejo's heads and tags with `--prune` into `refs/forgejo/heads/*` and
+     `refs/forgejo/tags/*`, authenticating with `FORGEJO_TOKEN` as an HTTP Basic header.
+  2. `git ls-remote --heads --tags` on GitHub.
+  3. Push each non-`ci/*` branch that differs. `main` pushes without force, so a diverged GitHub
+     `main` fails loudly in the log and is never overwritten. Other branches push with
+     `--force-with-lease=<branch>:<github sha>`, since agent branches get rebased.
+  4. Delete a GitHub branch only if `/data/sync_state.json` shows `github-sync` pushed it (or
+     found it equal to Forgejo), Forgejo no longer has it, and GitHub still has the recorded sha.
+     Branches that exist only on GitHub, like `amro/playback`, are never touched.
+  5. Push new tags without force. A tag that already exists on GitHub is left as is.
+- **Why not Forgejo's push mirror.** The built-in push mirror runs `git push --mirror`, which
+  would also send `ci/*` branches and delete GitHub refs Forgejo lacks.
+- **Code.** `auto_battlebot/ci/github_sync.py`, stdlib plus the `git` CLI, no `auto_battlebot`
+  imports, so the container mounts the one file. It checks the webhook's `X-Forgejo-Signature`
+  HMAC (sha256) against `WEBHOOK_SECRET` and answers 403 otherwise; `GET /healthz` answers 200.
+  Tests in `auto_battlebot/ci/tests/test_github_sync.py` run against two local bare repos
+  standing in for the forges: a branch and tag push with a `ci/*` branch skipped, a rebased
+  branch, a diverged `main` refused, a Forgejo branch deletion, a GitHub-only branch left alone,
+  webhook signatures, and the retry on an unreachable Forgejo.
+- **Credentials.** Both in `~/home-app/github-sync/sync.env` (`chmod 600`), not the shared
+  home-apps `.env`:
+  - `FORGEJO_TOKEN`: a Forgejo access token with only `read:repository`, for the fetch over
+    `http://forgejo:3000`.
+  - `WEBHOOK_SECRET`: the same string as the Forgejo webhook's secret.
+  - The GitHub side is a deploy key with write access on `Woz4tetra/auto-battlebot` only, mounted
+    read-only at `/run/secrets/github_deploy_key`. A deploy key reaches one repo, which is less
+    than a fine-grained PAT can.
+- **Compose service.** `python:3.12-slim` has no `git`, so `ci/github_sync.Dockerfile` adds `git`
+  and `openssh-client`. Both files are copies of the repo's:
   ```bash
-  git checkout main
-  git merge --ff-only <branch>
-  git push origin main
+  scp auto_battlebot/ci/github_sync.py genericservername:home-app/github-sync/github_sync.py
+  scp ci/github_sync.Dockerfile genericservername:home-app/github-sync/Dockerfile
+  ssh genericservername 'cd ~/home-app && docker compose up -d --build github-sync'
   ```
-  The push uses the admin bypass. A merge in GitHub's web UI makes a new sha that Forgejo never
-  sees: nightly then tests a stale `main` and the deploy warning fires on every merge commit.
-- **Fork PRs.** Forgejo never fetches from GitHub, so a fork PR waits on `forgejo/push` until I
-  push it to Forgejo. Read the whole diff first, mainly `.forgejo/workflows/`, `scripts/`,
+  ```yaml
+    github-sync:
+      build: ./github-sync
+      container_name: home-apps-github-sync
+      restart: unless-stopped
+      depends_on:
+        - forgejo
+      command: ["python", "-u", "/app/github_sync.py"]
+      env_file: ./github-sync/sync.env
+      environment:
+        - FORGEJO_URL=http://forgejo:3000
+        - FORGEJO_REPO=beb/auto-battlebot
+        - GITHUB_REMOTE=git@github.com:Woz4tetra/auto-battlebot.git
+        - SKIP_PREFIX=ci/
+      volumes:
+        - ./github-sync/github_sync.py:/app/github_sync.py:ro
+        - ./github-sync/github_deploy_key:/run/secrets/github_deploy_key:ro
+        - ./github-sync/data:/data
+      expose:
+        - "8080"
+  ```
+  `/data` holds the bare clone, `sync_state.json` and `known_hosts` (GitHub's host key, accepted
+  on first connect). `github-sync/.gitignore` keeps the key, `sync.env` and `data/` out of the
+  home-apps repo. On start the log prints `mirroring beb/auto-battlebot to
+  git@github.com:Woz4tetra/auto-battlebot.git`, then one `<branch> <old sha> -> <new sha>`,
+  `delete <branch>`, `tag <name> -> <sha>` or `error ...` line per action. Skipped `ci/*`
+  branches print nothing.
+- **No GitHub ruleset.** I am the only writer, and the dev box cannot push to GitHub ("Remotes"),
+  so nothing restricts GitHub itself. The one way left to diverge is GitHub's web UI (merge
+  button, file editor). A diverged `main` stops mirroring with `error main` in the log until I
+  push the same commits to Forgejo; a diverged branch gets overwritten by Forgejo's copy on the
+  next reconcile. Don't change code on GitHub.
+- **Fork PRs on GitHub.** Read the whole diff first, mainly `.forgejo/workflows/`, `scripts/`,
   `install/`, CMake files, `conftest.py` and test fixtures, since `scripts/verify` runs all of
-  them. Then:
+  them. Then bring it to Forgejo as a PR:
   ```bash
-  git fetch origin pull/<N>/head:pr-<N>
-  git push forgejo:beb/auto-battlebot.git pr-<N>
+  git fetch github pull/<N>/head:pr-<N>
+  git push origin pr-<N>
   ```
-  The head sha matches on both forges, so the relay's status lands on the PR.
+  Open a Forgejo PR from `pr-<N>`. Once it merges, `github-sync` pushes `main` and GitHub marks
+  the fork PR merged, because its head commit is now on `main`.
 
 ### Agent report-back
 
@@ -611,14 +706,48 @@ Add to the root `CLAUDE.md` under Validation: after a push the user asked for, r
 `python -m auto_battlebot.ci.status --wait HEAD` and report the result with the run URL. A red run
 reopens the task. The agent still pushes only when asked.
 
+Agents open PRs on Forgejo. `gh pr create` targets GitHub, where nothing merges, so the root
+`CLAUDE.md` says to use `python -m auto_battlebot.ci.forge pr create` instead. That needs `pr
+create`, `pr view` and `pr list` subcommands in `forge.py` beside `run list` and `run view`,
+calling `POST /repos/{owner}/{repo}/pulls` with the `write:repository` token from "Status
+client".
+
+## PR reviewer (later)
+
+An agentic reviewer on megamind reads each Forgejo PR and leaves review comments. It replaces the
+`verifier` agent and the Stop hook, which were removed 2026-11-28 (verification plan Q55). This
+section fixes the interfaces; the build is a later work package.
+
+- **Runtime.** opencode on megamind, driving an open-weight model served locally on the A6000.
+  Model choice, serving stack and context size get picked when the work package starts.
+- **Trigger.** A Forgejo repo webhook on `pull_request` (opened, synchronized) and on a PR comment
+  that asks for a re-review. A comment trigger lets me re-run it without a push.
+- **Input.** The PR diff, the base and head shas, the PR description, and the root and
+  per-directory `CLAUDE.md` files the diff touches. It reads the checkout at the head sha and may
+  run `scripts/verify --changed` there. It never pushes.
+- **Output.** One Forgejo review per run, with inline comments anchored to file and line, through
+  `POST /repos/{owner}/{repo}/pulls/{index}/reviews`. Review state `COMMENT`, never `APPROVE` or
+  `REQUEST_CHANGES`, so the merge gate stays the two CI statuses and my own read.
+- **Isolation.** It runs pushed code, so it gets the same treatment as the `x86` runner: its own
+  unprivileged user, the `ci_egress` nftables rules, a capped systemd slice, and the GPU queue
+  check from "CI split", so it waits while `training/gpu_queue.py status --json` shows a running
+  job.
+- **Token.** A Forgejo bot account with write access on `beb/auto-battlebot` only, so its
+  comments carry its own name.
+
+Open for that work package: which model, how it handles a diff larger than its context, and
+whether it reruns automatically on every push to the PR or only on request.
+
 ## Risks
 
 | Risk | What happens | Mitigation |
 | --- | --- | --- |
-| Dev box off the tailnet | Forgejo push fails after GitHub took it | Push again on the tailnet. CI for that sha runs late |
+| Forgejo down or dev box off the tailnet | Push fails; no PRs, CI or GitHub sync | Work on a local branch and push when it is back. Nothing at a competition depends on Forgejo |
+| `github-sync` down or a webhook lost | GitHub lags Forgejo | 10-minute reconcile timer. Only the public mirror is late |
+| GitHub diverges through its web UI | `main` stops mirroring; a branch edit is overwritten | `main` never force-pushes and the log names the sha. Don't edit or merge on GitHub |
+| A workflow pushes a branch without the `ci/` prefix | It lands on GitHub | Review `.forgejo/workflows/` in the PR; the prefix rule is in this plan and `github_sync.py`'s tests |
 | Jetson offline | Runs stay queued, statuses stay pending | Runner admin page shows offline. Deploy warns "pending" |
-| Fork PR code runs on the box | A pushed PR runs its own scripts as `ci` | Read the diff before pushing. `ci` egress and `tag:ci` keep it off the LAN and tailnet |
-| Merged in GitHub's UI | Forgejo `main` goes stale, the merge sha never gets a status | Merge locally with `--ff-only` |
+| Fork PR code runs on the box | A fork PR brought to Forgejo runs its own scripts as `ci` | Read the diff before pushing. `ci` egress and `tag:ci` keep it off the LAN and tailnet |
 | Cold C++ build on the Orin NX | Push runs are slow | ccache in `ci-data`. Measure both builds in WP-V13 |
 | Clip drift | `--playback` compares against the wrong frames | Manifest check fails the job before any test runs |
 | Engine built on the wrong TensorRT | Engine load fails | Cache key includes the TensorRT version |
@@ -631,6 +760,8 @@ reopens the task. The agent still pushes only when asked.
    route to the robot network, and HIL needs the user driving the robot. Proposal: HIL stays a
    dev-box command from phase 6 and is not a CI workflow.
 3. Forgejo major: 17 or the current LTS line.
+4. Does Forgejo 17's push mirror take a branch filter? If it can skip `ci/*` without `--mirror`
+   deleting GitHub-only refs, it replaces `github-sync`.
 
 ## Next steps
 
@@ -638,6 +769,7 @@ reopens the task. The agent still pushes only when asked.
 2. WP-V13: fix the push run 3 failures (`zed` group, `ffmpeg`, `config.cpp:61`), write
    `verify --target`/`--nightly`, the `jetson` and `gpu` markers, `ci_clips.py`,
    `ci/build_engines.sh` and `nightly.yml`, record Jetson baselines.
-3. WP-V13: set up the megamind runner (`x86:host`, capped slice, GPU queue gate).
-4. WP-V14: write `auto_battlebot/ci/status.py`, the deploy warning, `ci-status-relay`, the GitHub
-   ruleset and the CLAUDE.md report-back line.
+3. WP-V14: get one push green on both runners, then turn on the Forgejo `main` protection with
+   both status contexts.
+4. Add `pr create/view/list` to `forge.py` and the CLAUDE.md lines from "Agent report-back".
+5. Later: build the PR reviewer on megamind ("PR reviewer (later)").

@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from auto_battlebot.ci import relay, status
+from auto_battlebot.ci import status
 
 SHA = "a" * 40
 
@@ -143,61 +143,3 @@ def test_forge_config_comes_from_toml_and_token_file(tmp_path: Path) -> None:
     (tmp_path / "token").write_text("abc\n")
     loaded = status.load_forge(tmp_path / "forgejo.toml", tmp_path / "token")
     assert loaded == status.Forge("https://forge/forgejo", "beb/r", "abc")
-
-
-@pytest.mark.parametrize(
-    ("forgejo", "github"),
-    [
-        ("push / jetson (push)", "forgejo/push/jetson"),
-        ("push / x86 / verify (push)", "forgejo/push/x86/verify"),
-        ("nightly / record", "forgejo/nightly/record"),
-    ],
-)
-def test_github_context_names(forgejo: str, github: str) -> None:
-    assert relay.github_context(forgejo) == github
-
-
-def relay_settings(stub: Stub, tmp_path: Path) -> relay.Settings:
-    stub.routes["/api/v1/repos/beb/auto-battlebot/branches"] = [{"commit": {"id": SHA}}]
-    return relay.Settings(
-        forgejo_url=stub.url,
-        forgejo_repo="beb/auto-battlebot",
-        forgejo_token="ftoken",
-        github_repo="owner/auto-battlebot",
-        github_token="gtoken",
-        state_file=tmp_path / "state.json",
-        interval_s=0,
-        github_api=stub.url,
-    )
-
-
-def test_relay_posts_each_state_change_once_without_a_target_url(
-    stub: Stub, tmp_path: Path
-) -> None:
-    settings = relay_settings(stub, tmp_path)
-    route = f"/api/v1/repos/beb/auto-battlebot/commits/{SHA}/status"
-    stub.routes[route] = combined("pending", ("push / jetson (push)", "pending"))
-    relay.poll_once(settings)
-    relay.poll_once(settings)
-    stub.routes[route] = combined("failure", ("push / jetson (push)", "failure"))
-    relay.poll_once(settings)
-    assert [(p[1]["context"], p[1]["state"]) for p in stub.posts] == [
-        ("forgejo/push/jetson", "pending"),
-        ("forgejo/push/jetson", "failure"),
-    ]
-    path, body, auth = stub.posts[0]
-    assert path == f"/repos/owner/auto-battlebot/statuses/{SHA}"
-    assert "target_url" not in body and auth == "Bearer gtoken"
-
-
-def test_relay_retries_a_commit_github_does_not_have_yet(stub: Stub, tmp_path: Path) -> None:
-    settings = relay_settings(stub, tmp_path)
-    stub.routes[f"/api/v1/repos/beb/auto-battlebot/commits/{SHA}/status"] = combined(
-        "success", ("push / jetson (push)", "success")
-    )
-    stub.post_code = 422
-    relay.poll_once(settings)
-    stub.post_code = 201
-    relay.poll_once(settings)
-    assert len(stub.posts) == 2
-    assert json.loads(settings.state_file.read_text()) == {f"{SHA} forgejo/push/jetson": "success"}

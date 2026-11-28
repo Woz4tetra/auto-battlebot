@@ -23,9 +23,9 @@
 <!-- push -->
 <g id="node1" class="node">
 <title>push</title>
-<path fill="#e0f2fe" stroke="#7dd3fc" stroke-width="1.4" d="M257.5,-359C257.5,-359 104.5,-359 104.5,-359 98.5,-359 92.5,-353 92.5,-347 92.5,-347 92.5,-331 92.5,-331 92.5,-325 98.5,-319 104.5,-319 104.5,-319 257.5,-319 257.5,-319 263.5,-319 269.5,-325 269.5,-331 269.5,-331 269.5,-347 269.5,-347 269.5,-353 263.5,-359 257.5,-359"/>
+<path fill="#e0f2fe" stroke="#7dd3fc" stroke-width="1.4" d="M235.5,-359C235.5,-359 126.5,-359 126.5,-359 120.5,-359 114.5,-353 114.5,-347 114.5,-347 114.5,-331 114.5,-331 114.5,-325 120.5,-319 126.5,-319 126.5,-319 235.5,-319 235.5,-319 241.5,-319 247.5,-325 247.5,-331 247.5,-331 247.5,-347 247.5,-347 247.5,-353 241.5,-359 235.5,-359"/>
 <text text-anchor="middle" x="181" y="-342.4" font-family="Helvetica,sans-Serif" font-size="12.00">git push (dev box)</text>
-<text text-anchor="middle" x="181" y="-329.4" font-family="Helvetica,sans-Serif" font-size="12.00">GitHub first, then Forgejo</text>
+<text text-anchor="middle" x="181" y="-329.4" font-family="Helvetica,sans-Serif" font-size="12.00">to Forgejo</text>
 </g>
 <!-- receive -->
 <g id="node2" class="node">
