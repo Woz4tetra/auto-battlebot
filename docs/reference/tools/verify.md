@@ -1,9 +1,8 @@
-# scripts/verify and the agent gates
+# scripts/verify and the pre-push hook
 
-`scripts/verify` runs every test suite from one command. The Claude Code hooks in
-`.claude/settings.json` run the affected part of it on every stop and require an independent
-verifier verdict for code changes. The code is `auto_battlebot/verify/`; tests are
-`auto_battlebot/verify/tests/test_verify.py`.
+`scripts/verify` runs every test suite from one command. `scripts/git-hooks/pre-push` runs
+`scripts/lint --dry-run` before every push. The code is `auto_battlebot/verify/`; tests are
+`auto_battlebot/verify/tests/test_verify.py` and `scripts/tests/test_pre_push_hook.py`.
 
 ## Commands
 
@@ -23,12 +22,8 @@ only that tier, and with `--fast`, `--changed`, or `--suite` the suites run alon
 `--hil` exit 2 until the nav plan 3.5 smoke tier and phase 6 of
 `docs/plans/verification_plan.md` land.
 
-Step logs go to `.claude/state/verify-logs/<step>.log` (gitignored), or `--log-dir`. The Stop hook
-and `hooks suites` log to `.claude/state/verify-logs/<change hash>/`, so two runs never share a log. A failing step
+Step logs go to `.claude/state/verify-logs/<step>.log` (gitignored), or `--log-dir`. A failing step
 prints its last 40 lines.
-
-The Stop hook exits 0 without running anything when every changed file ends in `.md`, `.png`,
-`.jpg`, `.jpeg`, `.gif`, or `.svg` (`state.DOC_SUFFIXES`).
 
 ## Suites
 
@@ -50,15 +45,15 @@ pytest runs on 8 xdist workers, whole files per worker, with `OMP_NUM_THREADS` a
 counts set to 4. Without the thread cap each worker's torch takes every core and the run is slower
 than serial: FastTD3 went from 20 s to 700 s. A single test file runs in-process with no workers.
 
-Tests over 5 s carry `@pytest.mark.slow`, and `--fast` (the Stop hook) leaves them out. The full
+Tests over 5 s carry `@pytest.mark.slow`, and `--fast` leaves them out. The full
 `scripts/verify` still runs them. The slow set: the warp zero-friction rollout (85 s), three
 `test_sysid_coverage.py` cases, two `test_mk2_pcba.py` cases, the FastTD3, PPO and toy EKF cases in
-`test_rl_core.py`, and `test_sensing_model.py::test_measured_fraction_matches_tables`. The Stop
-hook's pytest set for a filter-and-RL change dropped from about 250 s to 17 s.
+`test_rl_core.py`, and `test_sensing_model.py::test_measured_fraction_matches_tables`. The `--fast`
+pytest set for a filter-and-RL change dropped from about 250 s to 17 s.
 
 ## CI targets
 
-CI runs `verify` with `--target`; the dev box and the Stop hook never pass it and run every suite.
+CI runs `verify` with `--target`; the dev box never passes it and runs every suite.
 
 ```bash
 scripts/verify --fast --target jetson              # Forgejo push job on the CI Jetson
@@ -97,13 +92,6 @@ checkout can replay.
   prints the mapping. Builds share TensorRT tactic timings through
   `~/ci-data/engines/timing_<trt version>.cache`, which outlives the job checkout.
 
-### One suite run per change
-
-`venv/bin/python -m auto_battlebot.verify.hooks suites --session <id>` runs the fast suites on the
-session's change and records `verify-pass-<hash>`. The verifier runs it instead of
-`scripts/verify`, and the Stop hook skips its own run when the marker exists, so the suites run
-once per change hash whichever of the two gets there first.
-
 ## Selection
 
 `--changed` maps each path to suites:
@@ -129,64 +117,15 @@ follows real transitive includes and needs one earlier build. The Python import 
 A code file (`.py`, `.cpp`, `.hpp`, `.sh`, `.ts`, `.svelte`, ...) that selects nothing prints as
 `no test covers <path>`. It does not fail the run.
 
-## Agent hooks
+## Pre-push hook
 
-All state lives in `.claude/state/` (gitignored), keyed by session id.
+`scripts/lint` sets `core.hooksPath` to `scripts/git-hooks` on its first run, which enables
+`pre-commit` (comment budget on staged files) and `pre-push`.
 
-| Hook | Command | Does |
-| --- | --- | --- |
-| SessionStart | `hooks session-start` | records `HEAD` in `base-<session>.txt` |
-| PostToolUse on Write, Edit, MultiEdit, NotebookEdit | `hooks touch` | records `HEAD` as the base for a session that has none yet |
-| Stop | `hooks stop` | runs `verify --fast --changed` over the touched files, then checks the verdict |
-| SubagentStop, matcher `verifier` | `hooks subagent-stop` | records the verifier's verdict |
-
-The touched files are read from git: `git diff --name-only --no-renames <base>` (commits since the
-base and working-tree edits, deletions included) plus untracked files that are not ignored. Edits
-made through Bash and commits made during the session count the same as edit-tool writes. Paths
-under `.claude/state/` and `.claude/worktrees/` are left out. The working tree is shared, so
-uncommitted edits someone else makes during the session count as part of the change too. The
-verifier records no base, so it never opens a change of its own.
-
-### Stop
-
-1. No touched files: pass.
-2. The change hash is a SHA-256 over each touched path and its current bytes. A pass is cached
-   as `verify-pass-<hash>`, so an unchanged change does not re-run.
-3. A failing step blocks the stop with the step summary.
-4. When a touched path is under `src/`, `include/`, `firmware/`, `auto_battlebot/`, or `tests/`,
-   the stop needs a `PASS` verdict for the current hash. No verdict blocks with the session id
-   and hash the verifier needs. A `FAIL` verdict blocks with its findings.
-5. The same hash blocking for the same reason a third time lets the stop through with the reason,
-   so the user decides. A finding (file and check) that failed in two verdicts lets the stop
-   through the same way.
-
-### Verifier
-
-`.claude/agents/verifier.md`, Sonnet, tools Read, Grep, Glob, Bash. It gets the session id, the
-change hash, and the user's request, and reads the change itself:
-
-```bash
-venv/bin/python -m auto_battlebot.verify.hooks change --session <id>   # hash, base, files, diff
-venv/bin/python -m auto_battlebot.verify.hooks mutant --session <id>   # mutation worktree
-```
-
-`mutant` makes `.claude/worktrees/mutant-<hash>` at the base commit, copies in the current
-touched test files (paths under a `tests/` or `test/` directory, `test_*`, `*_test.*`), and
-symlinks the untracked `data/`, `third_party/`, and `web/node_modules/` content from the main
-checkout. A new test that passes there does not test the change.
-
-The verifier ends its final message with one line:
-
-```
-VERDICT {"hash": "<hash>", "result": "PASS" | "FAIL", "findings": [{"file", "line", "check", "detail"}]}
-```
-
-The verdict reaches `verdict-<hash>.json` two ways. The SubagentStop hook reads the verifier's
-final message, or the last `SubagentHandback` message in `agent_transcript_path` when the final
-message is empty (a background subagent reports through that tool, so `last_assistant_message`
-arrives empty). The Stop hook also scans `<session transcript>/subagents/agent-*.meta.json` for
-finished agents with `agentType` `verifier` and reads the VERDICT from their transcripts. Either
-way, only a verdict naming the current hash counts.
-
-While `background_tasks` in the Stop event lists a running verifier, the stop goes through
-without a block, so waiting on a verifier does not use up the two blocks.
+- `pre-push` reads the refs git is about to push from stdin. A push that only deletes branches
+  skips lint.
+- Otherwise it runs `scripts/lint --dry-run` over the working tree and exits 1 on a failure,
+  which aborts the push. A full dry run took 27 s on the dev box (2026-11-28).
+- It checks the working tree, not the pushed commits, so commit or stash edits first for the
+  result to describe what you push.
+- `git push --no-verify` skips it.

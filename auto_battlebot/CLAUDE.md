@@ -21,7 +21,7 @@
   | `datasets/` | Cage-high video download and annotation, image cache cleanup |
   | `nav/` | Navigation field tests and their lockstep reproductions |
   | `rl/` | RL environments, policies, lockstep eval, checkpoint export, sensing-model fits |
-  | `verify/` | `scripts/verify` suites, selection, playback tiers, Stop hook |
+  | `verify/` | `scripts/verify` suites, selection, playback tiers |
   | `tensorrt_build` | Engine builder scaffolding shared by both export CLIs |
 
 - No Python library sources under `scripts/`. A recurring analysis CLI is a module in the

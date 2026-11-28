@@ -11,7 +11,8 @@ from pathlib import Path
 
 from auto_battlebot.verify import suites
 from auto_battlebot.verify.selection import SUITES, Selection, everything, select
-from auto_battlebot.verify.state import STATE_DIR
+
+LOG_DIR = Path(".claude/state/verify-logs")
 
 PLAYBACK_TIERS = {"playback": "lockstep", "realtime": "realtime"}
 LATER_TIERS = {
@@ -136,7 +137,7 @@ def verify(
     ]
     results = suites.run(
         groups,
-        log_dir or root / STATE_DIR / "verify-logs",
+        log_dir or root / LOG_DIR,
         before,
         report,
         parallel=target != "jetson",

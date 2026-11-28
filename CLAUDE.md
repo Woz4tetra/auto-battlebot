@@ -94,17 +94,12 @@ Before committing or reporting a feature complete, run `./scripts/lint` (formatt
 clang-tidy, `ruff check`, `mypy`; `--quick` skips the slow two, `--dry-run` changes nothing). It
 needs `build/` for clang-tidy. Formatters: `.clang-format` (C++), `ruff`, `taplo`.
 
-The Stop hook runs `scripts/verify --fast --changed` (lint, then affected suites) over every file
-that differs from the commit the session started on (git diff plus untracked files), and a
-failure blocks the stop. It skips when every changed file is a `.md` or an image. A change under `src/`, `include/`, `firmware/`, `auto_battlebot/`, or
-`tests/` also needs a PASS from the `verifier` agent (`.claude/agents/verifier.md`); the blocked
-stop says which session id and change hash to give it, along with the user's request verbatim.
+Run `scripts/verify --changed <paths>` over the files you changed before reporting a change done.
 
-While a verifier runs, do not edit files. Any edit changes the change hash, so the verifier
-re-reads a moving diff and its verdict lands on a hash the Stop hook no longer asks about.
-Wait for the verdict, then edit, then spawn a new verifier for the new hash. The verifier runs
-every command in the foreground; a PreToolUse hook (`hooks bash-guard`) blocks background and
-detached commands for it.
+`scripts/git-hooks/pre-push` runs `scripts/lint --dry-run` (about 30 s) and refuses the push on a
+failure. Run `scripts/lint` to apply the fixes, commit, and push again. `git push --no-verify`
+skips it; use that only when the user asks. Review happens on the Forgejo PR
+(`docs/plans/forgejo_ci_plan.md`).
 
 After a push the user asked for, run `python -m auto_battlebot.ci.status --wait HEAD` and report
 the result with the run URL. A red run reopens the task. Push only when asked.
