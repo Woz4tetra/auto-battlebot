@@ -8,6 +8,7 @@ import numpy as np
 import tomli_w
 import trimesh
 
+from auto_battlebot.meshes import merged_mesh
 from auto_battlebot.mujoco_sim import mass_properties
 from auto_battlebot.mujoco_sim.actuator import PlantParams
 from auto_battlebot.mujoco_sim.mjcf import CollisionSet, build_mjcf
@@ -112,9 +113,7 @@ def to_body(assembly: UrdfAssembly, links: tuple[str, ...]) -> trimesh.Trimesh:
     for link in links:
         for mesh, _ in load_mesh_in_root(assembly, EXPORT_DIR / "meshes", link):
             parts.append(mesh.apply_transform(transform))
-    merged: trimesh.Trimesh = trimesh.util.concatenate(parts)
-    merged.merge_vertices()
-    return merged
+    return merged_mesh(parts)
 
 
 def geometry(assembly: UrdfAssembly) -> dict[str, float]:
