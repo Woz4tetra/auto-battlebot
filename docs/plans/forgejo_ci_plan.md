@@ -62,12 +62,12 @@ before.
 1. On the Jetson, replay the lockstep clips at the PR's merge base and at its head (about 15 min).
 2. Post one PR comment through the forge client: a table of metric deltas per clip, the topics that
    differ, and new red checks. It never fails the PR; the merge gate stays the two push statuses.
-3. Send the result to the metrics app as a `compare` run.
+3. Post the result to Bencher as a `compare` run.
 
 ## Metrics history
 
-Every nightly and every `compare` run sends its results to the metrics app
-(below) as one JSON document:
+Every nightly and every `compare` run writes one JSON document to its run directory and uploads it
+as a Forgejo run artifact:
 
 ```json
 {
@@ -93,104 +93,121 @@ Every nightly and every `compare` run sends its results to the metrics app
 }
 ```
 
-- `auto_battlebot.verify.playback report` builds it from the run directory; the nightly's `record`
-  job posts it with a bearer token.
-- The post never decides the nightly. If the app is unreachable, the document goes to
-  `~ci/ci-data/metrics_spool/` and the next nightly posts the backlog first, oldest first. The app
-  dedupes on `(forgejo_run, kind, machine_class)`.
-- The gate thresholds live in `auto_battlebot/verify/playback.py`. The app shows `gate` and
-  `problems` as sent and never computes a verdict.
+- `auto_battlebot.verify.playback report` builds it from the run directory. The document is the
+  full record: the lists (`red_checks`, `differing_topics`, `problems`) live only here and in the
+  run's summary, and Bencher gets the numbers.
+- `auto_battlebot.verify.playback post` turns the document into Bencher Metric Format and runs
+  `bencher run --adapter json --file` (mapping below). The nightly's `record` job calls it.
+- The post never decides the nightly. If Bencher is unreachable, the document goes to
+  `~ci/ci-data/metrics_spool/` and the next nightly posts the backlog first, oldest first, each with
+  its original `--hash`.
+- The gate thresholds live in `auto_battlebot/verify/playback.py`. Bencher gets no thresholds, so it
+  never raises an alert of its own; the gate result arrives as the `gate_pass` measure.
 - `python -m auto_battlebot.verify.playback history --clip sphinx --metric opponent_coverage
-  --last 30` reads the app's API and prints the table, for agents and the terminal.
-- Token: `METRICS_INGEST_TOKEN` in home-apps `.env`, and
-  `~ci/.config/auto-battlebot/metrics_token` on compute-1. Any job on compute-1 runs pushed code as
-  `ci` and can read it, so a pushed branch could post a fake run. Each run names its
-  `forgejo_run` and sha, which the app links to, so a fake shows up as a run with no matching
-  nightly; I accept that.
-- Egress: `ci` already reaches `100.97.149.90:443`, which is the Caddy in front of every home app,
-  so `ci_egress.nft` needs no change.
+  --last 30` resolves the names to UUIDs, reads `GET /v0/projects/auto-battlebot/perf`, and prints
+  the table, for agents and the terminal.
+- Token: a Bencher API key for a `ci` user with write access to the `auto-battlebot` project only,
+  at `~ci/.config/auto-battlebot/bencher_key` on compute-1. Any job on compute-1 runs pushed code as
+  `ci` and can read it, so a pushed branch could post a fake run. Each report carries its sha and
+  `--ci-number` (the Forgejo run), so a fake shows up as a point with no matching nightly; I accept
+  that.
+- Egress: `ci` already reaches `100.97.149.90:443`, the Caddy in front of every home app, so
+  `ci_egress.nft` needs no change.
+
+### Mapping to Bencher
+
+| Document | Bencher |
+| --- | --- |
+| `machine_class` | testbed |
+| `kind: nightly` | branch `main` |
+| `kind: compare` | branch `pr-<n>`, `--start-point main --start-point-hash <base_sha> --start-point-reset` |
+| `sha` | `--hash` |
+| `forgejo_run` | `--ci-number` |
+| `clip` + `tier` | benchmark `<clip>/<tier>`, for example `sphinx/lockstep` |
+| each key in `metrics` | measure of the same name |
+| `max_robot_move_um` | measure `max_robot_move_um` |
+| `red_checks`, `differing_topics` | measures `red_check_count`, `differing_topic_count` |
+| `gate` | measure `gate_pass`, 1 or 0 |
+
+A `compare` run posts twice to `pr-<n>`: the merge base, then the head. `--start-point-reset`
+clears the branch first, so its plot is always base then head for the latest compare.
 
 ## Metrics app (home-apps)
 
-A new home app at `/metrics/` that shows the playback metrics over time. It lives in the
-home-apps repo (`~/home-app` on genericservername), not in this one, and follows that repo's
-"Adding an app" steps.
+Bencher Self-Hosted at `/metrics/`. It lives in the home-apps repo (`~/home-app` on
+genericservername), not in this one, and follows that repo's "Adding an app" steps, except that
+there is no app code: two upstream images plus config.
 
 ### Layout
 
-Same shape as `tv/`:
-
 ```
 metrics/
-  Dockerfile        build context is the repo root, BASE_PATH build arg
-  package.json      install:all, dev, dev:web, build, typecheck, test
-  server/           Fastify 4, @home-apps/shared auth, better-sqlite3, vitest
-  web/              React 18, Vite 5, Tailwind 4, @home-apps/ui, uPlot for charts
-  data/             metrics.db (bind mount, gitignored)
+  etc/bencher.json   API server config: console URL, SMTP off, database path
+  data/              bencher.db (bind mount, gitignored)
   README.md
 ```
 
-- Compose service `metrics`, container `home-apps-metrics`, `PORT=23114`, `DATA_DIR=/data`,
-  `./metrics/data:/data`.
-- Caddy: `redir /metrics /metrics/ 301` and `handle_path /metrics/*` to `metrics:23114`.
-- Landing card in `caddy/site/index.html` with its own accent, and a row in the README table.
-- Passcode login through `@home-apps/ui` for the pages. `POST /api/runs` takes only the bearer
-  token and skips the session check.
-- Backup: `deploy/backup-metrics.sh`, the `backup-recipes.sh` pattern, rsyncs `metrics/data/` to
-  `megamind:backups/metrics-data` nightly. Losing it loses only history; the gate does not read it.
+- Compose service `metrics-api`, container `home-apps-metrics-api`, image
+  `ghcr.io/bencherdev/bencher-api` pinned to an exact tag, port 6610. Mounts
+  `./metrics/etc:/etc/bencher` and `./metrics/data:/var/lib/bencher/data`.
+- Compose service `metrics-console`, container `home-apps-metrics-console`, image
+  `ghcr.io/bencherdev/bencher-console` at the same tag, port 3000.
+  `BENCHER_API_URL=https://<host>/metrics/api`, with `INTERNAL_API_URL=http://metrics-api:6610` for
+  server-side calls inside the compose network.
+- Caddy: `redir /metrics /metrics/ 301`, `handle_path /metrics/api/*` to `metrics-api:6610`, then
+  `handle_path /metrics/*` to `metrics-console:3000`.
+- Home shortcut: a landing card in `caddy/site/index.html`, with its own accent, linking to
+  `/metrics/console/projects/auto-battlebot/perf` with `main`, the default testbed
+  `aarch64_sm87_trt10.3_zed5.2`, every lockstep benchmark and `opponent_coverage` preselected. A
+  second link on the card goes to the project's plots page. Plus a row in the README table.
+- Auth: the tailnet is the boundary, like the other home apps. The `auto-battlebot` project is
+  public, so viewing needs no login. One admin account (me) and the `ci` user, created with SMTP
+  off, so the confirmation token comes from the API log.
+- Plots: one saved project plot per key metric (coverage, jumps per minute, command means, moving
+  fraction, `gate_pass`), each on `main` with the default testbed and every lockstep benchmark.
+  These replace the old Overview page.
+- Backup: `deploy/backup-metrics.sh`, the `backup-recipes.sh` pattern. It runs
+  `sqlite3 bencher.db ".backup bencher.db.bak"` and rsyncs the copy to
+  `megamind:backups/metrics-data` nightly, because a raw rsync of a live SQLite file can tear.
+  Losing it loses only history; the gate does not read it.
 
-### Data
+### What the old page plan loses
 
-SQLite, two tables:
+- The Overview table with deltas to the previous nightly and to 7 back, and red cells for failing
+  metrics. The nightly's run summary carries those deltas instead; Bencher shows the trend.
+- The tolerance band on the chart.
+- Run and Compare pages with topic lists and problems. Those stay in the Forgejo run summary and
+  artifact, and the compare PR comment carries the base against head table. Bencher reports link
+  to the run through `--ci-number`.
 
-| Table | Columns |
-| --- | --- |
-| `runs` | `id`, `kind` (`nightly`, `compare`), `sha`, `base_sha`, `pr`, `forgejo_run`, `machine_class`, `started_at`, `received_at`, unique on `(forgejo_run, kind, machine_class)` |
-| `clip_results` | `run_id`, `clip`, `tier`, `metrics` (JSON), `red_checks` (JSON), `differing_topics` (JSON), `max_robot_move_um`, `gate`, `problems` (JSON) |
+### Check first
 
-Metrics stay a JSON column so a new metric in `playback.py` needs no migration; the app lists
-whatever keys arrive.
+WP-M1 starts with a one-evening spike on genericservername, posting PR #7's recorded runs, before
+any compose or Caddy work:
 
-### API
-
-| Route | Does |
-| --- | --- |
-| `POST /api/runs` | Bearer token. Validates the document, inserts or replaces on the unique key |
-| `GET /api/runs?kind=&machine=&limit=` | Newest first, with each clip's gate |
-| `GET /api/runs/:id` | One run: every clip, metric, delta to the previous run of the same kind and class |
-| `GET /api/series?clip=&tier=&metric=&machine=&last=` | Points for one chart: `started_at`, value, sha, run id, gate |
-| `GET /api/metrics` | The metric names and clips seen, for the pickers |
-
-### Pages
-
-1. **Overview.** One row per clip and tier. Each key metric shows the latest value, the delta to
-   the previous nightly and to 7 back, and a 30-night sparkline. A cell is red when that night's
-   `problems` name the metric. A header line gives the latest nightly, its sha linked to the
-   Forgejo commit, and its gate.
-2. **Metric chart.** One metric, one line per clip, nightlies on the x axis, with the
-   `CROSS_CLASS_TOLERANCE` band drawn around the previous value. A point links to its run. Red
-   checks show as markers under the axis.
-3. **Run.** Every clip's metrics with deltas, the differing topics, the largest robot move, the
-   problems, and links to the Forgejo run and commit.
-4. **Compare.** `compare` runs by PR: base against head per clip, the same table the PR comment
-   carries.
-
-The machine class is a picker on every page, defaulting to `aarch64_sm87_trt10.3_zed5.2`.
+- The console works from the `/metrics/` subpath. If it does not, it gets its own port on the
+  tailnet and the landing card links there.
+- Self-hosted use for one project and two users needs no Bencher Plus license.
+- `bencher` ships a linux aarch64 binary for compute-1. If not, `playback post` calls the REST API
+  from Python instead.
+- A replayed spool post does not double a point. If Bencher keeps both, `playback post` checks
+  for a report with the same hash, branch and testbed before posting.
+- The saved-plot URL keeps the preselected testbed and benchmarks for the landing card link.
 
 ### Not in v1
 
 Other CI numbers (suite durations, test counts, the x86 runner) and a shared view outside the
-tailnet. The document format leaves room for more `tier` values if they come.
+tailnet. New `tier` values become new benchmarks with no schema change.
 
 ## Work packages
 
 1. **WP-M0: first nightly on the current rule.** Merge PR #7, run "First nightly" below.
-2. **WP-M1: metrics app**, in home-apps: server, data, API with tests, then pages, then compose,
-   Caddy, landing card, README, backup. Seed it from PR #7's recorded runs so the pages have data
-   before the first post.
+2. **WP-M1: metrics app**, in home-apps: the "Check first" spike, then compose, `bencher.json`,
+   Caddy, the landing card, the project, users and saved plots, README, backup. Seed it from
+   PR #7's recorded runs so the plots have data before the first post.
 3. **WP-M2: nightly gate and report**, in this repo: `playback_last/`, the previous and 7-back
-   gate, `playback report`, the post and spool, `playback history`, and the `record` job change.
-   Updates `ci/CLAUDE.md` and `docs/reference/tools/playback_regression.md`.
+   gate, `playback report`, `playback post` and the spool, `playback history`, and the `record`
+   job change. Updates `ci/CLAUDE.md` and `docs/reference/tools/playback_regression.md`.
 4. **WP-M3: compare workflow** and its PR comment.
 5. **WP-M4: delete the committed lockstep tier** and `playback_series/` after two green nightlies
    on the new gate.
