@@ -4,11 +4,9 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
-#include <functional>
 #include <future>
 #include <limits>
 #include <memory>
-#include <mutex>
 #include <sl/Camera.hpp>
 #include <thread>
 
@@ -18,11 +16,13 @@
 #include "rgbd_camera/rgbd_camera_interface.hpp"
 #include "rgbd_camera/svo_recorder.hpp"
 #include "rgbd_camera/zed_device.hpp"
+#include "thread_safety/mutex.hpp"
 
 namespace auto_battlebot {
 class ZedRgbdCamera : public RgbdCameraInterface {
    public:
-    explicit ZedRgbdCamera(ZedRgbdCameraConfiguration &config);
+    explicit ZedRgbdCamera(const ZedRgbdCameraConfiguration &config,
+                           std::unique_ptr<ZedDevice> device = std::make_unique<ZedDevice>());
     ~ZedRgbdCamera();
     bool initialize() override;
     void cancel_initialize() override;
@@ -35,50 +35,39 @@ class ZedRgbdCamera : public RgbdCameraInterface {
    private:
     void capture_thread_loop();
     bool capture_frame();
-    void reset_capture_timing_stats() const;
+    void reset_capture_timing_stats() const REQUIRES(data_mutex_);
     void reset_runtime_state();
-    // Block until frame_ready() (or a lifecycle/disconnect event). `lock` must be held on
-    // entry. Returns false if the camera disconnected while waiting.
-    bool wait_for_new_frame(std::unique_lock<std::mutex> &lock, int &wait_loops,
-                            const std::function<bool()> &frame_ready);
+    bool frame_or_disconnect_ready() const REQUIRES(data_mutex_);
+    bool wait_for_frame_or_disconnect(MutexLock &lock, int &wait_loops) REQUIRES(data_mutex_);
 
-    // Asynchronous open() handling.
     std::atomic<bool> cancel_open_{false};
     std::atomic<bool> capture_thread_done_{false};
 
-    // The SDK handle and single-frame capture, shared with the SVO playback camera.
-    ZedDevice device_;
-    CameraData latest_data_;
-    mutable std::mutex data_mutex_;
+    std::unique_ptr<ZedDevice> device_;
+    std::chrono::milliseconds capture_join_timeout_;
+    mutable Mutex data_mutex_;
+    CameraData latest_data_ GUARDED_BY(data_mutex_);
     mutable std::condition_variable data_cv_;
     std::thread capture_thread_;
 
-    // Lifecycle flags.
-    //   is_initialized_:   open() succeeded and the capture thread is running.
-    //   should_close_:     capture requested application shutdown (fatal error / end of SVO).
-    //   stop_thread_:      request the capture thread to exit (re-init / destruction).
-    //   camera_connected_: last grab() succeeded; cleared on grab failure.
-    std::atomic<bool> is_initialized_;
-    std::atomic<bool> should_close_;
-    std::atomic<bool> stop_thread_;
-    std::atomic<bool> camera_connected_;
+    std::atomic<bool> capture_thread_abandoned_{false};
+    std::atomic<bool> capture_running_;
+    std::atomic<bool> shutdown_requested_;
+    std::atomic<bool> stop_capture_thread_;
+    std::atomic<bool> last_grab_ok_;
 
-    // Frame handoff between capture thread and get(). Counters guarded by data_mutex_.
-    // Every captured frame carries depth, so get() never has to request one and wait: it takes
-    // whatever the capture thread last published, same as it does for RGB.
     std::atomic<uint64_t> frame_counter_;
-    mutable uint64_t last_returned_frame_counter_;
+    mutable uint64_t last_returned_frame_counter_ GUARDED_BY(data_mutex_);
 
     GrabHealthMonitor grab_health_;
 
     std::unique_ptr<SvoRecorder> svo_recorder_;
     std::shared_ptr<DiagnosticsModuleLogger> diagnostics_logger_;
 
-    // Capture timing statistics (protected by data_mutex_)
-    mutable uint64_t captures_since_last_report_;
-    mutable double capture_time_sum_ms_;
-    mutable double capture_time_min_ms_;
-    mutable double capture_time_max_ms_;
+    mutable uint64_t captures_since_last_report_ GUARDED_BY(data_mutex_);
+    mutable double capture_time_sum_ms_ GUARDED_BY(data_mutex_);
+    mutable double capture_time_min_ms_ GUARDED_BY(data_mutex_);
+    mutable double capture_time_max_ms_ GUARDED_BY(data_mutex_);
 };
 
 }  // namespace auto_battlebot

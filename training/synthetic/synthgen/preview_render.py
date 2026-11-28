@@ -1,27 +1,8 @@
-"""Preview and full-quality rendering for `pose_camera_server.py` (requires Blender).
-
-Owns three things the HTTP half must never touch: the render settings for each mode, the camera
-pose, and the three views a frame can be shown in.
-
-**Views.** `pinhole`, `distorted` and `rectified` come from `synthgen.lens`, the same module the
-batch pipeline writes its frames through, so a pose flown here in one view renders in the batch
-exactly as it looked. `pinhole` scales with `resolution_percentage` like any render; the warped
-views build their lens at the preview size, because their maps index pixels.
-
-**Mode switching writes a complete set of properties, never deltas.** `restore_render_state` from
-`cage_scene` puts back the drift-prone half (color management, bounces, K, resolution); this
-module writes the rest on top (engine, samples, denoising, persistent data, image format,
-resolution percentage). Preview and full mode each go through the same transition, so neither can
-inherit a leftover from the other.
-
-**The camera is posed by assigning `matrix_world`, never with `add_camera_pose`.** Keyframes would
-accumulate on every WASD frame and a later render would walk the whole animation range. Nothing
-here inserts a keyframe, so `animation_data` stays `None` for the life of the process, which
-`_assert_no_keyframes` checks on every frame: if it ever appears, direct pose assignment starts
-being silently overwritten and WASD mysteriously stops responding.
-"""
+"""Preview and full-quality rendering for `pose_camera_server.py` (requires Blender)."""
 
 from __future__ import annotations
+
+import blenderproc as bproc
 
 import contextlib
 import os
@@ -32,7 +13,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import blenderproc as bproc
 import bpy
 import cv2
 import mathutils
@@ -49,19 +29,14 @@ from synthgen.preview_server import mat_sample_points
 
 logger = get_logger(__name__)
 
-# tmpfs, so the render never touches a disk. One fixed name: a varying one fills /dev/shm.
-PREVIEW_PATH = Path("/dev/shm/ab_pose_preview.jpg")  # noqa: S108 - tmpfs is the point
+PREVIEW_PATH = Path("/dev/shm/ab_pose_preview.jpg")
 PREVIEW_SAMPLES = 8
 PREVIEW_QUALITY = 90
 
 
 @dataclass(frozen=True)
 class ViewSetup:
-    """One view's lens and render settings, cached so a key press does not rebuild the maps.
-
-    Building a warped lens solves the undistortion for every output pixel, so it is kept here,
-    and switching back to a view re-applies its intrinsics rather than solving again.
-    """
+    """One view's lens and render settings, cached so a key press does not rebuild the maps."""
 
     lens: LensView
     size: tuple[int, int]
@@ -70,19 +45,16 @@ class ViewSetup:
     resolution_percentage: int
 
 
+def _preview_denoiser(denoiser: str) -> str:
+    return denoiser if denoiser.lower() != "none" else "OPTIX"
+
+
+def _denoiser_runs_in_compositor(denoiser: str) -> bool:
+    return denoiser.upper() == "INTEL"
+
+
 class OneWayGlass:
-    """Hide the pane the camera stands outside of, the way the batch render does.
-
-    BlenderProc's segmentation stops at the polycarbonate, so a pose shooting through a pane from
-    outside the cage loses every label behind it. `render_poses` solves that by hiding those panes,
-    and the preview has to do the same or a mount flown outside the wall plane looks nothing like
-    what it will render as.
-
-    Unlike `cage.set_one_way_glass`, this writes `hide_render` directly instead of keyframing it:
-    the batch path animates visibility because one pass covers several poses, where the preview
-    only ever shows one. The hidden set is only rewritten when it changes, because toggling
-    visibility re-syncs geometry and throws away Cycles' persistent-data cache.
-    """
+    """Hide the pane the camera stands outside of, the way the batch render does."""
 
     def __init__(self, spec: CageSceneSpec, objects: dict[str, bproc.types.MeshObject]) -> None:
         self._spec = spec
@@ -127,14 +99,10 @@ class PreviewRenderer:
             max(1, round(render_size[0] * preview_percentage / 100)),
             max(1, round(render_size[1] * preview_percentage / 100)),
         )
-        # Both rectification alphas up front: the page toggles between them live, and each one is
-        # a different rectified matrix, so the pinhole view and the overlay both have to follow.
         self._k_rect = {alpha: rectify_maps(calibration, render_size, alpha)[2] for alpha in ALPHAS}
         self._cage_state: RenderState | None = None
         self._setups: dict[tuple[str, bool, float], ViewSetup] = {}
         self._applied: tuple[str, bool, float] | None = None
-
-    # -- properties ------------------------------------------------------------------------
 
     def k_rect(self, alpha: float = 1.0) -> np.ndarray:
         """The rectified matrix for *alpha*, at the full render size."""
@@ -148,14 +116,8 @@ class PreviewRenderer:
     def render_size(self) -> tuple[int, int]:
         return self._render_size
 
-    # -- lifecycle -------------------------------------------------------------------------
-
     def capture_scene_state(self) -> None:
-        """Remember the cage's own render settings. Call once, after the cage is active.
-
-        The intrinsics go in first, so the snapshot `restore_render_state` puts back on every mode
-        transition is this camera at full resolution rather than BlenderProc's 512x512 default.
-        """
+        """Remember the cage's own render settings. Call once, after the cage is active."""
         bproc.camera.set_intrinsics_from_K_matrix(
             self._k_rect[1.0], self._render_size[0], self._render_size[1]
         )
@@ -163,11 +125,7 @@ class PreviewRenderer:
         self._cage_state = snapshot_render_state()
 
     def warm_up(self) -> float:
-        """Render a throwaway frame so the OptiX kernel compile lands before the port opens.
-
-        The first Cycles frame costs about 1.3 s on an RTX 4080 Laptop; every later one is about
-        50 ms. Paying it here keeps it off the user's first keypress.
-        """
+        """Render a throwaway frame so the OptiX kernel compile lands before the port opens."""
         started = time.monotonic()
         self._apply("pinhole", preview=True, alpha=1.0)
         scene = bpy.context.scene
@@ -175,10 +133,8 @@ class PreviewRenderer:
         scene.render.resolution_percentage = 2
         self._render_to(PREVIEW_PATH)
         scene.render.resolution_percentage = was
-        self._applied = None  # force a full property write on the first real frame
+        self._invalidate_applied_settings()
         return time.monotonic() - started
-
-    # -- rendering -------------------------------------------------------------------------
 
     def render_preview(
         self, cam2world: np.ndarray, view: str, alpha: float = 1.0
@@ -215,24 +171,20 @@ class PreviewRenderer:
         camera.matrix_world = mathutils.Matrix(np.asarray(cam2world, dtype=np.float64).tolist())
         bpy.context.view_layer.update()
 
-    # -- mode and view switching -----------------------------------------------------------
+    def _invalidate_applied_settings(self) -> None:
+        self._applied = None
 
     def _apply(self, view: str, preview: bool, alpha: float) -> ViewSetup:
-        # The distorted view is the raw sensor frame, which no rectification alpha touches, so it
-        # shares one cache entry instead of paying the lens-distortion solve again per alpha.
         key = (view, preview, 1.0 if view == "distorted" else alpha)
         if self._applied == key:
             return self._setups[key]
         if self._cage_state is None:
             raise RuntimeError("capture_scene_state() must run before any render")
 
-        # Put back the complete drift-prone set first, so nothing survives from the other mode.
         restore_render_state(self._cage_state)
         scene = bpy.context.scene
         self._write_mode_settings(scene, preview)
         setup = self._setups.get(key) or self._build_setup(view, preview, key[2])
-        # Intrinsics are written on every transition, never only on the first: restore_render_state
-        # just put the base camera back, and a cached setup would otherwise render at that base.
         bproc.camera.set_intrinsics_from_K_matrix(setup.intrinsics, *setup.intrinsics_size)
         scene.render.resolution_percentage = setup.resolution_percentage
         self._setups[key] = setup
@@ -246,23 +198,15 @@ class PreviewRenderer:
         denoiser = self._spec.render.denoiser
         if preview:
             cycles.samples = PREVIEW_SAMPLES
-            cycles.use_adaptive_sampling = False  # overhead with no payoff at 8 spp
-            # Bounces stay at the spec's own values, not a cheaper preview set. The mat is lit
-            # through the polycarbonate panels, so truncating transmission bounces makes the
-            # preview systematically darker than the render it is supposed to be previewing.
-            # Samples are the lever here; the denoiser is what buys back the noise.
+            cycles.use_adaptive_sampling = False
             cycles.max_bounces = 12
             cycles.transmission_bounces = self._spec.render.transmission_bounces
             cycles.transparent_max_bounces = self._spec.render.transmission_bounces
             cycles.glossy_bounces = self._spec.render.glossy_bounces
-            # The scene is static and only the camera moves, so the cache is pure win here. The
-            # batch pipeline turns this off for the opposite reason: it mutates geometry per frame.
             cycles.use_persistent_data = True
             scene.render.image_settings.file_format = "JPEG"
             scene.render.image_settings.quality = PREVIEW_QUALITY
-            # Denoising is not optional at 8 spp; it is what makes the frame legible. Go through
-            # BlenderProc so the view-layer flag OPTIX also needs gets set.
-            denoiser = denoiser if denoiser.lower() != "none" else "OPTIX"
+            denoiser = _preview_denoiser(denoiser)
         else:
             cycles.samples = self._spec.render.samples
             cycles.use_adaptive_sampling = True
@@ -270,11 +214,10 @@ class PreviewRenderer:
             cycles.transmission_bounces = self._spec.render.transmission_bounces
             cycles.transparent_max_bounces = self._spec.render.transmission_bounces
             cycles.glossy_bounces = self._spec.render.glossy_bounces
-            cycles.use_persistent_data = False  # a stale cache must never reach a saved artifact
+            cycles.use_persistent_data = False
             scene.render.image_settings.file_format = "PNG"
         bproc.renderer.set_denoiser(denoiser if denoiser.lower() != "none" else None)
-        # The Intel denoiser runs as a compositor node, so compositing has to stay on for it.
-        scene.render.use_compositing = denoiser.upper() == "INTEL"
+        scene.render.use_compositing = _denoiser_runs_in_compositor(denoiser)
         scene.render.image_settings.color_mode = "RGB"
         scene.render.film_transparent = False
         scene.render.use_sequencer = False
@@ -282,8 +225,6 @@ class PreviewRenderer:
     def _build_setup(self, view: str, preview: bool, alpha: float) -> ViewSetup:
         size = self._preview_size if preview else self._render_size
         if view == "pinhole":
-            # Scale with resolution_percentage, never by rescaling K: it is applied after
-            # projection, so the preview frames identically to the full render by construction.
             lens = build_lens_view(self._calibration, self._render_size, view, alpha)
             return ViewSetup(
                 lens=lens,
@@ -293,8 +234,6 @@ class PreviewRenderer:
                 resolution_percentage=self._preview_percentage if preview else 100,
             )
 
-        # Warped views build the lens at their own size, because its maps index the wide render
-        # in pixels.
         lens = build_lens_view(self._calibration, size, view, alpha)
         logger.info(
             "%s view at %dx%d renders a wide %dx%d frame", view, size[0], size[1], *lens.render_size
@@ -307,17 +246,15 @@ class PreviewRenderer:
             resolution_percentage=100,
         )
 
-    # -- pixels ----------------------------------------------------------------------------
-
     def _render_to(self, path: Path) -> None:
         scene = bpy.context.scene
         scene.render.filepath = str(path)
-        with _suppress_stdout():  # Blender prints a Fra:/Mem: line per render call
+        with _suppress_stdout():
             bpy.ops.render.render(write_still=True)
 
     def _finish(self, setup: ViewSetup, path: Path, quality: int) -> bytes:
         if not setup.lens.warps:
-            return path.read_bytes()  # Blender's own JPEG, already color managed
+            return path.read_bytes()
         image = cv2.imread(str(path), cv2.IMREAD_COLOR)
         if image is None:
             raise RuntimeError(f"Blender wrote no image to {path}")
@@ -333,17 +270,7 @@ class PreviewRenderer:
 
 
 class RobotField:
-    """One imported robot, standing at every mat sample point via linked duplicates.
-
-    The robot is 511 mesh parts. Importing it nine times builds 4599 objects with their own mesh
-    data, which is enough to take the process down; `obj.copy()` shares the mesh datablock, so
-    eight clones cost eight transforms and nothing else. Materials come along for free because
-    they hang off the shared mesh.
-
-    All nine share a heading, so the projected widths in the readout compare like for like. They
-    are placed once, at construction: the sample points are fixed in the world, and moving
-    geometry per frame would throw away Cycles' persistent-data cache.
-    """
+    """One imported robot, standing at every mat sample point via linked duplicates."""
 
     def __init__(self, robot: Any, mat_size_m: float, ground_roll_deg: float) -> None:
         import math
@@ -362,7 +289,7 @@ class RobotField:
             bpy.context.scene.collection.objects.link(parent)
             self._parents.append(parent)
             for original in originals:
-                clone = original.copy()  # shares original.data, so no mesh is duplicated
+                clone = original.copy()
                 bpy.context.scene.collection.objects.link(clone)
                 clone.parent = parent
                 clone.matrix_parent_inverse = original.matrix_parent_inverse.copy()

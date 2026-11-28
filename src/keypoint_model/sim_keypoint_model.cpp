@@ -8,7 +8,6 @@
 namespace auto_battlebot {
 namespace {
 
-/** Pixel of a field-frame floor point, or nullopt when it is behind the camera or off the image. */
 std::optional<Eigen::Vector2d> project_floor_point(const Eigen::Matrix4d &camera_from_field,
                                                    const CameraInfo &camera_info, double x,
                                                    double y) {
@@ -60,7 +59,7 @@ ModelResultStamped sim_measurements_to_keypoints(const SimMeasurementFrame &fram
             keypoint.y = pixel.y();
             keypoint.confidence = 1.0;
             keypoint.detection_index = static_cast<int>(i);
-            keypoint.height_above_plane = 0.0;
+            keypoint.height_above_plane_m = 0.0;
             result.keypoints.push_back(keypoint);
         }
     }
@@ -70,12 +69,10 @@ ModelResultStamped sim_measurements_to_keypoints(const SimMeasurementFrame &fram
 SimKeypointModel::SimKeypointModel(const SimKeypointModelConfiguration &config) : config_(config) {}
 
 ModelResultStamped SimKeypointModel::update(RgbImage image, const CameraInfo &camera_info) {
-    // Looked up here rather than in the constructor: SimRgbdCamera configures the connection, and
-    // the factories do not promise which of the two is built first.
     if (!connection_) connection_ = SimConnection::instance();
     return sim_measurements_to_keypoints(
         connection_->last_measurements(), config_.labels, config_.keypoint_offset_m,
-        connection_->last_camera_from_field(), camera_info, image.header);
+        connection_->last_camera_from_fieldcenter(), camera_info, image.header);
 }
 
 }  // namespace auto_battlebot

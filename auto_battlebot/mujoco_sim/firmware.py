@@ -1,27 +1,4 @@
-"""Mr Stabs Mk2 firmware layer between the radio and the ESCs, for closed-loop simulation.
-
-Mirrors `mix_motor_outputs` (firmware/mr_stabs_mk2/src/main.cpp) and
-`yaw_control::YawController` (firmware/mr_stabs_mk2/lib/yaw_control/) line for line. The fit
-never uses this: it replays the logged per-motor commands, which already come out of the mixer.
-
-Two firmware generations are mirrored, because validate.py replays recordings made before
-the yaw-rate loop:
-
-- `legacy=True`: heading hold with `PidV1` every control loop, quirks included: the integral
-  accumulates the raw error and multiplies by dt only on output, and the tolerance check
-  returns before the derivative term updates its previous error. The stick passes through
-  while turning and for a 0.25 s coast after.
-- `legacy=False` (default): the current firmware. In auto steer, `YawController` runs once
-  per BNO055 sample (100 Hz): the stick commands a yaw rate, heading hold commands the rate
-  back to the held heading, and an inner loop on the gyro sets the differential. Under 5%
-  throttle with the stick centered it idles. It runs upside down too; outside auto steer the
-  stick passes through with a 1% deadband.
-
-The BNO055 heading (`orientation_x`) is degrees in [0, 360) and grows clockwise seen from above;
-`heading_from_yaw` converts the sim's counterclockwise yaw into it, and rates here are
-clockwise-positive to match. That sign is an assumption until a recording pins it (plan
-validation check 5); the firmware checks its own gyro sign at runtime.
-"""
+"""Mr Stabs Mk2 firmware layer between the radio and the ESCs, for closed-loop simulation."""
 
 from __future__ import annotations
 
@@ -29,26 +6,21 @@ import math
 from dataclasses import dataclass, field
 from enum import Enum
 
-TURNING_COOLDOWN_TIME = 0.25  # legacy only
-ANGULAR_SCALE = 1.0  # legacy only
+LEGACY_TURNING_COOLDOWN_S = 0.25
+LEGACY_ANGULAR_SCALE = 1.0
 TURN_THRESHOLD_PERCENT = 1.0
-SAMPLE_PERIOD_S = 0.01  # updown_sensor::SAMPLE_INTERVAL
-GYRO_RANGE_DPS = 2000.0  # BNO055 gyro full scale in its fusion modes
-STANDARD_GRAVITY = 9.80665  # m/s^2
-# updown_sensor.h RIGHT_SIDE_UP_THRESHOLD / UPSIDE_DOWN_THRESHOLD: the sensed gravity z, in m/s^2,
-# must pass -1.0 to read right side up and +1.0 to read upside down; in between it holds. As a
-# chassis up-axis z component that is a +-0.102 band.
-UPDOWN_THRESHOLD_UP_Z = 1.0 / STANDARD_GRAVITY
+SAMPLE_PERIOD_S = 0.01
+GYRO_RANGE_DPS = 2000.0
+STANDARD_GRAVITY_MPS2 = 9.80665
+UPDOWN_THRESHOLD_UP_Z = 1.0 / STANDARD_GRAVITY_MPS2
 
 
 class FlipSwitch(str, Enum):
-    """The transmitter's flip switch (CRSF ch7), as `loop()` in
-    firmware/mr_stabs_mk2/src/main.cpp reads it. Inverted means the throttle is negated before the
-    mixer, so the stick drives wedge-first whichever side is up."""
+    """Transmitter flip switch (CRSF ch7) position."""
 
-    DOWN = "down"  # power-on default: heading hold on, inverted while the IMU reads upside down
-    MIDDLE = "middle"  # heading hold off, never inverted
-    UP = "up"  # heading hold off, always inverted
+    DOWN = "down"
+    MIDDLE = "middle"
+    UP = "up"
 
     @classmethod
     def _missing_(cls, value: object) -> FlipSwitch:
@@ -57,8 +29,7 @@ class FlipSwitch(str, Enum):
 
 @dataclass
 class UpdownSensor:
-    """`UpdownSensor::get_is_upside_down`: the chassis up axis's z component in, with the
-    firmware's hysteresis, so a robot balanced on its edge keeps its last reading."""
+    """Mirror of UpdownSensor::get_is_upside_down with its hysteresis."""
 
     upside_down: bool = False
 
@@ -237,13 +208,24 @@ class YawController:
 
 
 @dataclass
-class FirmwareMixer:
-    """Stick percents, the sensed heading and gyro rate in, per-motor percents out.
+class LegacyHoldState:
+    angle_setpoint: float = 0.0
+    was_turning: bool = False
+    cooldown_timer: float = 0.0
+    was_auto_steer: bool = False
 
-    `step` is one control loop. In the current firmware the heading and gyro only change when a
-    BNO055 sample lands, every `sample_period`, and the yaw loop runs on those samples alone.
-    `pid_output` is the differential the mixer adds to the left wheel and takes off the right.
-    """
+
+@dataclass
+class YawLoopState:
+    active: bool = False
+    was_upside_down: bool = False
+    held: tuple[float, float] | None = None
+    since_sample: float = 0.0
+
+
+@dataclass
+class FirmwareMixer:
+    """Stick percents, the sensed heading and gyro rate in, per-motor percents out."""
 
     auto_steer: bool = True
     legacy: bool = False
@@ -251,55 +233,47 @@ class FirmwareMixer:
     yaw: YawController = field(default_factory=YawController)
     sample_period: float = SAMPLE_PERIOD_S
     pid_output: float = 0.0
-    # legacy heading-hold state
-    angle_setpoint: float = 0.0
-    was_turning: bool = False
-    cooldown_timer: float = 0.0
-    _was_auto_steer: bool = False
-    # current firmware state
-    yaw_loop_active: bool = False
-    _was_upside_down: bool = field(default=False, repr=False)
-    _held: tuple[float, float] | None = field(default=None, repr=False)
-    _since_sample: float = field(default=0.0, repr=False)
+    hold: LegacyHoldState = field(default_factory=LegacyHoldState)
+    loop: YawLoopState = field(default_factory=YawLoopState)
 
     def reset_angle_pid(self, heading_deg: float) -> None:
         """Legacy heading-hold reset."""
         self.pid.reset()
-        self.angle_setpoint = heading_deg
+        self.hold.angle_setpoint = heading_deg
         self.pid_output = 0.0
-        self.was_turning = False
-        self.cooldown_timer = 0.0
+        self.hold.was_turning = False
+        self.hold.cooldown_timer = 0.0
 
     def _legacy_angular(self, b_percent: float, heading_deg: float, dt: float) -> float:
-        angular = b_percent * ANGULAR_SCALE
+        angular = b_percent * LEGACY_ANGULAR_SCALE
         if abs(angular) > TURN_THRESHOLD_PERCENT:
-            self.angle_setpoint = heading_deg
-            self.was_turning = True
-            self.cooldown_timer = TURNING_COOLDOWN_TIME
+            self.hold.angle_setpoint = heading_deg
+            self.hold.was_turning = True
+            self.hold.cooldown_timer = LEGACY_TURNING_COOLDOWN_S
             return angular
-        if self.was_turning:
-            self.cooldown_timer -= dt
-            if self.cooldown_timer <= 0.0:
+        if self.hold.was_turning:
+            self.hold.cooldown_timer -= dt
+            if self.hold.cooldown_timer <= 0.0:
                 self.reset_angle_pid(heading_deg)
-        if self.was_turning:
+        if self.hold.was_turning:
             return 0.0
-        return self.pid.update(self.angle_setpoint, heading_deg, dt)
+        return self.pid.update(self.hold.angle_setpoint, heading_deg, dt)
 
     def _sample(self, heading_deg: float, rate_dps: float, dt: float) -> tuple[float, float, bool]:
         """The heading and gyro rate the firmware sees this loop, and whether they are new."""
-        self._since_sample += dt
-        if self._held is None or self._since_sample >= self.sample_period - 1e-9:
-            self._held = (heading_deg, rate_dps)
-            self._since_sample = 0.0
+        self.loop.since_sample += dt
+        if self.loop.held is None or self.loop.since_sample >= self.sample_period - 1e-9:
+            self.loop.held = (heading_deg, rate_dps)
+            self.loop.since_sample = 0.0
             return heading_deg, rate_dps, True
-        return self._held[0], self._held[1], False
+        return self.loop.held[0], self.loop.held[1], False
 
     def _legacy_step(
         self, a_percent: float, b_percent: float, heading_deg: float, dt: float
     ) -> None:
-        if self.auto_steer and not self._was_auto_steer:
+        if self.auto_steer and not self.hold.was_auto_steer:
             self.reset_angle_pid(heading_deg)
-        self._was_auto_steer = self.auto_steer
+        self.hold.was_auto_steer = self.auto_steer
         if self.auto_steer:
             self.pid_output = self._legacy_angular(b_percent, heading_deg, dt)
         else:
@@ -315,20 +289,19 @@ class FirmwareMixer:
         upside_down: bool,
     ) -> None:
         heading, rate, fresh = self._sample(heading_deg, rate_dps, dt)
-        # a_percent arrives already negated when inverted; stick back drives tail-first either way.
         tail_first_throttle = -a_percent if upside_down else a_percent
         if not self.auto_steer:
             self.pid_output = b_percent if abs(b_percent) > TURN_THRESHOLD_PERCENT else 0.0
-            self.yaw_loop_active = False
+            self.loop.active = False
             return
-        if not self.yaw_loop_active or upside_down != self._was_upside_down:
+        if not self.loop.active or upside_down != self.loop.was_upside_down:
             self.yaw.reset(heading)
-            self.yaw_loop_active = True
+            self.loop.active = True
         if fresh:
             self.pid_output = self.yaw.update(
                 b_percent, tail_first_throttle, heading, rate, self.sample_period
             )
-        self._was_upside_down = upside_down
+        self.loop.was_upside_down = upside_down
 
     def resume(
         self,
@@ -338,13 +311,10 @@ class FirmwareMixer:
         yaw_rate_dps: float,
         pid_output: float,
     ) -> None:
-        """Start the current firmware's yaw loop mid-recording, holding `heading_deg`, with the
-        integral that reproduces the logged `pid_output` (the output minus its feedforward and
-        proportional terms). Seeding the integral with the whole output double-counts the
-        feedforward in a turn: a 2026-10-15 spin then ran 40% faster than the robot did."""
+        """Start the yaw loop mid-recording at `heading_deg`, integral set to give `pid_output`."""
         c = self.yaw.config
         self.yaw.reset(heading_deg)
-        self.yaw_loop_active = True
+        self.loop.active = True
         turning = abs(b_percent) > c.turn_threshold
         rate_command = b_percent / 100.0 * c.max_rate if turning else 0.0
         reverse = min(max(a_percent / 100.0, 0.0), 1.0)

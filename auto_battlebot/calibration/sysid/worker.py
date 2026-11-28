@@ -1,13 +1,4 @@
-"""Refits for the sysid monitor, off the session's thread.
-
-``RefitState`` keeps every usable window's sub-windows and turns a ``RefitJob`` into a
-``RefitReply``: a warm-started fit, the Fisher matrix over every fit window, the contact gate,
-the holdout score, every third time the model ladder, and the ranked suggestions.
-
-Two engines run it. ``InlineEngine`` calls it on ``submit``, which keeps tests and replays
-deterministic. ``ProcessEngine`` runs it in a spawned process so a live session keeps labeling
-while a refit takes a few seconds.
-"""
+"""Refits for the sysid monitor, off the session's thread."""
 
 from __future__ import annotations
 
@@ -15,7 +6,7 @@ import math
 import multiprocessing as mp
 import queue
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
 
 import numpy as np
 
@@ -29,11 +20,17 @@ from auto_battlebot.calibration.sysid.maneuvers import (
 )
 from auto_battlebot.control.plant import MODEL_LADDER
 
-MAX_FIT_WINDOWS = 300  # the fit thins to this many windows; the Fisher matrix uses them all
+MAX_FIT_WINDOWS = 300
 LADDER_EVERY = 3
 CONTACT_SIGMA = 4.0
 CONTACT_AFTER_REFITS = 3
 CONTACT_AFTER_WINDOWS = 10
+
+
+class RefitAdd(NamedTuple):
+    window_id: int
+    role: str
+    subs: list[model.SubWindow]
 
 
 @dataclass
@@ -41,7 +38,7 @@ class RefitJob:
     theta: np.ndarray
     ladder: dict[str, np.ndarray]
     refit_index: int
-    add: list[tuple[int, str, list[model.SubWindow]]]  # (window id, used | holdout, subs)
+    add: list[RefitAdd]
     upto: int
     loop_on: bool
     floor_run_m: float
@@ -69,10 +66,9 @@ class RefitReply:
 
 
 def _hint_cells(motion: model.Motion) -> list[list[int]]:
-    """Coverage-map cells a motion holds for at least HOLD_S, or sweeps through if it holds
-    none (a creep)."""
-    thr, st = motion.throttle, motion.steer
-    n_hold = int(round(HOLD_S / model.DT))
+    """Coverage-map cells a motion holds for at least HOLD_S, or sweeps through."""
+    thr, st = motion.throttle_fwd_pos, motion.steer_left_pos
+    n_hold = int(round(HOLD_S / model.DT_S))
     cells: set[tuple[int, int]] = set()
     start = 0
     for k in range(1, len(thr) + 1):
@@ -125,12 +121,12 @@ class RefitState:
             scale = float(np.sum(r0[mask] ** 2) / max(n, 1))
             if job.refit_index >= CONTACT_AFTER_REFITS and len(ids) >= CONTACT_AFTER_WINDOWS:
                 limit = CONTACT_SIGMA * math.sqrt(max(scale, 1.0))
-                tag_cols = 3 * model.MAX_TAGS
+                tag_cols = 3 * model.MAX_TAG_FIXES_PER_SUB
                 worst = np.max(np.abs(r0[:, :tag_cols]), axis=1)
-                bad = {int(full.owner[i]) for i in np.flatnonzero(worst > limit)}
+                bad = {int(full.owner_window_index[i]) for i in np.flatnonzero(worst > limit)}
                 contact = sorted(bad)
                 self.contact |= bad
-                keep = ~np.isin(full.owner, list(bad))
+                keep = ~np.isin(full.owner_window_index, list(bad))
                 jac = jac[keep]
                 r0 = r0[keep]
                 mask = mask[keep]
@@ -194,19 +190,24 @@ class RefitState:
     @staticmethod
     def _candidate(c: model.Candidate, loop_on: bool) -> dict[str, Any]:
         m = c.motion
-        edges = edges_of(m.throttle, m.steer, np.full(len(m.throttle), loop_on), model.DT)
+        edges = edges_of(
+            m.throttle_fwd_pos,
+            m.steer_left_pos,
+            np.full(len(m.throttle_fwd_pos), loop_on),
+            model.DT_S,
+        )
         return {
             "id": m.id,
             "name": m.name,
             "how": m.how,
-            "gains": np.round(c.gains, 4).tolist(),
-            "score": c.score,
+            "gains": np.round(c.ring_fill_gain, 4).tolist(),
+            "score": c.ring_fill_total,
             "per_sec": c.per_sec,
-            "travel": c.travel,
+            "travel": c.travel_m,
             "fits": c.fits,
-            "seconds": len(m.throttle) * model.DT,
-            "thr": np.round(m.throttle[::4], 3).tolist(),
-            "steer": np.round(m.steer[::4], 3).tolist(),
+            "seconds": len(m.throttle_fwd_pos) * model.DT_S,
+            "thr": np.round(m.throttle_fwd_pos[::4], 3).tolist(),
+            "steer": np.round(m.steer_left_pos[::4], 3).tolist(),
             "cells": _hint_cells(m),
             "edge_cells": sorted({e.edge_cell for e in edges if e.edge_cell is not None}),
         }

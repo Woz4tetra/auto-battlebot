@@ -3,6 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <future>
 #include <memory>
 #include <sl/Camera.hpp>
@@ -57,92 +58,70 @@ inline sl::DEPTH_MODE get_zed_depth_mode(DepthMode depth_mode) {
     throw std::invalid_argument("Unknown DepthMode value");
 }
 
-/**
- * Owns the ZED SDK handle and turns one grab into a CameraData.
- *
- * Knows nothing about threading, recording, replay, or reconnection: those differ between a live
- * camera and an SVO replay, and live in the two RgbdCameraInterface implementations that share
- * this class. What is here is everything both of them would otherwise have to duplicate, notably
- * the open() cancellation and leak-on-timeout handling, which is subtle enough that two copies
- * would drift.
- */
+bool pin_shared_library(const std::string &path);
+
 class ZedDevice {
    public:
-    /** Separates end of file from a real failure. The two owners treat them oppositely: replay
-     *  finishes normally at EndOfFile, a live camera can never see one. */
     enum class GrabStatus { Ok, TransientError, EndOfFile, Fatal };
 
     enum class OpenResult { Opened, Cancelled, Failed, Leaked };
 
+    struct Options {
+        std::chrono::milliseconds open_hard_timeout{30000};
+        std::string ai_library = "/usr/local/zed/lib/libsl_ai.so";
+        std::function<sl::ERROR_CODE(sl::Camera &, const sl::InitParameters &)> open_call =
+            [](sl::Camera &camera, const sl::InitParameters &params) {
+                return camera.open(params);
+            };
+    };
+
     ZedDevice() = default;
+    explicit ZedDevice(Options options) : options_(std::move(options)) {}
+    virtual ~ZedDevice() = default;
     ZedDevice(const ZedDevice &) = delete;
     ZedDevice &operator=(const ZedDevice &) = delete;
 
     void set_params(const sl::InitParameters &params) { params_ = params; }
     sl::InitParameters &params() { return params_; }
 
-    /**
-     * Opens on a background thread so `cancel` can be polled while the SDK call blocks. Returns
-     * Leaked when a cancelled open had to be abandoned, in which case the handle must not be
-     * touched again.
-     */
-    OpenResult open(const std::atomic<bool> &cancel);
+    virtual OpenResult open(const std::atomic<bool> &cancel);
 
-    /** Waits for an in-flight open, leaking the future on hard timeout. False means leaked. */
-    bool await_or_leak_open(const char *context, const char *validation_label);
-    bool has_pending_open() const { return pending_open_.valid(); }
-    void close() { zed_.close(); }
+    virtual bool await_or_leak_open(const char *context, const char *validation_label);
+    virtual bool has_pending_open() const { return pending_open_.valid(); }
+    virtual void close() { zed_.close(); }
 
     void set_tracking_enabled(bool enabled) { tracking_enabled_ = enabled; }
     bool tracking_enabled() const { return tracking_enabled_; }
-    /** Enables positional tracking when configured. Closes the handle and returns false on
-     *  failure, matching what a caller would otherwise have to do itself. */
-    bool enable_tracking();
+    virtual bool enable_tracking();
 
-    /** Intrinsics and resolution, valid once open() has succeeded. */
-    CameraInfo read_camera_info() const;
+    virtual std::optional<CameraInfo> read_camera_info() const;
 
-    /** One zed_.grab(). Kept separate from retrieve() so a live camera can roll its SVO recorder
-     *  between the two, which is where the recorder needs to run. */
-    GrabStatus grab();
+    virtual GrabStatus grab();
+    virtual GrabStatus grab_without_depth();
 
-    /**
-     * Fills image, depth, pose, tracking_ok, and the raw capture stamp.
-     *
-     * Depth comes back on every frame. grab() computes it regardless (RuntimeParameters
-     * ::enable_depth is always on), so retrieving it conditionally saved only the measure copy
-     * while costing the callers a flag to get wrong.
-     *
-     * Leaves frame_identity.video_frame_index alone: a live camera takes it from the
-     * file it is writing, a replay from the file it is reading. Stamps are the original capture
-     * time, so any rebasing is the caller's business.
-     */
-    bool retrieve(CameraData &out);
+    virtual bool retrieve(CameraData &out);
 
     bool is_svo_input() const;
-    int svo_frame_count() { return zed_.getSVONumberOfFrames(); }
-    int svo_position() { return zed_.getSVOPosition(); }
-    void set_svo_position(int frame) { zed_.setSVOPosition(frame); }
+    virtual int svo_frame_count() { return zed_.getSVONumberOfFrames(); }
+    virtual int svo_position() { return zed_.getSVOPosition(); }
+    virtual void set_svo_position(int frame) { zed_.setSVOPosition(frame); }
 
-    /** For SvoRecorder, which needs the raw handle. */
     sl::Camera &handle() { return zed_; }
 
-    /** Resets per-run logging state so a re-open does not inherit the old tracking state. */
-    void reset_runtime_state() { prev_tracking_state_ = sl::POSITIONAL_TRACKING_STATE::LAST; }
+    virtual void reset_runtime_state() {
+        prev_tracking_state_ = sl::POSITIONAL_TRACKING_STATE::LAST;
+    }
 
    private:
-    sl::Camera zed_;
+    static GrabStatus to_grab_status(sl::ERROR_CODE status);
+
+    Options options_;
+    std::shared_ptr<sl::Camera> camera_ = std::make_shared<sl::Camera>();
+    sl::Camera &zed_ = *camera_;
     sl::InitParameters params_;
     sl::Mat zed_rgb_;
     sl::Mat zed_depth_;
 
-    /** Where an SDK buffer sat last time, so retrieve() can report when one moves.
-     *
-     *  Chasing frames that came out cyclically rotated left by 235 px, which is 940 bytes at
-     *  4 bytes per pixel. A constant per-row shift like that is a moved base pointer, not a
-     *  stride mismatch, and the SDK reuses these Mats, so the geometry should never change
-     *  after the first frame. Silent in steady state: one line at startup, one only if
-     *  something moves. */
     struct BufferGeometry {
         size_t width = 0;
         size_t height = 0;

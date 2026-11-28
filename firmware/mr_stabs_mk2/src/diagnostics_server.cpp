@@ -3,10 +3,12 @@
 #include <ArduinoJson.h>
 #include <ESPAsyncWebServer.h>
 #include <WiFi.h>
+#include <armed_guard.h>
+#include <status_doc.h>
 #include <tuning_store.h>
 #include <web_assets.h>
 
-#include <memory>
+#include <vector>
 
 static AsyncWebServer server(80);
 static AsyncEventSource events("/events");
@@ -15,7 +17,6 @@ static portMUX_TYPE status_mux = portMUX_INITIALIZER_UNLOCKED;
 static portMUX_TYPE pair_mux = portMUX_INITIALIZER_UNLOCKED;
 static sensor_status_t shared_status = {};
 
-// Every runtime setting with its range and unit, and whether NVS holds the current values.
 static String tuning_json(TuningStore *store) {
     JsonDocument doc;
     const tuning::Settings now = store->get();
@@ -34,11 +35,6 @@ static String tuning_json(TuningStore *store) {
     return out;
 }
 
-// Age in ms of a millis() stamp at snapshot time, or JSON null when it never happened.
-static String age_or_null(bool happened, uint32_t stamp_ms, uint32_t snapshot_ms) {
-    return happened ? String(snapshot_ms - stamp_ms) : String("null");
-}
-
 static String mac_string(const uint8_t *mac) {
     char buf[18];
     snprintf(buf, sizeof(buf), "%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3],
@@ -48,8 +44,8 @@ static String mac_string(const uint8_t *mac) {
 
 static void espnow_json(JsonObject out, const espnow_status_t &e, uint32_t snapshot_ms) {
     out["enabled"] = e.enabled;
-    out["substitution"] = e.substitution;
-    out["begin_ok"] = e.begin_ok;
+    out["substitution"] = e.command_substitution;
+    out["begin_ok"] = e.esp_now_init_ok;
     out["driving"] = e.driving;
     out["channel"] = e.channel;
     out["sweeping"] = e.sweeping;
@@ -57,29 +53,29 @@ static void espnow_json(JsonObject out, const espnow_status_t &e, uint32_t snaps
     out["heard_dongle"] = e.heard_dongle;
     out["dongle_mac"] = mac_string(e.dongle_mac);
     if (e.heard_dongle) {
-        out["frame_age_ms"] = snapshot_ms - e.last_frame_ms;
+        out["frame_age_ms"] = snapshot_ms - e.last_allowed_frame_ms;
     } else {
         out["frame_age_ms"] = nullptr;
     }
-    out["rx_frames"] = e.rx_frames;
+    out["rx_frames"] = e.rx_allowed_frames;
     out["rx_commands_new"] = e.rx_commands_new;
     out["rx_commands_repeat"] = e.rx_commands_repeat;
-    out["rx_commands_old"] = e.rx_commands_old;
+    out["rx_commands_old"] = e.rx_commands_late_dropped;
     out["rx_pings"] = e.rx_pings;
     out["rx_tunables"] = e.rx_tunables;
     out["rx_ota"] = e.rx_ota;
-    out["rx_size_errors"] = e.rx_size_errors;
-    out["rx_rejected"] = e.rx_rejected;
+    out["rx_size_errors"] = e.rx_wrong_length;
+    out["rx_rejected"] = e.rx_unpaired_mac;
     out["rejected_mac"] = mac_string(e.rejected_mac);
-    out["rx_queue_full"] = e.rx_queue_full;
+    out["rx_queue_full"] = e.rx_queue_full_drops;
     out["tx_telemetry"] = e.tx_telemetry;
-    out["tx_ok"] = e.tx_ok;
-    out["tx_fail"] = e.tx_fail;
-    out["tx_errors"] = e.tx_errors;
+    out["tx_ok"] = e.tx_acked;
+    out["tx_fail"] = e.tx_no_ack;
+    out["tx_errors"] = e.tx_send_refused;
     out["lq"] = e.lq;
     out["command_fresh"] = e.command_fresh;
     out["command_seq"] = e.command_seq;
-    if (e.command_age_ms == UINT32_MAX) {
+    if (e.command_age_ms == COMMAND_AGE_NONE) {
         out["command_age_ms"] = nullptr;
     } else {
         out["command_age_ms"] = e.command_age_ms;
@@ -107,9 +103,9 @@ static void boot_json(JsonObject out, const crash_report::report_t &b) {
     out["reset_reason"] = crash_report::reset_reason_name(b.reset_reason);
     out["has_dump"] = b.has_dump;
     if (!b.has_dump) return;
-    out["dump_valid"] = b.dump_valid;
+    out["dump_valid"] = b.dump_checksum_ok;
     out["dump_size"] = b.dump_size;
-    out["task"] = b.task;
+    out["task"] = b.crashing_task_name;
     char hex[11];
     snprintf(hex, sizeof(hex), "0x%08x", b.pc);
     out["pc"] = hex;
@@ -122,64 +118,17 @@ static void boot_json(JsonObject out, const crash_report::report_t &b) {
         bt.add(hex);
     }
     out["backtrace_corrupted"] = b.backtrace_corrupted;
-    out["elf_sha256"] = b.elf_sha256;
+    out["elf_sha256"] = b.elf_sha256_prefix;
 }
 
 static String status_json(const sensor_status_t &s, bool scan_pending) {
-    String found = "[";
-    for (uint8_t i = 0; i < s.scan.count; i++) {
-        if (i) found += ",";
-        found += String(s.scan.addresses[i]);
-    }
-    found += "]";
-
-    const updown_sensor::status_t &m = s.imu;
-    const vbat_sensor::status_t &n = s.ina;
-    char buf[900];
-    snprintf(buf, sizeof(buf),
-             "{\"snapshot_ms\":%lu,\"bus\":{\"sda_pin\":%u,\"scl_pin\":%u,\"sda_high\":%s,\"scl_"
-             "high\":%s,"
-             "\"scanned\":%s,\"scan_age_ms\":%s,\"scan_pending\":%s,\"found\":%s},"
-             "\"imu\":{\"initialized\":%s,\"begin_attempts\":%lu,\"begin_failures\":%lu,"
-             "\"chip_id\":%u,\"last_error\":%u,\"lost_count\":%lu,\"samples\":%lu,"
-             "\"sample_age_ms\":%s,\"details_age_ms\":%s,\"details_error\":%u,"
-             "\"operation_mode\":%u,\"sys_status\":%u,\"self_test\":%u,\"sys_error\":%u,"
-             "\"calibration\":%u,\"gyro_agree\":%lu,\"gyro_disagree\":%lu,\"yaw_rate\":%.1f,"
-             "\"heading_rate\":%.1f,\"gyro_sign_suspect\":%s},"
-             "\"ina\":{\"present\":%s,\"device_id\":%u,\"last_error\":%u,\"reads\":%lu,"
-             "\"read_failures\":%lu,\"last_ok_age_ms\":%s}}",
-             (unsigned long)s.snapshot_ms, s.sda_pin, s.scl_pin,
-             s.lines.sda_high ? "true" : "false", s.lines.scl_high ? "true" : "false",
-             s.scan.scanned ? "true" : "false",
-             age_or_null(s.scan.scanned, s.scan.scan_ms, s.snapshot_ms).c_str(),
-             scan_pending ? "true" : "false", found.c_str(), m.initialized ? "true" : "false",
-             (unsigned long)m.begin_attempts, (unsigned long)m.begin_failures, m.chip_id,
-             m.last_error, (unsigned long)m.lost_count, (unsigned long)m.samples,
-             age_or_null(m.samples > 0, m.last_sample_ms, s.snapshot_ms).c_str(),
-             age_or_null(m.details_ms != 0, m.details_ms, s.snapshot_ms).c_str(), m.details_error,
-             m.operation_mode, m.sys_status, m.self_test, m.sys_error, m.calibration,
-             (unsigned long)m.gyro_agree, (unsigned long)m.gyro_disagree, s.yaw_rate,
-             s.heading_rate, s.gyro_sign_suspect ? "true" : "false", n.present ? "true" : "false",
-             n.device_id, n.last_error, (unsigned long)n.reads, (unsigned long)n.read_failures,
-             age_or_null(n.last_ok_ms != 0, n.last_ok_ms, s.snapshot_ms).c_str());
-
-    // The ESP-NOW block goes in through ArduinoJson and is spliced in before the closing brace.
-    // Serialized into its own String: ArduinoJson 7 clears a String before writing to it.
     JsonDocument doc;
-    espnow_json(doc.to<JsonObject>(), s.espnow, s.snapshot_ms);
-    String espnow;
-    serializeJson(doc, espnow);
-    JsonDocument boot_doc;
-    boot_json(boot_doc.to<JsonObject>(), s.boot);
-    String boot;
-    serializeJson(boot_doc, boot);
-    String out(buf);
-    out.remove(out.length() - 1);
-    out += ",\"espnow\":";
-    out += espnow;
-    out += ",\"boot\":";
-    out += boot;
-    out += "}";
+    JsonObject root = doc.to<JsonObject>();
+    status_doc::fill_sensors(root, s, scan_pending);
+    espnow_json(root["espnow"].to<JsonObject>(), s.espnow, s.snapshot_taken_ms);
+    boot_json(root["boot"].to<JsonObject>(), s.boot);
+    String out;
+    serializeJson(doc, out);
     return out;
 }
 
@@ -194,7 +143,7 @@ static String wifi_json(wifi_manager::WifiManager *wifi) {
     doc["selected"] = s.selected;
     JsonArray networks = doc["networks"].to<JsonArray>();
     for (uint8_t i = 0; i < s.count; i++) networks.add(s.networks[i]);
-    doc["ssid"] = s.ssid;
+    doc["ssid"] = s.joining_ssid;
     doc["ip"] = s.ip;
     doc["rssi"] = s.rssi;
     doc["connect_s_left"] = (s.connect_ms_left + 999) / 1000;
@@ -205,57 +154,6 @@ static String wifi_json(wifi_manager::WifiManager *wifi) {
     String out;
     serializeJson(doc, out);
     return out;
-}
-
-// Records go out exactly as the ring holds them, after a TelemetryBatchHeader. No `from` returns
-// just the header, which tells a new client where head is without replaying the whole ring.
-static void handle_telemetry(AsyncWebServerRequest *request, const telemetry_ring_t *ring,
-                             uint32_t boot_id) {
-    using espnow_protocol::TelemetryBatchHeader;
-    using espnow_protocol::TelemetryPayload;
-    uint32_t max = espnow_protocol::TELEMETRY_BATCH_MAX;
-    if (request->hasParam("max")) {
-        max = std::min<uint32_t>(max,
-                                 strtoul(request->getParam("max")->value().c_str(), nullptr, 10));
-    }
-    const bool has_from = request->hasParam("from");
-    const uint32_t from =
-        has_from ? strtoul(request->getParam("from")->value().c_str(), nullptr, 10) : 0;
-    if (!has_from) max = 0;
-
-    const size_t capacity_bytes = sizeof(TelemetryBatchHeader) + max * sizeof(TelemetryPayload);
-    // PSRAM first: a full batch is 30 KB, too much to ask of fragmented internal RAM.
-    uint8_t *raw = static_cast<uint8_t *>(psramFound() ? ps_malloc(capacity_bytes) : nullptr);
-    if (!raw) raw = static_cast<uint8_t *>(malloc(capacity_bytes));
-    if (!raw) return request->send(503, "text/plain", "out of memory");
-    std::shared_ptr<uint8_t> body(raw, free);
-
-    TelemetryPayload *records =
-        reinterpret_cast<TelemetryPayload *>(raw + sizeof(TelemetryBatchHeader));
-    const telemetry_ring::read_result_t r =
-        ring->read(has_from ? from : ring->head(), records, max);
-    TelemetryBatchHeader header = {};
-    header.magic = espnow_protocol::TELEMETRY_BATCH_MAGIC;
-    header.version = espnow_protocol::TELEMETRY_BATCH_VERSION;
-    header.record_size = sizeof(TelemetryPayload);
-    header.boot_id = boot_id;
-    header.capacity = ring->capacity();
-    header.head = r.head;
-    header.oldest = r.oldest;
-    header.first_seq = r.first_seq;
-    header.count = r.count;
-    memcpy(raw, &header, sizeof(header));
-
-    const size_t length = sizeof(TelemetryBatchHeader) + r.count * sizeof(TelemetryPayload);
-    AsyncWebServerResponse *response = request->beginResponse(
-        "application/octet-stream", length,
-        [body, length](uint8_t *out, size_t max_len, size_t index) -> size_t {
-            const size_t n = std::min(max_len, length - index);
-            memcpy(out, body.get() + index, n);
-            return n;
-        });
-    response->addHeader("Cache-Control", "no-store");
-    request->send(response);
 }
 
 static String body_param(AsyncWebServerRequest *request, const char *name) {
@@ -269,7 +167,6 @@ static int hex_digit(char c) {
     return -1;
 }
 
-// Hex text to bytes. False on an odd length, a non-hex character, or more than max bytes.
 static bool parse_hex(const String &text, uint8_t *out, size_t max, size_t &size) {
     if (text.length() % 2 != 0 || text.length() / 2 > max) return false;
     size = text.length() / 2;
@@ -285,23 +182,21 @@ static bool parse_hex(const String &text, uint8_t *out, size_t max, size_t &size
 static String esc_status_json(const esc_config::status_t &s) {
     JsonDocument doc;
     doc["state"] = esc_config::state_name(s.state);
-    doc["error"] = s.error;
-    doc["frames"] = s.frames;
+    doc["error"] = s.last_error;
+    doc["frames"] = s.frames_relayed;
     doc["guard_refusals"] = s.guard_refusals;
-    doc["idle_s"] = s.idle_ms / 1000;
-    doc["idle_release_s"] = esc_config::IDLE_RELEASE_MS / 1000;
-    doc["released"] = s.released;
-    doc["pending"] = s.pending;
-    doc["armed"] = s.armed;
-    doc["driving"] = s.driving;
-    doc["failure"] = s.failure;
+    doc["idle_s"] = s.idle_ms_in_tuning / 1000;
+    doc["idle_release_s"] = esc_config::IDLE_BOOTLOADER_RELEASE_MS / 1000;
+    doc["released"] = s.idle_released;
+    doc["pending"] = s.frame_pending;
+    doc["armed"] = s.armed_last_update;
+    doc["driving"] = s.espnow_driving;
+    doc["failure"] = s.last_failure;
     String out;
     serializeJson(doc, out);
     return out;
 }
 
-// The 4-way relay for tuning mode (docs/plans/esc_settings_dashboard_plan.md). The loop runs one
-// frame at a time: POST queues it and returns an id, GET reports it pending or done.
 static void setup_esc_routes(AsyncWebServer &server, esc_config::EscConfig *esc,
                              volatile bool *armed) {
     server.on("/esc/status", HTTP_GET, [esc](AsyncWebServerRequest *request) {
@@ -316,8 +211,11 @@ static void setup_esc_routes(AsyncWebServer &server, esc_config::EscConfig *esc,
         if (enter != "0" && enter != "1") {
             return request->send(400, "text/plain", "enter must be 0 or 1");
         }
-        if (enter == "1" && *armed) {
-            return request->send(409, "text/plain", "disarm to enter tuning mode");
+        if (enter == "1") {
+            if (const char *refused =
+                    armed_guard::refusal(armed_guard::Write::ESC_TUNING, *armed)) {
+                return request->send(409, "text/plain", refused);
+            }
         }
         esc->request(enter == "1");
         request->send(200, "text/plain", "queued");
@@ -367,12 +265,9 @@ static void setup_esc_routes(AsyncWebServer &server, esc_config::EscConfig *esc,
     });
 }
 
-void DiagnosticsServer::begin(wifi_manager::WifiManager *wifi, const telemetry_ring_t *ring,
-                              uint32_t boot_id, TuningStore *tuning,
+void DiagnosticsServer::begin(wifi_manager::WifiManager *wifi, TuningStore *tuning,
                               esc_config::EscConfig *esc_tuning) {
     _wifi = wifi;
-    _ring = ring;
-    _boot_id = boot_id;
     _tuning = tuning;
     _esc = esc_tuning;
 
@@ -386,16 +281,14 @@ void DiagnosticsServer::begin(wifi_manager::WifiManager *wifi, const telemetry_r
         });
     }
 
-    server.on("/telemetry", HTTP_GET, [this](AsyncWebServerRequest *request) {
-        handle_telemetry(request, _ring, _boot_id);
-    });
-
     server.on("/wifi", HTTP_GET, [this](AsyncWebServerRequest *request) {
         request->send(200, "application/json", wifi_json(_wifi));
     });
 
     server.on("/wifi/network", HTTP_POST, [this](AsyncWebServerRequest *request) {
-        if (_armed) return request->send(409, "text/plain", "disarm to change WiFi settings");
+        if (const char *refused = armed_guard::refusal(armed_guard::Write::WIFI_SETTINGS, _armed)) {
+            return request->send(409, "text/plain", refused);
+        }
         String error;
         if (!_wifi->save_network(body_param(request, "ssid").c_str(),
                                  body_param(request, "password").c_str(), error)) {
@@ -405,7 +298,9 @@ void DiagnosticsServer::begin(wifi_manager::WifiManager *wifi, const telemetry_r
     });
 
     server.on("/wifi/network/delete", HTTP_POST, [this](AsyncWebServerRequest *request) {
-        if (_armed) return request->send(409, "text/plain", "disarm to change WiFi settings");
+        if (const char *refused = armed_guard::refusal(armed_guard::Write::WIFI_SETTINGS, _armed)) {
+            return request->send(409, "text/plain", refused);
+        }
         String error;
         if (!_wifi->delete_network(body_param(request, "ssid").c_str(), error)) {
             return request->send(400, "text/plain", error);
@@ -414,7 +309,9 @@ void DiagnosticsServer::begin(wifi_manager::WifiManager *wifi, const telemetry_r
     });
 
     server.on("/wifi/config", HTTP_POST, [this](AsyncWebServerRequest *request) {
-        if (_armed) return request->send(409, "text/plain", "disarm to change WiFi settings");
+        if (const char *refused = armed_guard::refusal(armed_guard::Write::WIFI_SETTINGS, _armed)) {
+            return request->send(409, "text/plain", refused);
+        }
         const String mode = body_param(request, "mode");
         if (mode != "ap" && mode != "client") {
             return request->send(400, "text/plain", "mode must be ap or client");
@@ -443,24 +340,28 @@ void DiagnosticsServer::begin(wifi_manager::WifiManager *wifi, const telemetry_r
         request->send(200, "application/json", tuning_json(_tuning));
     });
 
-    // Form fields key=value, any subset. Checks every field first and applies none on a bad one.
     server.on("/tuning", HTTP_POST, [this](AsyncWebServerRequest *request) {
         if (!_tuning) return request->send(500, "text/plain", "n/a");
-        tuning::Settings check = _tuning->get();
+        std::vector<String> names;
+        std::vector<String> values;
         for (size_t i = 0; i < request->params(); i++) {
             const AsyncWebParameter *param = request->getParam(i);
             if (!param->isPost()) continue;
-            char *end = nullptr;
-            const float value = strtof(param->value().c_str(), &end);
-            if (end == param->value().c_str() || *end != '\0' ||
-                !tuning::set(check, param->name().c_str(), value)) {
-                return request->send(400, "text/plain",
-                                     "bad value or unknown field: " + param->name());
-            }
+            names.push_back(param->name());
+            values.push_back(param->value());
         }
-        for (size_t i = 0; i < request->params(); i++) {
-            const AsyncWebParameter *param = request->getParam(i);
-            if (param->isPost()) _tuning->set(param->name().c_str(), param->value().toFloat());
+        std::vector<tuning::FormField> fields;
+        for (size_t i = 0; i < names.size(); i++) {
+            fields.push_back({names[i].c_str(), values[i].c_str()});
+        }
+        const char *invalid =
+            tuning::first_invalid_field(_tuning->get(), fields.data(), fields.size());
+        if (invalid) {
+            return request->send(400, "text/plain",
+                                 String("bad value or unknown field: ") + invalid);
+        }
+        for (size_t i = 0; i < names.size(); i++) {
+            _tuning->set(names[i].c_str(), values[i].toFloat());
         }
         request->send(200, "application/json", tuning_json(_tuning));
     });
@@ -470,13 +371,15 @@ void DiagnosticsServer::begin(wifi_manager::WifiManager *wifi, const telemetry_r
         portENTER_CRITICAL(&status_mux);
         s = shared_status;
         portEXIT_CRITICAL(&status_mux);
-        request->send(200, "application/json", status_json(s, _scan_requested));
+        request->send(200, "application/json", status_json(s, _scan_request.pending()));
     });
 
     for (const char *path : {"/espnow/pair", "/espnow/unpair"}) {
-        const uint8_t op = strcmp(path, "/espnow/pair") == 0 ? 1 : 2;
+        const PairOp op = strcmp(path, "/espnow/pair") == 0 ? PairOp::PAIR : PairOp::UNPAIR;
         server.on(path, HTTP_POST, [this, op](AsyncWebServerRequest *request) {
-            if (_armed) return request->send(409, "text/plain", "disarm to change dongles");
+            if (const char *refused = armed_guard::refusal(armed_guard::Write::DONGLES, _armed)) {
+                return request->send(409, "text/plain", refused);
+            }
             pair_request_t req = {};
             req.op = op;
             if (!parse_mac(body_param(request, "mac"), req.mac)) {
@@ -490,13 +393,15 @@ void DiagnosticsServer::begin(wifi_manager::WifiManager *wifi, const telemetry_r
     }
 
     server.on("/crash/erase", HTTP_POST, [this](AsyncWebServerRequest *request) {
-        if (_armed) return request->send(409, "text/plain", "disarm to erase the dump");
-        _erase_dump_requested = true;
+        if (const char *refused = armed_guard::refusal(armed_guard::Write::CRASH_DUMP, _armed)) {
+            return request->send(409, "text/plain", refused);
+        }
+        _erase_dump_request.post();
         request->send(200, "text/plain", "queued");
     });
 
     server.on("/i2c/scan", HTTP_GET, [this](AsyncWebServerRequest *request) {
-        _scan_requested = true;
+        _scan_request.post();
         request->send(200, "text/plain", "ok");
     });
 
@@ -510,14 +415,14 @@ void DiagnosticsServer::begin(wifi_manager::WifiManager *wifi, const telemetry_r
     server_started = true;
 }
 
-bool DiagnosticsServer::has_clients() { return server_started && events.count() > 0; }
+bool DiagnosticsServer::page_open() { return server_started && events.count() > 0; }
 
 bool DiagnosticsServer::take_pair_request(pair_request_t &out) {
     portENTER_CRITICAL(&pair_mux);
     out = _pair_request;
-    _pair_request.op = 0;
+    _pair_request.op = PairOp::NONE;
     portEXIT_CRITICAL(&pair_mux);
-    return out.op != 0;
+    return out.op != PairOp::NONE;
 }
 
 void DiagnosticsServer::set_status(const sensor_status_t &status) {
@@ -543,11 +448,12 @@ void DiagnosticsServer::update(const diag_data_t *data) {
              data->right_cmd, data->accel_x, data->accel_y, data->accel_z, data->is_upside_down,
              (unsigned long)data->loop_us, data->wifi_clients, data->orientation_x,
              data->orientation_y, data->orientation_z, data->pid_setpoint, data->pid_output,
-             data->vbat, data->ibat, data->yaw_rate, data->yaw_rate_cmd, data->motor_rise_left,
-             data->motor_rise_right, data->motor_speed_left, data->motor_speed_right,
-             data->motor_amps_left, data->motor_amps_right, data->guard_scale, data->guard_gain,
-             data->guard_state, data->guard_sensors, data->stall_flags, data->erpm_crc_errors,
-             (unsigned long)_seq++);
+             data->pack_volts, data->pack_amps_discharge, data->yaw_rate_cw_dps,
+             data->yaw_rate_cmd_cw_dps, data->motor_rise_left_c, data->motor_rise_right_c,
+             data->motor_speed_left_rad_s, data->motor_speed_right_rad_s, data->motor_amps_est_left,
+             data->motor_amps_est_right, data->guard_scale, data->guard_shunt_gain,
+             static_cast<unsigned>(data->guard_state), static_cast<unsigned>(data->guard_sensors),
+             data->stall_flags, data->erpm_crc_errors, (unsigned long)_seq++);
 
     events.send(buf, NULL, now);
 }

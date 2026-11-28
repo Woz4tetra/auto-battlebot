@@ -17,18 +17,10 @@ struct MaskModelConfiguration {
 
 struct NoopMaskModelConfiguration : public MaskModelConfiguration {
     NoopMaskModelConfiguration() { type = "NoopMaskModel"; }
-
-    PARSE_CONFIG_FIELDS(
-        // No additional fields
-    )
 };
 
 struct FixedMaskModelConfiguration : public MaskModelConfiguration {
     FixedMaskModelConfiguration() { type = "FixedMaskModel"; }
-
-    PARSE_CONFIG_FIELDS(
-        // No additional fields
-    )
 };
 
 struct DeepLabMaskModelConfiguration : public MaskModelConfiguration {
@@ -62,7 +54,5 @@ struct FreeRoamMaskModelConfiguration : public MaskModelConfiguration {
 std::shared_ptr<MaskModelInterface> make_mask_model(const MaskModelConfiguration &config);
 std::unique_ptr<MaskModelConfiguration> parse_mask_model_config(ConfigParser &parser);
 std::unique_ptr<MaskModelConfiguration> load_field_model_from_toml(
-    toml::table const &toml_data, std::vector<std::string> &parsed_sections);
-std::unique_ptr<MaskModelConfiguration> load_robot_mask_model_from_toml(
     toml::table const &toml_data, std::vector<std::string> &parsed_sections);
 }  // namespace auto_battlebot

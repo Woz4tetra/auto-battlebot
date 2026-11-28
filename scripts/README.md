@@ -29,14 +29,16 @@ here so they read as tools rather than as dead files.
 | Script | When to run it |
 | --- | --- |
 | `install_ubuntu_22.sh`, `install_ubuntu_24.sh` | Dev machine setup, per Ubuntu release. |
-| `install_jetson.sh` | Jetson Orin (Nano or NX) setup. |
+| `install_handheld_autonomy.sh` | handheld-autonomy Jetson (JetPack 7, ZED 2i over USB). |
+| `install_zed_box.sh` | ZED Box Mini (JetPack 6.2.1). |
+| `install_jetson_ci.sh` | CI runner Jetson (JetPack 6.2.1, no cameras): the ZED Box Mini toolchain minus the robot and dashboard setup. |
 | `setup_python.sh` | Create `venv/`. |
 | `activate_python.sh` | `source` it to activate `venv/`. |
 | `setup_simulation.sh` | Install the simulation dependencies. |
 | `setup_claude_code.sh` | Only for headless or CI setups. Interactive use needs nothing: `.claude/settings.json` already declares the plugin and the wording hook. |
 | `deploy_to_jetson.sh` | Push a build to the robot. Honors `.deployignore`. |
 | `sync_models.py` | Sync model and engine files. |
-| `docker/` | Container entrypoints for the playback image. See `docs/docker_playback.md`. |
+| `docker/` | Container entrypoints for the playback image. See `docs/setup/docker_playback.md`. |
 
 ## Recordings and diagnostics
 

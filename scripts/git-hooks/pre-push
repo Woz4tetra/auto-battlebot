@@ -1,0 +1,15 @@
+#!/bin/bash
+set -u
+
+zero=0000000000000000000000000000000000000000
+pushes_commits=false
+while read -r _local_ref local_sha _remote_ref _remote_sha; do
+    [ "$local_sha" != "$zero" ] && pushes_commits=true
+done
+$pushes_commits || exit 0
+
+root="$(git rev-parse --show-toplevel)"
+if ! "$root/scripts/lint" --dry-run; then
+    echo "pre-push: scripts/lint --dry-run failed. Run scripts/lint to fix, or git push --no-verify to skip." >&2
+    exit 1
+fi

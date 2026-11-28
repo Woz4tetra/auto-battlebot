@@ -19,12 +19,6 @@ namespace auto_battlebot {
 namespace {
 constexpr size_t kMaxBulkBytes = 32u * 1024u * 1024u;
 constexpr size_t kMaxPriorityBytes = 4u * 1024u * 1024u;
-constexpr auto kReconnectInterval = std::chrono::seconds(1);
-/** A relay that takes nothing for this long is stuck. Its own poll loop runs every 20 ms. */
-constexpr auto kSendStallTimeout = std::chrono::seconds(2);
-/** A connection the relay closes sooner than this was refused, not lost. */
-constexpr auto kSettleTime = std::chrono::seconds(1);
-/** Upper bound on a poll() so stop and the stall timer are checked even when nothing happens. */
 constexpr int kPollMs = 50;
 
 bool is_bulk_schema(const std::string& name) {
@@ -33,7 +27,8 @@ bool is_bulk_schema(const std::string& name) {
 }
 }  // namespace
 
-VizSink::VizSink(std::string socket_path) : socket_path_(std::move(socket_path)) {
+VizSink::VizSink(std::string socket_path, VizSinkTiming timing)
+    : socket_path_(std::move(socket_path)), timing_(timing) {
     wake_fd_ = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     thread_ = std::thread([this] { run(); });
 }
@@ -49,7 +44,6 @@ VizSink::~VizSink() {
 void VizSink::wake() {
     if (wake_fd_ < 0) return;
     const uint64_t one = 1;
-    // A full counter still leaves the fd readable, which is all the wake needs.
     [[maybe_unused]] const ssize_t n = ::write(wake_fd_, &one, sizeof(one));
 }
 
@@ -72,7 +66,6 @@ uint32_t VizSink::advertise(const std::string& topic, const std::string& message
         channel_by_topic_[topic] = frame.channel_id;
         if (is_bulk_schema(schema.name)) bulk_channels_.insert(frame.channel_id);
         advertises_.push_back(frame);
-        // Priority, so it reaches the relay before any message on the channel, bulk or not.
         auto encoded = viz::encode_advertise(frame);
         priority_bytes_ += encoded.size();
         priority_queue_.push_back(std::move(encoded));
@@ -125,7 +118,6 @@ bool VizSink::try_connect() {
         return false;
     }
     std::strncpy(addr.sun_path, socket_path_.c_str(), sizeof(addr.sun_path) - 1);
-    // A blocking connect on a unix socket returns at once: the relay's backlog, or a refusal.
     if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
         ::close(fd);
         return false;
@@ -148,36 +140,34 @@ void VizSink::disconnect() {
         fd_ = -1;
     }
     connected_.store(false);
-    out_.clear();
-    out_sent_ = 0;
-    read_buffer_.clear();
+    sink_thread_state_.out_.clear();
+    sink_thread_state_.out_sent_ = 0;
+    sink_thread_state_.read_buffer_.clear();
     std::lock_guard<std::mutex> lock(mutex_);
     subscribers_.clear();
     clear_queues_locked();
 }
 
 void VizSink::lose_connection(const char* reason, bool closed_by_relay) {
-    if (!lost_warned_) {
-        if (settled_ || !closed_by_relay) {
+    if (!sink_thread_state_.lost_warned_) {
+        if (sink_thread_state_.settled_ || !closed_by_relay) {
             spdlog::warn("[VizSink] Lost connection to viz_relay ({}); reconnecting", reason);
         } else {
             spdlog::warn(
                 "[VizSink] viz_relay closed this connection at once (another app attached?); "
-                "retrying every {} s",
-                kReconnectInterval.count());
+                "retrying every {} ms",
+                timing_.reconnect_interval.count());
         }
-        lost_warned_ = true;
+        sink_thread_state_.lost_warned_ = true;
     }
     disconnect();
-    // Every retry waits, so a relay that accepts and then refuses is not hammered in a loop.
-    retry_at_ = std::chrono::steady_clock::now() + kReconnectInterval;
+    sink_thread_state_.retry_at_ = std::chrono::steady_clock::now() + timing_.reconnect_interval;
 }
 
 bool VizSink::relay_has_read() const {
-    // SIOCOUTQ on a unix socket counts sent bytes the peer has not read yet.
     int unread = 0;
     if (::ioctl(fd_, SIOCOUTQ, &unread) != 0) return true;
-    return static_cast<size_t>(unread) < bytes_sent_;
+    return static_cast<size_t>(unread) < sink_thread_state_.bytes_sent_;
 }
 
 void VizSink::wait_for_wake(int timeout_ms) {
@@ -192,26 +182,29 @@ bool VizSink::take_next_frame() {
     std::lock_guard<std::mutex> lock(mutex_);
     auto& queue = !priority_queue_.empty() ? priority_queue_ : bulk_queue_;
     if (queue.empty()) return false;
-    out_ = std::move(queue.front());
+    sink_thread_state_.out_ = std::move(queue.front());
     queue.pop_front();
-    (&queue == &priority_queue_ ? priority_bytes_ : bulk_bytes_) -= out_.size();
-    out_sent_ = 0;
-    last_send_progress_ = std::chrono::steady_clock::now();
+    (&queue == &priority_queue_ ? priority_bytes_ : bulk_bytes_) -= sink_thread_state_.out_.size();
+    sink_thread_state_.out_sent_ = 0;
+    sink_thread_state_.last_send_progress_ = std::chrono::steady_clock::now();
     return true;
 }
 
 bool VizSink::send_pending() {
     while (true) {
-        if (out_sent_ == out_.size() && !take_next_frame()) return true;
+        if (sink_thread_state_.out_sent_ == sink_thread_state_.out_.size() && !take_next_frame())
+            return true;
         const ssize_t n =
-            ::send(fd_, out_.data() + out_sent_, out_.size() - out_sent_, MSG_NOSIGNAL);
+            ::send(fd_, sink_thread_state_.out_.data() + sink_thread_state_.out_sent_,
+                   sink_thread_state_.out_.size() - sink_thread_state_.out_sent_, MSG_NOSIGNAL);
         if (n < 0) {
             if (errno == EINTR) continue;
             return errno == EAGAIN || errno == EWOULDBLOCK;
         }
-        out_sent_ += static_cast<size_t>(n);
-        bytes_sent_ += static_cast<size_t>(n);
-        last_send_progress_ = std::chrono::steady_clock::now();
+        sink_thread_state_.out_sent_ += static_cast<size_t>(n);
+        sink_thread_state_.bytes_sent_ += static_cast<size_t>(n);
+        if (sink_thread_state_.out_sent_ == sink_thread_state_.out_.size()) ++frames_sent_;
+        sink_thread_state_.last_send_progress_ = std::chrono::steady_clock::now();
     }
 }
 
@@ -225,19 +218,21 @@ bool VizSink::read_incoming() {
             if (errno == EAGAIN || errno == EWOULDBLOCK) break;
             return false;
         }
-        read_buffer_.insert(read_buffer_.end(), chunk, chunk + n);
+        sink_thread_state_.read_buffer_.insert(sink_thread_state_.read_buffer_.end(), chunk,
+                                               chunk + n);
     }
     size_t off = 0;
-    while (read_buffer_.size() - off >= viz::kFrameHeaderBytes) {
+    while (sink_thread_state_.read_buffer_.size() - off >= viz::kFrameHeaderBytes) {
         uint32_t len = 0;
         size_t tmp = off;
-        viz::detail::get_u32(read_buffer_.data(), read_buffer_.size(), tmp, len);
+        viz::detail::get_u32(sink_thread_state_.read_buffer_.data(),
+                             sink_thread_state_.read_buffer_.size(), tmp, len);
         if (len > viz::kMaxFrameBytes) {
             spdlog::warn("[VizSink] Corrupt frame from relay; reconnecting");
             return false;
         }
-        if (read_buffer_.size() - tmp < len) break;
-        const std::byte* body = read_buffer_.data() + tmp;
+        if (sink_thread_state_.read_buffer_.size() - tmp < len) break;
+        const std::byte* body = sink_thread_state_.read_buffer_.data() + tmp;
         const auto kind = viz::frame_kind(body, len);
         if (kind == viz::FrameKind::SUBSCRIBER_COUNT) {
             viz::SubscriberCountFrame frame;
@@ -250,13 +245,16 @@ bool VizSink::read_incoming() {
             if (viz::decode_client_message(body, len, frame)) {
                 std::lock_guard<std::mutex> lock(handler_mutex_);
                 if (client_message_handler_) {
-                    client_message_handler_(frame.topic, frame.payload, frame.payload_len);
+                    client_message_handler_(frame.topic, frame.payload.data(),
+                                            frame.payload.size());
                 }
             }
         }
         off = tmp + len;
     }
-    read_buffer_.erase(read_buffer_.begin(), read_buffer_.begin() + static_cast<long>(off));
+    sink_thread_state_.read_buffer_.erase(
+        sink_thread_state_.read_buffer_.begin(),
+        sink_thread_state_.read_buffer_.begin() + static_cast<long>(off));
     return true;
 }
 
@@ -264,34 +262,33 @@ void VizSink::run() {
     while (!stop_.load()) {
         if (fd_ < 0) {
             const auto now = std::chrono::steady_clock::now();
-            if (now < retry_at_) {
-                wait_for_wake(static_cast<int>(
-                    std::chrono::duration_cast<std::chrono::milliseconds>(retry_at_ - now)
-                        .count()));
+            if (now < sink_thread_state_.retry_at_) {
+                wait_for_wake(
+                    static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                         sink_thread_state_.retry_at_ - now)
+                                         .count()));
                 continue;
             }
             if (!try_connect()) {
-                if (!unreachable_warned_) {
+                if (!sink_thread_state_.unreachable_warned_) {
                     spdlog::warn(
                         "[VizSink] viz_relay not reachable at {}; live viz off until it is "
                         "(recording and control unaffected)",
                         socket_path_);
-                    unreachable_warned_ = true;
+                    sink_thread_state_.unreachable_warned_ = true;
                 }
                 {
                     std::lock_guard<std::mutex> lock(mutex_);
                     clear_queues_locked();
                 }
-                retry_at_ = now + kReconnectInterval;
+                sink_thread_state_.retry_at_ = now + timing_.reconnect_interval;
                 continue;
             }
-            unreachable_warned_ = false;
-            settled_ = false;
-            bytes_sent_ = 0;
-            connected_at_ = now;
+            sink_thread_state_.unreachable_warned_ = false;
+            sink_thread_state_.settled_ = false;
+            sink_thread_state_.bytes_sent_ = 0;
+            sink_thread_state_.connected_at_ = now;
             {
-                // Whatever was queued for the last connection is stale. The new one starts with
-                // every advertise, so the relay knows each channel before its first message.
                 std::lock_guard<std::mutex> lock(mutex_);
                 clear_queues_locked();
                 for (const auto& adv : advertises_) {
@@ -309,17 +306,19 @@ void VizSink::run() {
         }
 
         const auto now = std::chrono::steady_clock::now();
-        if (!settled_ && now - connected_at_ >= kSettleTime && relay_has_read()) {
-            settled_ = true;
-            if (lost_warned_) {
+        if (!sink_thread_state_.settled_ &&
+            now - sink_thread_state_.connected_at_ >= timing_.refused_vs_lost_settle_time &&
+            relay_has_read()) {
+            sink_thread_state_.settled_ = true;
+            if (sink_thread_state_.lost_warned_) {
                 spdlog::info("[VizSink] Reconnected to viz_relay at {}", socket_path_);
-                lost_warned_ = false;
+                sink_thread_state_.lost_warned_ = false;
             } else {
                 spdlog::info("[VizSink] Connected to viz_relay at {}", socket_path_);
             }
         }
-        const bool sending = out_sent_ < out_.size();
-        if (sending && now - last_send_progress_ > kSendStallTimeout) {
+        const bool sending = sink_thread_state_.out_sent_ < sink_thread_state_.out_.size();
+        if (sending && now - sink_thread_state_.last_send_progress_ > timing_.send_stall_timeout) {
             lose_connection("relay stopped reading");
             continue;
         }

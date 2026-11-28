@@ -1,17 +1,11 @@
-"""Cage geometry spec: the TOML schema, dotted overrides, and the primitives it expands to.
-
-Pure module (no Blender). `cage.py` turns the boxes and cylinders returned here into mesh
-objects; tests check the geometry without a renderer. All lengths are metres in the W frame:
-mat centre at the origin, z up, +y away from the fixed camera, +x to its right. The mat top
-surface is z = 0.
-"""
+"""Cage geometry spec: the TOML schema, dotted overrides, and the primitives it expands to."""
 
 from __future__ import annotations
 
 import tomllib
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from pathlib import Path
-from typing import Any, get_args, get_origin, get_type_hints
+from typing import Any, NamedTuple, get_args, get_origin, get_type_hints
 
 Vec3 = tuple[float, float, float]
 
@@ -40,9 +34,6 @@ class MatSpec:
     size: float = 2.35
     thickness: float = 0.012
     albedo: str = ""
-    # The albedo image is a photo of the lit mat, brighter than the paint's real reflectance.
-    # This linear multiplier darkens it so the lights, fitted by auto exposure to the mat, carry
-    # the brightness and every true-albedo object (the robots) is lit to match.
     albedo_gain: float = 1.0
     roughness: float = 0.7
     specular: float = 0.3
@@ -53,11 +44,7 @@ class CageSpec:
     interior: float = 2.4384
     wall_height: float = 1.22
     post_size: float = 0.05
-    # Extra vertical posts along each side, as fractions of the side length from its centre
-    # (0.0 is a mid-side post). Corner posts are always present.
     side_posts: tuple[float, ...] = ()
-    # The four corner posts. Off for an open box with no walls, where nothing stands at the
-    # corners above the rail.
     corner_posts: bool = True
 
 
@@ -67,9 +54,6 @@ class FrameSpec:
     bolt_pitch: float = 0.20
     bolt_head_diameter: float = 0.019
     bolt_head_height: float = 0.008
-    # "top" stands the bolt heads on the rail's upper face, which is what a low steel rail
-    # shows. "inner" drives them horizontally through the face looking at the mat, which is
-    # what a tall wooden kick rail shows; `bolt_height_above_mat` then says how far up.
     bolt_face: str = "top"
     bolt_height_above_mat: float = 0.05
     cc_texture: str = "Metal030"
@@ -83,20 +67,12 @@ class PanelSpec:
     ior: float = 1.586
     roughness: float = 0.03
     tint: Vec3 = (0.97, 0.97, 0.97)
-    # Which walls to glaze. BlenderProc's segmentation stops at glass, so a wall that sits
-    # between the camera and the mat costs every label behind it: leave it out when the
-    # camera is outside the cage looking in.
     walls: tuple[str, ...] = ("near", "far", "left", "right")
 
 
 @dataclass(frozen=True)
 class PitSpec:
-    """A rectangular hole through the mat: the mat is cut around it, walls and floor below.
-
-    `center` and `size` are the rim in the W frame, the opening measured at mat level.
-    The four walls sit just outside the rim so their inner faces land on the cut edge, and
-    the floor closes the box off at `depth` so nothing under the arena shows through.
-    """
+    """A rectangular hole through the mat, cut around, with walls and floor below."""
 
     center: tuple[float, float] = (0.0, 0.0)
     size: tuple[float, float] = (0.43, 0.43)
@@ -111,13 +87,7 @@ class PitSpec:
 
 @dataclass(frozen=True)
 class WallSpec:
-    """A photo-textured vertical wall of the venue, standing on the venue floor.
-
-    Runs from `start` to `end` in W at every height from `z_bottom` to `z_top`. The albedo
-    image is laid out the way `wall_quads` maps it: image columns from `start` to `end`,
-    image rows from `z_top` down to `z_bottom`. Built for the basement, whose stone walls
-    stand a few centimetres behind the box, too close for a panorama at infinity to stand in.
-    """
+    """A photo-textured vertical wall of the venue, standing on the venue floor."""
 
     name: str = "wall"
     start: tuple[float, float] = (0.0, 0.0)
@@ -126,7 +96,6 @@ class WallSpec:
     z_top: float = 2.0
     albedo: str = ""
     albedo_gain: float = 1.0
-    # Used when `albedo` is empty.
     color: Vec3 = (0.5, 0.5, 0.5)
     roughness: float = 0.9
     specular: float = 0.2
@@ -160,31 +129,20 @@ class VenueSpec:
     floor_cc_texture: str = "Concrete035"
     floor_color: Vec3 = (0.25, 0.24, 0.26)
     floor_roughness: float = 0.8
-    # The solid block from the mat down to the venue floor. Off for a box standing on
-    # sawhorses, where the space under it is open.
     riser: bool = True
 
 
 @dataclass(frozen=True)
 class HouseBotBoxSpec:
     enabled: bool = True
-    # The GLB is scaled so its footprint's longer side equals size[0] (0 keeps its own size);
-    # size[2] is unused then.
     size: Vec3 = (0.45, 0.45, 0.30)
     position: tuple[float, float] = (-0.95, -0.95)
     yaw_deg: float = 30.0
-    # Rotation about the model's own x axis (the LED-face normal) applied before yaw. The GLB
-    # lies on its side: -90 stands it up with the eyes side by side and the mouth below.
     roll_deg: float = -90.0
-    # A narrow spot on the camera side aimed at the box, so its vertical LED face is lit the
-    # way the venue lights light the real one; 0 disables it.
     front_fill: float = 40.0
-    # Textured model, repo-relative. Empty string falls back to a flat-coloured box.
     model: str = "training/data/environments/nhrl_3lb_cage/house_bot/HOUSE BOT.glb"
     texture_dir: str = "training/data/environments/nhrl_3lb_cage/house_bot"
-    # Linear scale on the texture's grey body; 1.0 matches the mat brightness, as the real box does.
     albedo_gain: float = 1.0
-    # The LED eyes and mouth in the texture glow: saturated texels emit at this strength.
     led_emission: float = 1.3
     color: Vec3 = (0.30, 0.55, 0.20)
     roughness: float = 0.6
@@ -194,8 +152,6 @@ class HouseBotBoxSpec:
 class WorldSpec:
     background_color: Vec3 = (0.01, 0.008, 0.015)
     ambient_strength: float = 1.0
-    # Repo-relative equirectangular panorama. When set it replaces `background_color` as the
-    # world, at `ambient_strength`, turned `hdri_rotation_deg` about z.
     hdri: str = ""
     hdri_rotation_deg: float = 0.0
 
@@ -212,11 +168,7 @@ class TubeLight:
 
 @dataclass(frozen=True)
 class TubeGrid:
-    """A rows x cols array of identical LED tubes, the ceiling rig as one knob.
-
-    Shadow softness follows the rig's extent and tube size: more, longer, thicker tubes
-    spread further apart give softer shadow edges. rows run along y, cols along x.
-    """
+    """A rows x cols array of identical LED tubes, the ceiling rig as one knob."""
 
     enabled: bool = True
     rows: int = 3
@@ -242,7 +194,6 @@ class WashLight:
 
 @dataclass(frozen=True)
 class BackdropSpec:
-    # The cylinder and its light strip. Off when the world panorama is the backdrop.
     enabled: bool = True
     radius: float = 6.0
     height: float = 4.0
@@ -270,7 +221,7 @@ class RenderSpec:
 @dataclass(frozen=True)
 class LightsSpec:
     grid: TubeGrid = field(default_factory=TubeGrid)
-    tubes: tuple[TubeLight, ...] = ()  # extra tubes beside the grid
+    tubes: tuple[TubeLight, ...] = ()
     wash: tuple[WashLight, ...] = ()
 
 
@@ -290,9 +241,6 @@ class CageSceneSpec:
     backdrop: BackdropSpec = field(default_factory=BackdropSpec)
     exposure: ExposureSpec = field(default_factory=ExposureSpec)
     render: RenderSpec = field(default_factory=RenderSpec)
-
-
-# ----------------------------------------------------------------------------- loading
 
 
 def _build(cls: Any, data: Any) -> Any:
@@ -366,9 +314,6 @@ def with_albedo(spec: CageSceneSpec, albedo: str) -> CageSceneSpec:
     return replace(spec, mat=replace(spec.mat, albedo=albedo))
 
 
-# ---------------------------------------------------------------------------- geometry
-
-
 def all_tubes(spec: CageSceneSpec) -> list[TubeLight]:
     """The tube grid expanded to individual tubes, plus any explicit `[[lights.tubes]]`."""
     grid = spec.lights.grid
@@ -392,37 +337,37 @@ def all_tubes(spec: CageSceneSpec) -> list[TubeLight]:
     return tubes
 
 
-Rect = tuple[float, float, float, float]  # x0, x1, y0, y1
+class Rect(NamedTuple):
+    x0: float
+    x1: float
+    y0: float
+    y1: float
 
 
 def subtract_rects(rects: list[Rect], hole: Rect) -> list[Rect]:
-    """Guillotine `hole` out of every rectangle, keeping the pieces axis-aligned.
-
-    A rectangle that overlaps the hole becomes up to four pieces (below, above, left,
-    right of it). Rectangles that miss the hole are passed through untouched.
-    """
+    """Guillotine hole out of every rectangle, keeping the pieces axis-aligned."""
     out: list[Rect] = []
     hx0, hx1, hy0, hy1 = hole
     for x0, x1, y0, y1 in rects:
         if hx1 <= x0 or hx0 >= x1 or hy1 <= y0 or hy0 >= y1:
-            out.append((x0, x1, y0, y1))
+            out.append(Rect(x0, x1, y0, y1))
             continue
         cx0, cx1 = max(x0, hx0), min(x1, hx1)
         if y0 < hy0:
-            out.append((x0, x1, y0, hy0))
+            out.append(Rect(x0, x1, y0, hy0))
         if hy1 < y1:
-            out.append((x0, x1, hy1, y1))
+            out.append(Rect(x0, x1, hy1, y1))
         if x0 < cx0:
-            out.append((x0, cx0, max(y0, hy0), min(y1, hy1)))
+            out.append(Rect(x0, cx0, max(y0, hy0), min(y1, hy1)))
         if cx1 < x1:
-            out.append((cx1, x1, max(y0, hy0), min(y1, hy1)))
-    return [r for r in out if r[1] - r[0] > 1e-6 and r[3] - r[2] > 1e-6]
+            out.append(Rect(cx1, x1, max(y0, hy0), min(y1, hy1)))
+    return [r for r in out if r.x1 - r.x0 > 1e-6 and r.y1 - r.y0 > 1e-6]
 
 
 def pit_rects(spec: CageSceneSpec) -> list[Rect]:
     """Every pit opening as an (x0, x1, y0, y1) rectangle in W."""
     return [
-        (
+        Rect(
             pit.center[0] - pit.size[0] / 2,
             pit.center[0] + pit.size[0] / 2,
             pit.center[1] - pit.size[1] / 2,
@@ -446,7 +391,7 @@ def mat_boxes(spec: CageSceneSpec) -> list[Box]:
     """The mat, cut into pieces around any pits. One box when there are none."""
     m = spec.mat
     half = m.size / 2
-    rects: list[Rect] = [(-half, half, -half, half)]
+    rects: list[Rect] = [Rect(-half, half, -half, half)]
     for hole in pit_rects(spec):
         rects = subtract_rects(rects, hole)
     if len(rects) == 1:
@@ -455,13 +400,7 @@ def mat_boxes(spec: CageSceneSpec) -> list[Box]:
 
 
 def pit_boxes(spec: CageSceneSpec) -> list[Box]:
-    """Four walls and a floor per pit, closing the hole off below the mat.
-
-    The walls hang from the mat's underside, not from z = 0: a wall top flush with the floor
-    surface is coplanar with the mat slab it sits under and z-fights in a ring around the
-    opening. What shows above each wall is the mat's own cut edge, which is what the real
-    plywood rim looks like. The walls run past the floor slab for the same reason.
-    """
+    """Four walls and a floor per pit, closing the hole off below the mat."""
     out: list[Box] = []
     for i, (pit, rect) in enumerate(zip(spec.pits, pit_rects(spec))):
         x0, x1, y0, y1 = rect
@@ -469,13 +408,17 @@ def pit_boxes(spec: CageSceneSpec) -> list[Box]:
         top = -spec.mat.thickness
         height = pit.depth + 2 * t - spec.mat.thickness
         out += [
-            _slab(f"pit{i}_wall_near", (x0 - t, x1 + t, y0 - t, y0), top, height, f"pit{i}_wall"),
-            _slab(f"pit{i}_wall_far", (x0 - t, x1 + t, y1, y1 + t), top, height, f"pit{i}_wall"),
-            _slab(f"pit{i}_wall_left", (x0 - t, x0, y0, y1), top, height, f"pit{i}_wall"),
-            _slab(f"pit{i}_wall_right", (x1, x1 + t, y0, y1), top, height, f"pit{i}_wall"),
+            _slab(
+                f"pit{i}_wall_near", Rect(x0 - t, x1 + t, y0 - t, y0), top, height, f"pit{i}_wall"
+            ),
+            _slab(
+                f"pit{i}_wall_far", Rect(x0 - t, x1 + t, y1, y1 + t), top, height, f"pit{i}_wall"
+            ),
+            _slab(f"pit{i}_wall_left", Rect(x0 - t, x0, y0, y1), top, height, f"pit{i}_wall"),
+            _slab(f"pit{i}_wall_right", Rect(x1, x1 + t, y0, y1), top, height, f"pit{i}_wall"),
             _slab(
                 f"pit{i}_floor",
-                (x0 - t / 2, x1 + t / 2, y0 - t / 2, y1 + t / 2),
+                Rect(x0 - t / 2, x1 + t / 2, y0 - t / 2, y1 + t / 2),
                 -pit.depth,
                 t,
                 f"pit{i}_floor",
@@ -600,16 +543,7 @@ PANEL_WALLS: tuple[str, ...] = ("near", "far", "left", "right")
 
 
 def panels_outside_camera(spec: CageSceneSpec, camera_xy: tuple[float, float]) -> tuple[str, ...]:
-    """Which walls the camera stands outside of, so their glass is between it and the mat.
-
-    One-way glass: a pane the camera looks through from outside the cage is hidden, because
-    BlenderProc's segmentation stops at glass and everything behind it loses its label. Panes
-    the camera sees from inside, across the arena, are untouched: they are what the real
-    picture shows on the far side.
-
-    The test is the wall plane, not the line of sight. A camera outside a wall but aimed away
-    from it does not see that pane, and hiding it changes nothing.
-    """
+    """Which walls the camera stands outside of, so their glass is between it and the mat."""
     half = spec.cage.interior / 2
     x, y = camera_xy
     outside = []
@@ -641,12 +575,11 @@ def stage_riser_boxes(spec: CageSceneSpec) -> list[Box]:
     height = spec.venue.floor_drop - spec.mat.thickness
     outer = spec.cage.interior + 2 * spec.panel.thickness + 2 * spec.cage.post_size
     half = outer / 2
-    rects: list[Rect] = [(-half, half, -half, half)]
+    rects: list[Rect] = [Rect(-half, half, -half, half)]
     for pit, hole in zip(spec.pits, pit_rects(spec)):
-        # Clear of the pit walls, not flush with them: coincident faces z-fight.
         margin = pit.wall_thickness * 1.5
         rects = subtract_rects(
-            rects, (hole[0] - margin, hole[1] + margin, hole[2] - margin, hole[3] + margin)
+            rects, Rect(hole.x0 - margin, hole.x1 + margin, hole.y0 - margin, hole.y1 + margin)
         )
     if len(rects) == 1:
         return [_slab("riser", rects[0], -spec.mat.thickness, height, "frame")]
@@ -703,14 +636,7 @@ def house_bot_box(spec: CageSceneSpec) -> Box | None:
 
 
 def mat_image_uv(x_w: float, y_w: float, mat_size: float) -> tuple[float, float]:
-    """Image UV (Blender convention, v up) of a W-frame point on the mat, for the albedo built by
-    training/synthetic/build_cage_floor_texture.py.
-
-    That texture is laid out in the hfield frame: image column along hfield +x, image row along
-    hfield +y, origin at the (-half, -half) corner. With hfield x = -W y and hfield y = W x, the
-    column fraction is 0.5 - y/size and the row fraction is 0.5 + x/size; Blender's v runs up
-    the image, so v = 1 - row.
-    """
+    """Image UV (Blender convention, v up) of a W-frame point on the floor texture."""
     u = 0.5 - y_w / mat_size
     v = 1.0 - (0.5 + x_w / mat_size)
     return u, v

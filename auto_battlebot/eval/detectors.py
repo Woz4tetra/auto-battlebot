@@ -1,20 +1,17 @@
-"""Detector variants and the inference loop that turns GT images into scored frames.
-
-All three detectors are duck-typed on detect() and describe(): a TensorRT engine, the
-same engine run over a field crop, and a replay of predictions computed earlier.
-"""
+"""Detector variants and the inference loop over GT images."""
 
 from __future__ import annotations
 
-import argparse
 import json
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Protocol
 
 import cv2
 import numpy as np
 
 from auto_battlebot.eval.dataset import Frame, FrameKey, GtFrame, Taxonomy
-from auto_battlebot.perception.trt_yolo import TrtYoloModel
+from auto_battlebot.perception.trt_yolo import PreprocessMode, TrtYoloModel
 
 
 class EngineDetector:
@@ -31,17 +28,7 @@ class EngineDetector:
 
 
 class FieldCropDetector:
-    """Crops each frame to its field box before inference, then maps detections back.
-
-    Arm E of `input_geometry_2026-09-05` trains on field-cropped images, so it has to be
-    evaluated on field-cropped frames. Cropping here rather than pre-cropping the eval set
-    leaves the GT in full-frame coordinates, so every candidate is scored against the same
-    boxes and the paired bootstrap stays paired.
-
-    Boxes come from a JSON keyed by frame stem, as written by
-    `training/deeplab/build_field_crop_dataset.py masks --recursive`. A frame with no field
-    detected passes through uncropped, matching what the dataset builder does.
-    """
+    """Crops each frame to its field box before inference, then maps detections back."""
 
     def __init__(
         self,
@@ -100,16 +87,7 @@ class FieldCropDetector:
 
 
 class PrecomputedDetector:
-    """Detections read from a JSON file instead of produced by an engine.
-
-    Some detectors cannot be handed one image at a time. Background subtraction needs the
-    whole recording to build its background, so it is run separately by
-    `background_subtraction_predict.py` and its output is replayed here, which keeps every
-    metric, threshold and plot identical to an engine's.
-
-    Format: {"labels": [...], "frames": {"<stamp_ns>": [{"xyxy": [x1, y1, x2, y2],
-    "score": float, "class_id": int, "kps": [[x, y, v], ...]}]}}.
-    """
+    """Detections read from a JSON file instead of produced by an engine."""
 
     def __init__(self, path: Path, conf_threshold: float) -> None:
         payload = json.loads(path.read_text())
@@ -137,14 +115,18 @@ class PrecomputedDetector:
         )
 
     def detect(self, _image: np.ndarray, key: FrameKey) -> list:
-        # The replay file is keyed by stamp alone, so a set whose recordings share stamps
-        # cannot be replayed against; only single-recording runs write these.
+        if key.dataset != ".":
+            raise ValueError(
+                f"precomputed detections are keyed by stamp alone, so {key.dataset} cannot be "
+                "replayed against a multi-recording root"
+            )
         return self._by_stamp.get(key.stamp_ns, [])
 
 
-# Every detector is duck-typed on detect() and describe(); this keeps the two signatures
-# that pass one around from drifting apart as variants are added.
-Detector = EngineDetector | PrecomputedDetector | FieldCropDetector
+class Detector(Protocol):
+    def describe(self) -> str: ...
+
+    def detect(self, image: np.ndarray, key: FrameKey, /) -> list: ...
 
 
 def infer_frames(
@@ -198,30 +180,31 @@ def build_detector(
     engine_path: Path,
     class_labels: list[str],
     images: dict[FrameKey, Path],
-    args: argparse.Namespace,
+    *,
+    conf: float,
+    nms_iou: float,
+    stretch: Sequence[str] = (),
+    field_boxes: Sequence[str] = (),
+    crop_margin: float = 0.0,
 ) -> Detector:
-    """The detector for one candidate, with any preprocessing that candidate was trained on.
-
-    Geometry arms differ in how the frame reaches the tensor, and an engine fed the wrong
-    preprocessing fails quietly rather than loudly: a stretch-trained engine handed a
-    letterboxed frame simply sees the wrong aspect ratio. Both modes are opt-in per
-    candidate so a mixed run scores each arm the way it was trained.
-    """
+    """The detector for one candidate, with any preprocessing that candidate was trained on."""
     if not engine_path.exists():
         raise SystemExit(f"Candidate not found: {engine_path}")
     if engine_path.suffix == ".json":
-        return PrecomputedDetector(engine_path, args.conf)
+        return PrecomputedDetector(engine_path, conf)
 
     inner = EngineDetector(
         TrtYoloModel(
             str(engine_path),
-            conf_threshold=args.conf,
-            nms_iou_threshold=args.nms_iou,
+            conf_threshold=conf,
+            nms_iou_threshold=nms_iou,
             num_classes=len(class_labels),
-            preprocess="stretch" if name in set(args.stretch or []) else "letterbox",
+            preprocess=(
+                PreprocessMode.STRETCH if name in set(stretch) else PreprocessMode.LETTERBOX
+            ),
         )
     )
-    boxes = parse_candidates(args.field_boxes or []).get(name)
+    boxes = parse_candidates(list(field_boxes)).get(name)
     if boxes is None:
         return inner
-    return FieldCropDetector(inner, boxes, images, args.crop_margin)
+    return FieldCropDetector(inner, boxes, images, crop_margin)

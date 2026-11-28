@@ -11,16 +11,16 @@ using Vec = Eigen::Matrix<double, N, 1>;
 template <int Rows, int Cols>
 using Mat = Eigen::Matrix<double, Rows, Cols>;
 
-/** Wraps an angle into (-pi, pi]. */
-inline double wrap_angle(double angle) { return std::atan2(std::sin(angle), std::cos(angle)); }
+inline double wrap_angle(double angle) {
+    const double wrapped = std::atan2(std::sin(angle), std::cos(angle));
+    return wrapped <= -M_PI ? M_PI : wrapped;
+}
 
-/** Forces exact symmetry; floating-point drift otherwise accumulates over thousands of ticks. */
 template <int N>
 void symmetrize(Mat<N, N> &covariance) {
     covariance = ((covariance + covariance.transpose()) * 0.5).eval();
 }
 
-/** Floors the diagonal so the covariance cannot collapse and lock out measurements. */
 template <int N>
 void floor_diagonal(Mat<N, N> &covariance, double floor) {
     for (int i = 0; i < N; ++i) {
@@ -28,7 +28,6 @@ void floor_diagonal(Mat<N, N> &covariance, double floor) {
     }
 }
 
-/** P <- F P F^T + Q, symmetrized. */
 template <int N>
 void propagate_covariance(Mat<N, N> &covariance, const Mat<N, N> &transition,
                           const Mat<N, N> &process_noise) {
@@ -37,21 +36,10 @@ void propagate_covariance(Mat<N, N> &covariance, const Mat<N, N> &transition,
 }
 
 struct UpdateOutcome {
-    /** False when the gate rejected the measurement; state and covariance are then untouched. */
     bool accepted = false;
-    /** Normalized innovation squared, chi-square distributed with M DOF when consistent. */
     double nis = 0.0;
 };
 
-/**
- * Gated Joseph-form measurement update.
- *
- * The innovation rows flagged in `angle_rows` are wrapped into (-pi, pi] before gating, and the
- * state rows flagged in `angle_states` are wrapped after the update, so angular quantities never
- * see a 2-pi discontinuity. `gate_nis <= 0` disables the gate. The Joseph form
- * (I - KH) P (I - KH)^T + K R K^T keeps the covariance positive semidefinite where the short
- * form P - KHP does not under roundoff.
- */
 template <int N, int M>
 UpdateOutcome ekf_update(Vec<N> &state, Mat<N, N> &covariance, const Vec<M> &measurement,
                          const Vec<M> &predicted_measurement, const Mat<M, N> &observation,

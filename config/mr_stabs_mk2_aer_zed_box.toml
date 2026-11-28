@@ -10,39 +10,10 @@ field_size_y = 1.5
 "MR_STABS_MK2" = ["OUR_ROBOT_1"]
 
 [transmitter]
-# Commands go out over the ESP-NOW dongle alone. The handset talks only to the robot: it arms, holds
-# the link failsafe, and SA hands the wheels to these commands. Feedback and the SA state come back
-# in the robot's telemetry. The type differs from _common, so the merge replaces this section and
-# every field is restated.
-type = "EspNowTransmitter"
-dongle_serial_path = "/dev/espnow_dongle"
-# The radio model mixes linear/angular into the motor outputs, so send body axes.
-drive_processor = "DifferentialDriveProcessor"
-lifted_deadzone_percent = 0
-zero_deadzone_percent = 2
-reverse_angular_channel = true
-velocity_saturation_limit = 1.0                # 0 = disabled; e.g. 1.0 = |linear| + |angular| <= 1
-max_motor_rpm = 1500                           # RPM
-max_motor_rpm_per_sec = 2000                   # RPM/s; normalized 1.33/s
+from = "transmitters/mr_stabs_mk2_espnow"
 
-# Geometry-derived plant from before the 2026-10-15 fit: full stick = max_motor_rpm at the wheel.
-# k_fwd = k_rev = 1500 RPM * pi * 0.05 m / 60 = 3.92699 m/s
-# k_ang = 2 * 3.92699 / 0.131 m track = 59.9541 rad/s
-# No lags, delay, or coupling, so the navigation feedforward adds no derivative terms.
+[navigation]
+from = "navigation/mr_stabs_mk2_rl"
+
 [plant]
-dz_lin_fwd = 0.0
-dz_lin_rev = 0.0
-dz_ang_l = 0.0
-dz_ang_r = 0.0
-k_fwd = 3.92699
-k_rev = 3.92699
-k_ang = 59.9541
-tau_lin_a = 0.0
-tau_lin_d = 0.0
-tau_ang_a = 0.0
-tau_ang_d = 0.0
-delay_s = 0.0
-c_sb = 0.0
-c_ad = 0.0
-c_drift = 0.0
-c_drift_bias = 0.0
+from = "robots/mr_stabs_mk2_geometry"

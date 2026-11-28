@@ -1,13 +1,4 @@
-"""`fasttd3`: TD3 for massively parallel simulation, after Seo et al. 2025 (FastTD3).
-
-What makes it fast, kept here: thousands of parallel worlds feeding a GPU replay buffer, a large
-batch, n-step returns, a distributional (C51) critic with clipped double Q, and per-world
-exploration noise drawn from a range so some worlds explore and some exploit. The actor is the
-same Dense/ELU stack as `mlp_gaussian` (its mean path), so it exports to RTNeural unchanged. No
-LayerNorm anywhere: RTNeural cannot run it (plan section 11), so this arm trains without it.
-
-The critic sees the privileged inputs, as PPO's does.
-"""
+"""`fasttd3`: TD3 for massively parallel simulation, after Seo et al."""
 
 from __future__ import annotations
 
@@ -22,12 +13,12 @@ from auto_battlebot.rl.env import VecEnv
 from auto_battlebot.rl.learners.base import LEARNERS, EpisodeLog
 from auto_battlebot.rl.policies.mlp import MlpGaussianPolicy, RunningNorm, mlp
 
+STEPS_PER_ITERATION = 16
+
 
 @dataclass
 class FastTd3Config:
-    buffer_steps: int = 256  # per world
-    # The paper's 32768 costs 100 ms per update on the laptop's RTX 4080 with this critic; 8192
-    # costs 18 ms, so the laptop arm runs 8192.
+    buffer_steps: int = 256
     batch_size: int = 8192
     n_step: int = 3
     gamma: float = 0.99
@@ -44,7 +35,7 @@ class FastTd3Config:
     v_min: float = -80.0
     v_max: float = 80.0
     critic_hidden: tuple[int, ...] = (1024, 512, 256)
-    learning_starts: int = 16  # buffer steps of uniform-random actions before updates
+    learning_starts: int = 16
     max_grad_norm: float = 0.0
 
 
@@ -125,9 +116,6 @@ class FastTd3:
     @torch.no_grad()
     def _collect(self) -> dict[str, float]:
         if self.filled < self.cfg.learning_starts:
-            # Uniform actions until learning starts, as TD3 does: a buffer filled by the untrained
-            # actor plus small noise holds one action sign per state, and the critic then cannot
-            # see what the other sign earns.
             action = torch.rand(self.env.num_worlds, 2, device=self.device) * 2.0 - 1.0
         else:
             action = self._actor(self.policy.actor, self.obs)
@@ -253,11 +241,10 @@ class FastTd3:
         return stats
 
     def iterate(self) -> dict[str, float]:
-        """Sixteen environment steps for every world, each followed by `updates_per_step` updates
-        once the buffer holds `learning_starts` steps."""
+        """One iteration: `updates_per_step` updates after each step once the buffer is warm."""
         totals: dict[str, float] = {}
         count = 0
-        for _ in range(16):
+        for _ in range(STEPS_PER_ITERATION):
             stats = self._collect()
             if self.filled >= max(self.cfg.learning_starts, self.cfg.n_step + 1):
                 for _ in range(self.cfg.updates_per_step):

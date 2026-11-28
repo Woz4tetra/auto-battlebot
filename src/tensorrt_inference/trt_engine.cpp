@@ -2,38 +2,29 @@
 
 #include <NvInferRuntime.h>
 #include <NvInferRuntimeBase.h>
-#include <NvInferVersion.h>
 #include <cuda_runtime.h>
 #include <spdlog/spdlog.h>
 
-#include <atomic>
+#include <array>
 #include <chrono>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <new>
 
-// IStreamReaderV2 arrived in TensorRT 10.7 and deprecated IStreamReader. The dev machines
-// are on 10.14; the Jetson's JetPack TensorRT predates 10.7 and only has the older
-// interface. Pick whichever the installed headers provide.
-#define AB_TRT_HAS_STREAM_READER_V2 \
-    (NV_TENSORRT_MAJOR > 10 || (NV_TENSORRT_MAJOR == 10 && NV_TENSORRT_MINOR >= 7))
+#include "tensorrt_inference/file_stream_reader.hpp"
 
 namespace auto_battlebot {
 namespace {
 constexpr double kExecuteWarnMs = 120.0;
 
-// Non-zero while a TrtEngine::ScopedQuietLogging guard is alive. Atomic because models
-// are constructed from the same thread today but nothing enforces that.
-std::atomic<int> g_quiet_depth{0};
+thread_local int t_quiet_depth = 0;
 
-// Minimal TensorRT logger (only log errors/warnings via spdlog).
 class TrtLogger : public nvinfer1::ILogger {
    public:
     void log(Severity severity, nvinfer1::AsciiChar const* msg) noexcept override {
         if (severity > Severity::kWARNING) return;
-        if (g_quiet_depth.load(std::memory_order_relaxed) > 0) {
-            // Probing a candidate engine. A rejection here is an expected outcome, not a
-            // fault, so keep it out of the error stream and the mcap /log topic.
+        if (t_quiet_depth > 0) {
             spdlog::debug("[TensorRT] {}", msg);
             return;
         }
@@ -43,91 +34,14 @@ class TrtLogger : public nvinfer1::ILogger {
 
 TrtLogger g_trt_logger;
 
-// A failed load is an expected outcome while EngineSelector probes candidates, so route
-// TrtEngine's own load diagnostics through the same switch as TensorRT's. Outside
-// probing these stay errors.
 void log_load_failure(const std::string& message) {
-    if (g_quiet_depth.load(std::memory_order_relaxed) > 0) {
+    if (t_quiet_depth > 0) {
         spdlog::debug("{}", message);
         return;
     }
     spdlog::error("{}", message);
 }
 
-#if AB_TRT_HAS_STREAM_READER_V2
-using TrtStreamReaderBase = nvinfer1::IStreamReaderV2;
-#else
-using TrtStreamReaderBase = nvinfer1::IStreamReader;
-#endif
-
-// Feeds a file to TensorRT incrementally so deserialization can abort early.
-//
-// The V2 interface may hand us a device pointer as the destination, so every read is
-// staged through a host buffer and routed with cudaMemcpyDefault. Unified addressing
-// makes that correct whether the target is host or device memory. V1 destinations are
-// always host memory, and V1 has no seek.
-class FileStreamReader final : public TrtStreamReaderBase {
-   public:
-    explicit FileStreamReader(const std::string& path) : file_(path, std::ios::binary) {}
-
-    bool is_open() const { return file_.is_open(); }
-
-#if AB_TRT_HAS_STREAM_READER_V2
-    int64_t read(void* destination, int64_t nbBytes, cudaStream_t stream) noexcept override {
-        if (nbBytes <= 0) return 0;
-        try {
-            staging_.resize(static_cast<size_t>(nbBytes));
-        } catch (const std::bad_alloc&) {
-            return -1;
-        }
-        file_.read(staging_.data(), static_cast<std::streamsize>(nbBytes));
-        const int64_t bytes_read = static_cast<int64_t>(file_.gcount());
-        if (bytes_read <= 0) return bytes_read;
-
-        if (cudaMemcpyAsync(destination, staging_.data(), static_cast<size_t>(bytes_read),
-                            cudaMemcpyDefault, stream) != cudaSuccess) {
-            return -1;
-        }
-        // staging_ is reused by the next call, so the copy has to land before returning.
-        if (cudaStreamSynchronize(stream) != cudaSuccess) return -1;
-        return bytes_read;
-    }
-
-    bool seek(int64_t offset, nvinfer1::SeekPosition where) noexcept override {
-        std::ios_base::seekdir direction = std::ios_base::beg;
-        switch (where) {
-            case nvinfer1::SeekPosition::kSET:
-                direction = std::ios_base::beg;
-                break;
-            case nvinfer1::SeekPosition::kCUR:
-                direction = std::ios_base::cur;
-                break;
-            case nvinfer1::SeekPosition::kEND:
-                direction = std::ios_base::end;
-                break;
-        }
-        // Clear first: a prior read that hit EOF leaves failbit set, which would make
-        // seekg a no-op.
-        file_.clear();
-        file_.seekg(static_cast<std::streamoff>(offset), direction);
-        return file_.good();
-    }
-#else
-    int64_t read(void* destination, int64_t nbBytes) noexcept override {
-        if (nbBytes <= 0) return 0;
-        file_.read(static_cast<char*>(destination), static_cast<std::streamsize>(nbBytes));
-        return static_cast<int64_t>(file_.gcount());
-    }
-#endif
-
-   private:
-    std::ifstream file_;
-#if AB_TRT_HAS_STREAM_READER_V2
-    std::vector<char> staging_;
-#endif
-};
-
-// Compute volume (product of dimensions). Returns 0 if dims are invalid.
 int64_t volume(const nvinfer1::Dims& dims) {
     if (dims.nbDims <= 0) return 0;
     int64_t v = 1;
@@ -147,7 +61,6 @@ std::vector<int64_t> dimsToVector(const nvinfer1::Dims& dims) {
 }  // namespace
 
 TrtEngine::~TrtEngine() {
-    // execute() synchronizes the stream before returning, so no work is in flight here.
     if (graph_exec_) {
         cudaGraphExecDestroy(static_cast<cudaGraphExec_t>(graph_exec_));
         graph_exec_ = nullptr;
@@ -190,18 +103,38 @@ TrtEngine::~TrtEngine() {
     }
 }
 
-TrtEngine::ScopedQuietLogging::ScopedQuietLogging() {
-    g_quiet_depth.fetch_add(1, std::memory_order_relaxed);
-}
+bool TrtEngine::ScopedQuietLogging::active_on_this_thread() { return t_quiet_depth > 0; }
 
-TrtEngine::ScopedQuietLogging::~ScopedQuietLogging() {
-    g_quiet_depth.fetch_sub(1, std::memory_order_relaxed);
+TrtEngine::ScopedQuietLogging::ScopedQuietLogging() { ++t_quiet_depth; }
+
+TrtEngine::ScopedQuietLogging::~ScopedQuietLogging() { --t_quiet_depth; }
+
+constexpr std::array<char, 4> kEngineMagic{'f', 't', 'r', 't'};
+constexpr std::streamoff kEngineSizeOffset = 16;
+
+bool engine_header_matches_file(const std::string& engine_path) {
+    std::ifstream file(engine_path, std::ios::binary);
+    std::array<char, 4> magic{};
+    uint64_t declared_size = 0;
+    if (!file.read(magic.data(), magic.size()) || magic != kEngineMagic) return false;
+    if (!file.seekg(kEngineSizeOffset) ||
+        !file.read(reinterpret_cast<char*>(&declared_size), sizeof(declared_size))) {
+        return false;
+    }
+    std::error_code error;
+    const auto actual_size = std::filesystem::file_size(engine_path, error);
+    return !error && declared_size == actual_size;
 }
 
 bool TrtEngine::load(const std::string& engine_path) {
     FileStreamReader reader(engine_path);
     if (!reader.is_open()) {
         log_load_failure(fmt::format("TrtEngine: cannot open file: {}", engine_path));
+        return false;
+    }
+    if (!engine_header_matches_file(engine_path)) {
+        log_load_failure(fmt::format(
+            "TrtEngine: {} is not a whole TensorRT engine (bad magic or truncated)", engine_path));
         return false;
     }
 
@@ -212,12 +145,8 @@ bool TrtEngine::load(const std::string& engine_path) {
     }
     runtime_ = rt;
 
-    // Allow version-compatible engines (built with VERSION_COMPATIBLE) to load.
     rt->setEngineHostCodeAllowed(true);
 
-    // Streaming rather than whole-file: an engine built for another GPU architecture or
-    // TensorRT version is rejected once the header has been read, so EngineSelector can
-    // try a candidate list without paying a full read per miss.
     nvinfer1::ICudaEngine* eng = rt->deserializeCudaEngine(reader);
     if (!eng) {
         log_load_failure("TrtEngine: deserializeCudaEngine failed.");
@@ -394,9 +323,6 @@ bool TrtEngine::load(const std::string& engine_path) {
     output_shape_ = first_output_shape;
     output_num_elements_ = first_output_vol;
 
-    // Final step: per-engine non-blocking stream plus pinned staging buffers. Created
-    // last so every earlier error path stays untouched; on failure the destructor-style
-    // cleanup below releases everything allocated so far.
     auto cleanup_all = [this]() {
         if (stream_) {
             cudaStreamDestroy(static_cast<cudaStream_t>(stream_));
@@ -502,15 +428,8 @@ bool TrtEngine::enqueue_network() {
 }
 
 void TrtEngine::capture_graph() {
-    // A graph replays every kernel with one launch instead of one per layer. On the Orin NX,
-    // trtexec put the yolo26l-pose engine at 12.02 ms of GPU time without one and 10.62 ms with.
-    //
-    // One attempt per engine. TensorRT needs one ordinary enqueueV3 before a capture, so this
-    // runs after the first successful inference (the model's warmup), with the stream idle.
     graph_capture_attempted_ = true;
     auto stream = static_cast<cudaStream_t>(stream_);
-    // Thread-local mode: other threads (the ZED SDK, the other model) keep using CUDA while this
-    // thread captures.
     cudaError_t err = cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal);
     if (err != cudaSuccess) {
         spdlog::warn("TrtEngine: cudaStreamBeginCapture failed ({}); running without a CUDA graph",
@@ -561,8 +480,6 @@ bool TrtEngine::run_and_wait(std::chrono::steady_clock::time_point exec_start, c
 }
 
 bool TrtEngine::upload_input(const float* host_input) {
-    // Stage through pinned memory so the copy is async on this engine's stream; the single
-    // synchronize in run_and_wait is the only blocking point.
     std::memcpy(h_input_pinned_, host_input, getInputSizeBytes());
     const cudaError_t err =
         cudaMemcpyAsync(d_input_, h_input_pinned_, getInputSizeBytes(), cudaMemcpyHostToDevice,
@@ -574,37 +491,58 @@ bool TrtEngine::upload_input(const float* host_input) {
     return true;
 }
 
-bool TrtEngine::execute(const float* host_input, float* host_output) {
+bool TrtEngine::execute(std::span<const float> host_input, std::span<float> host_output) {
     if (!context_ || !d_input_ || !d_output_ || !stream_) return false;
+    if (host_input.size() < static_cast<size_t>(input_num_elements_) ||
+        host_output.size() < static_cast<size_t>(output_num_elements_)) {
+        spdlog::error("TrtEngine: execute buffers too small input={}/{} output={}/{}",
+                      host_input.size(), input_num_elements_, host_output.size(),
+                      output_num_elements_);
+        return false;
+    }
     const auto exec_start = std::chrono::steady_clock::now();
-    if (!upload_input(host_input)) return false;
+    if (!upload_input(host_input.data())) return false;
     if (!run_and_wait(exec_start, "execute")) return false;
-    std::memcpy(host_output, h_outputs_pinned_[0], getOutputSizeBytes());
+    std::memcpy(host_output.data(), h_outputs_pinned_[0], getOutputSizeBytes());
     return true;
 }
 
-bool TrtEngine::execute_multi(const float* host_input, const std::vector<float*>& host_outputs) {
+bool TrtEngine::execute_multi(std::span<const float> host_input,
+                              std::span<const std::span<float>> host_outputs) {
     if (!context_ || !d_input_ || d_outputs_.empty() || !stream_) return false;
+    if (host_input.size() < static_cast<size_t>(input_num_elements_)) {
+        spdlog::error("TrtEngine: execute_multi input too small host={} engine={}",
+                      host_input.size(), input_num_elements_);
+        return false;
+    }
+    for (size_t i = 0; i < host_outputs.size() && i < output_infos_.size(); ++i) {
+        if (host_outputs[i].size() < static_cast<size_t>(output_infos_[i].num_elements)) {
+            spdlog::error("TrtEngine: execute_multi output {} too small host={} engine={}", i,
+                          host_outputs[i].size(), output_infos_[i].num_elements);
+            return false;
+        }
+    }
     if (host_outputs.size() != d_outputs_.size()) {
         spdlog::error("TrtEngine: execute_multi output count mismatch host={} engine={}",
                       host_outputs.size(), d_outputs_.size());
         return false;
     }
     const auto exec_start = std::chrono::steady_clock::now();
-    if (!upload_input(host_input)) return false;
+    if (!upload_input(host_input.data())) return false;
     if (!run_and_wait(exec_start, "execute_multi")) return false;
     for (size_t i = 0; i < d_outputs_.size(); ++i) {
         const size_t bytes = static_cast<size_t>(output_infos_[i].num_elements) * sizeof(float);
-        std::memcpy(host_outputs[i], h_outputs_pinned_[i], bytes);
+        std::memcpy(host_outputs[i].data(), h_outputs_pinned_[i], bytes);
     }
     return true;
 }
 
-const float* TrtEngine::execute_device_input() {
-    if (!context_ || !d_input_ || !d_output_ || !stream_) return nullptr;
+std::span<const float> TrtEngine::execute_borrowing_pinned_output_after_device_input() {
+    if (!context_ || !d_input_ || !d_output_ || !stream_) return {};
     const auto exec_start = std::chrono::steady_clock::now();
-    if (!run_and_wait(exec_start, "execute_device_input")) return nullptr;
-    return static_cast<const float*>(h_outputs_pinned_[0]);
+    if (!run_and_wait(exec_start, "execute_device_input")) return {};
+    return {static_cast<const float*>(h_outputs_pinned_[0]),
+            static_cast<size_t>(output_num_elements_)};
 }
 
 }  // namespace auto_battlebot

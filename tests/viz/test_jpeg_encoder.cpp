@@ -19,7 +19,6 @@ cv::Mat gradient(int width, int height) {
     return image;
 }
 
-// Whichever encoder make_jpeg_encoder() picks: NVJPG on the Jetson, OpenCV on the desktop.
 TEST(JpegEncoderTest, RoundTripsAtInputSizeWithLowError) {
     auto encoder = make_jpeg_encoder();
     const cv::Mat input = gradient(640, 360);
@@ -37,8 +36,6 @@ TEST(JpegEncoderTest, RoundTripsAtInputSizeWithLowError) {
     EXPECT_LT((mean[0] + mean[1] + mean[2]) / 3.0, 3.0) << encoder->name();
 }
 
-// On the Jetson, libnvjpeg used to sit in the global symbol scope and answer OpenCV's libjpeg
-// calls, so any cv::imencode(".jpg") after linking it crashed. Both must work side by side.
 TEST(JpegEncoderTest, OpenCvJpegStillWorksAlongsideTheChosenEncoder) {
     auto encoder = make_jpeg_encoder();
     const cv::Mat input = gradient(64, 48);
@@ -51,6 +48,19 @@ TEST(JpegEncoderTest, OpenCvJpegStillWorksAlongsideTheChosenEncoder) {
 #ifdef AUTO_BATTLEBOT_HAVE_NVJPG
     EXPECT_EQ(encoder->name(), "nvjpg");
 #endif
+}
+
+TEST(JpegEncoderTest, FramesSmallerThanAJpegHeaderRoundTrip) {
+    auto encoder = make_jpeg_encoder();
+    for (const int side : {8, 16, 32}) {
+        const cv::Mat input = gradient(side, side);
+        std::vector<std::byte> jpeg;
+        ASSERT_TRUE(encoder->encode(input, 95, jpeg)) << encoder->name() << " " << side;
+        std::vector<uint8_t> bytes(reinterpret_cast<const uint8_t *>(jpeg.data()),
+                                   reinterpret_cast<const uint8_t *>(jpeg.data() + jpeg.size()));
+        EXPECT_EQ(cv::imdecode(bytes, cv::IMREAD_COLOR).size(), input.size())
+            << encoder->name() << " " << side;
+    }
 }
 
 TEST(JpegEncoderTest, EmptyImageFails) {

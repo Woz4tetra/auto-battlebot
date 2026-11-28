@@ -1,6 +1,9 @@
 # auto-battlebot
 
-Autonomous aim-assist and control system for NHRL combat robot competitions. Runs on a Jetson Orin NX (JetPack 7.2) with an e-CAM25 RGB camera. End-to-end latency target: under 60ms. Dev machines keep the ZED 2i for SVO replay, which is what the recordings, keypoint corpora, and eval ground truth are tied to.
+Autonomous aim-assist and control system for NHRL combat robot competitions. Runs on a Jetson Orin NX (JetPack 7.2) with a ZED 2i camera. End-to-end latency target: under 60ms. Recordings, keypoint corpora, and eval ground truth are tied to ZED SVO replay.
+
+Area rules load when a session reads files there: `auto_battlebot/` (Python layout), `src/` and
+`include/` (C++), `training/` (GPU queue), `firmware/`, `tools/`, `docs/` (full writing rules).
 
 ## Build
 
@@ -13,112 +16,23 @@ Autonomous aim-assist and control system for NHRL combat robot competitions. Run
 
 ## Run
 
-```bash
-./scripts/build_and_run.sh -c config/playback.toml  # replay SVO recording, no hardware needed
-./scripts/run_simulation.sh                          # simulation mode
-./scripts/build_and_run.sh -c config/main.toml       # full hardware mode
-```
-
-Use playback mode for development and regression testing.
-
-## Formatting
-
-Run before committing:
+Configs `extends` `config/_common.toml`; replay profiles and `recordings.toml` are in `config/playback/`.
 
 ```bash
-./scripts/lint          # apply formatters, then run all lint/type checks
-./scripts/lint --quick  # skip the slow checks (clang-tidy, mypy)
+./scripts/build_and_run.sh -c config/playback/mr_stabs_mk2_playback.toml --recording <name>
+./scripts/build_and_run.sh --list-recordings          # catalog, and which files this machine has
+./scripts/run_simulation.sh                           # simulation mode
+./scripts/build_and_run.sh -c config/mr_stabs_mk2_fid_zed_box.toml  # full hardware mode
 ```
-
-- C++: Google style, 4-space indent, 100-char line limit (`.clang-format`)
-- The clang toolchain is pinned to the major version in `.llvm-version` — the
-  unversioned distro packages differ per release (14 on 22.04, 18 on 24.04,
-  which is what JetPack 7 ships) and reformat the tree inconsistently. Every platform install sets it
-  up; to repair it alone run `./install/install_llvm_toolchain.sh`, and
-  `scripts/lint` uses the versioned
-  binaries and skips the step if they are absent.
-- Python: `ruff`
-- TOML: `taplo`
-- Firmware: clang-format covers C/C++ under `firmware/` except PlatformIO's `.pio` and the vendored
-  `firmware/BlHeli-Passthrough`; prettier (with `web/.prettierrc`) covers the firmware web pages.
-  Generated files opt out (`// clang-format off` in `velocity_jig/include/splash_anim.h`)
 
 ## Python
 
-Python scripts run in the project virtual environment at `venv/`. Activate it before running any Python:
-
-```bash
-source scripts/activate_python.sh   # activates venv/ (create it first with scripts/setup_python.sh)
-```
-
-Do not use `uv run` or create a `uv.lock`. The venv is the intended environment for `scripts/`, `playground/`, `training/`, and `simulation/`.
-
-### Where Python code goes
-
-`auto_battlebot/` and `playground/` are installed packages (`pip install -e .`), so their
-modules import as `auto_battlebot.<subpackage>.<module>` and `playground.<subpackage>.<module>`
-from anywhere. `training/`, `scripts/`, `simulation/`, and `logo/` are not packages.
-
-- **Shared library code goes in `auto_battlebot/`.** It is the only directory that is both
-  importable and type-checked. Anything two callers need lives here. Its subpackages:
-
-  | Subpackage | Holds |
-  | --- | --- |
-  | `recording/` | Foxglove MCAP read and write, ZED SVO, diagnostics loaders |
-  | `perception/` | Python mirrors of the C++ detector path (`trt_yolo`, `camera_geometry`), camera and cage calibration loaders, field pose fits (`field_pose`), the sysid tag pose smoother, the batched opponent filter mirror (`opponent_filter`) |
-  | `segmentation/` | DeepLab field-mask builder, checkpoint metadata, label parsing, fixed-camera floor hull (`field_hull`) |
-  | `control/` | The grey-box drivetrain plant the C++ filter mirrors |
-  | `mujoco_sim/` | Mr Stabs Mk2 rigid-body model: Onshape lumping, MJCF, MuJoCo Warp rollouts, the CMA-ES plant fit |
-  | `eval/` | Detector scoring: GT loading, detectors, metrics, bootstrap, plots |
-  | `calibration/` | `jig/`, `apriltag/`, `match/`: the three plant-fit paths |
-  | `tensorrt_build` | Engine builder scaffolding shared by both export CLIs |
-
-- `playground/` holds runnable analysis scripts: one CLI per file. It is formatted and linted
-  by ruff like the rest of the tree, but stays out of mypy. When a helper in there grows a
-  second caller, move it to `auto_battlebot/` rather than importing across script directories.
-- `training/` is standalone scripts and is deliberately **not** a package, so a `training/`
-  module can never be a shared dependency. Code that `playground/` or `simulation/` needs from
-  there moves to `auto_battlebot/` first.
-- No `sys.path` manipulation to reach first-party code, and therefore no `# noqa: E402`. The
-  only legitimate `sys.path` writes are for build artifacts under `build/` (import them lazily
-  inside the function that needs them) and for Blender's embedded Python, which ignores
-  `PYTHONPATH`.
-
-Adding a new package directory means adding it to `[tool.setuptools.packages.find]` in
-`pyproject.toml` and re-running `pip install -e .`.
-
-## GPU training queue
-
-Several agents share the three A6000s. Every training arm runs DDP across all three, so
-the box runs one job at a time. Do not launch training directly; submit it:
-
-```bash
-# --work is frames x epochs (25,914 x 100 here). The queue learns seconds per unit within
-# a profile, so an arm's size and model both reach the estimate.
-venv/bin/python training/gpu_queue.py submit --name B_s384x640 --by <agent> \
-  --work 2591400 --profile yolo26s@640 -- \
-  venv/bin/python training/yolo/train.py training/data/nhrl_robots_bbox_2class yolo26s \
-  -d 0 1 2 -b 96 -e 100
-venv/bin/python training/gpu_queue.py status          # --json for parsing
-venv/bin/python training/gpu_queue.py logs 3 --tail 40
-venv/bin/python training/gpu_queue.py logs -f         # follow the running job, rolling
-                                                      # onto the next when it finishes
-```
-
-Pass `--work` and `--profile` on every training submit: without them the queue falls back to
-what past jobs of the same shape took, which is how a `yolo26x-pose` arm inherited 2h18m from
-sixteen `yolo26s-pose` runs. A rate is never borrowed across models, so the first run of a
-model family has no history to learn from; give it `--eta 12h` and the queue uses that until
-the job's own progress takes over.
-
-`submit` starts the worker if none is running and sets `NCCL_P2P_DISABLE=1` for
-multi-GPU jobs. The worker waits for the GPUs to go idle before each job, so a run
-started outside the queue delays it rather than colliding with it. Check `status`
-before submitting, and never kill a job you did not submit -- use `cancel <id>`.
-
-State and logs live in `runs/queue/` (gitignored). Jobs run in submission order;
-`status` lists them in that order with an estimated finish time for each, taken from
-the running job's own progress and from what past jobs took.
+- Run Python in `venv/`: `source scripts/activate_python.sh` (create it with
+  `scripts/setup_python.sh`). Do not use `uv run` or create a `uv.lock`.
+- Shared library code goes in `auto_battlebot/`, an installed package and the only directory that
+  is both importable and type-checked. `training/`, `scripts/`, `simulation/`, `tests/`, and `logo/`
+  are not packages. Layout rules: `auto_battlebot/CLAUDE.md`.
+- Do not launch training directly. Submit it to the GPU queue (`training/CLAUDE.md`).
 
 ## Architecture
 
@@ -130,182 +44,97 @@ camera -> perception (field mask + robot blobs + keypoints) -> filter -> target 
 
 All code is in namespace `auto_battlebot`. Interfaces live in `include/<module>/`, implementations in `src/<module>/`, factories wire them together based on config.
 
-## Conventions
-
-- New component: add interface to `include/<module>/`, implementation to `src/<module>/`, register in the factory
+- No ROS. Live viz and recordings use Foxglove schemas over the Foxglove SDK
+  (`docs/reference/recording/foxglove_recording_format.md`). Do not add ROS dependencies
 - Prefer TOML config over compile-time switches for behavior changes
-- Tunable values (thresholds, timeouts, rates, limits) go in the component's config struct as a
-  defaulted field, not in a `static constexpr`, global, or file-scope constant. Keep constants for
-  values fixed by math, a spec, or a file format (e.g. observation tensor sizes). Pass the value in
-  through the constructor rather than reaching for a global
-- Leave a config key out of the TOML files when its value matches the struct default. Write it
-  only where a profile overrides it
-- Config constants are enums, never strings. Any field with a fixed set of valid values gets an
-  `enum class` in `include/enums/<name>.hpp`, an include in `include/enums.hpp`, and
-  `PARSE_ENUM`/`PARSE_ENUM_REQUIRED` in the config struct. A typo then fails at parse with the
-  valid values listed, instead of reaching a runtime string compare. Free-form strings are for
-  paths, ids, and names only: `svo_file_path`, `hazards_file`, `active_profile`, label keys.
-  The `type` field selecting a factory implementation is the one exception, since `REGISTER_CONFIG`
-  keys on it
-- No ROS. Live viz and recordings use Foxglove schemas over the Foxglove SDK (`docs/foxglove_recording_format.md`); the relay is `viz_relay`. Do not add ROS dependencies
-- Compiler flags are `-Wall -Wextra -Werror`. Fix warnings, do not suppress them
-- Remote UI status topics and commands are added in `include/remote/protocol.hpp` (one row each,
-  structs in `include/remote/messages.hpp`); `./scripts/lint` regenerates the web page's types
+
+## Comments
+
+Don't write code comments. That covers `//`, `/* */`, `#`, TOML comments, and Python docstrings
+longer than one line. One-line docstrings are allowed and do not count.
+
+- Reason for a change: the commit message
+- Measurement, eval result, fitted-value provenance: a dated doc under `docs/experiments/<topic>/`
+- Invariant: a test, or a type or name that makes the wrong use impossible
+- A block that needs explaining: a named function
+- History ("previously", "no longer") and plan checkpoints: nowhere
+- A workaround that needs a comment to survive review needs a test or a fix instead
+- A comment moved into a doc is still a comment. Docs hold measurements and how the code works
+  now, never a defense of a specific line. No `Workarounds` sections
+
+Exempt forms (shebangs, `#pragma`, `// NOLINT(check)`, `# noqa: CODE`, format toggles, license
+headers) and the `DATASHEET:` exception are listed in `docs/reference/tools/comment_budget.md`.
+`scripts/comment_budget.py` enforces the rule against `.comment-baseline.json`; a file not listed
+has a budget of 0, and a PostToolUse hook checks every edited file.
+
+- Never add, raise, or edit a `.comment-baseline.json` entry without the user's explicit approval
+  in this conversation. Propose the comment and wait. A test, a type, or a fix comes first
+- There is no opt-out marker and no `--allow` flag. Move files with `git mv` to keep the budget
 
 ## Testing
 
-Tests use GoogleTest in `tests/`. Build with `build-test/` (debug + `BUILD_TESTING=ON`). Playback mode with SVO recordings is the primary way to regression-test without hardware.
+C++ tests are GoogleTest in `tests/`, built in `build-test/`. Playback is the primary regression test without hardware.
+
+`scripts/verify` runs every suite: gtest, pytest (every `tests/test_*.py` under the `testpaths` in
+`pyproject.toml`), synthetic (`training/synthetic/`), firmware native (`pio test -e native`), and
+the web check and vitest. Details and the file-to-suite map: `docs/reference/tools/verify.md`.
+
+```bash
+scripts/verify                        # every suite, slow tests included (about 2 min)
+scripts/verify --fast                 # lint --quick first, then every suite without slow tests
+scripts/verify --changed a.cpp b.py   # only what these paths affect (--list to print them)
+scripts/verify --suite gtest          # only the named suites (gtest, pytest, synthetic, firmware, web)
+scripts/verify --playback             # lockstep clips, hashed against the baseline (about 2 min)
+scripts/verify --realtime             # real-time clips against A/A bounds (about 3 min)
+```
 
 ## Validation
 
-Before reporting a feature complete, run:
+Before committing or reporting a feature complete, run `./scripts/lint` (formatters, then
+clang-tidy, `ruff check`, `mypy`; `--quick` skips the slow two, `--dry-run` changes nothing). It
+needs `build/` for clang-tidy. Formatters: `.clang-format` (C++), `ruff`, `taplo`.
 
-```bash
-# Formatting, C++/Python lint, and Python type checking, all in one pass.
-# Needs build/ to exist first (scripts/build.sh) for the clang-tidy step.
-./scripts/lint
-```
+Run `scripts/verify --changed <paths>` over the files you changed before reporting a change done.
 
-This applies formatters, then runs `clang-tidy` (C++ lint over `src/`), `ruff check`
-(Python lint), and `mypy` (types; scope set by `mypy.ini`). Use `--dry-run` to check
-without modifying files and `--quick` to skip the slow checks.
+`scripts/git-hooks/pre-push` runs `scripts/lint --dry-run` (about 30 s) and refuses the push on a
+failure. Run `scripts/lint` to apply the fixes, commit, and push again. `git push --no-verify`
+skips it; use that only when the user asks. Review happens on the Forgejo PR
+(`docs/plans/forgejo_ci_plan.md`).
 
-Hooks run `./scripts/lint --quick` automatically on every stop.
+After a push the user asked for, run `python -m auto_battlebot.ci.status --wait HEAD` and report
+the result with the run URL. A red run reopens the task. Push only when asked.
 
-The clang-tidy step is cached by [ctcache](https://github.com/matus-chochlik/ctcache),
-pinned and installed by `install/install_clang_tidy_cache.sh` to
-`~/.local/share/ctcache`. It hashes the preprocessed translation unit and replays
-stored diagnostics on a hit, so a full run drops from ~50s to ~7s; comment- and
-whitespace-only edits stay cache hits. Entries live in `~/.cache/ctcache`.
+## Docs layout
 
-```bash
-rm -rf ~/.cache/ctcache        # drop the cache
-CTCACHE_DISABLE=1 ./scripts/lint  # one uncached run, to check the cache is honest
-```
+`docs/README.md` indexes every folder. A new doc goes in the first folder that fits:
 
-Lint still works without it installed, just uncached.
+- `docs/guides/`: steps you follow start to finish
+- `docs/reference/<subsystem>/`: how the code works now, no results or history
+- `docs/setup/`: how a machine or service is configured
+- `docs/experiments/<topic>/YYYY-MM-DD_<name>.md`: a measurement or result
+- `docs/plans/`: active plans only. When a plan is done, move its lasting facts to `reference/` and delete it
+
+Nothing new goes at the top of `docs/`. Move docs with `git mv` and update every path that cites them.
 
 ## Writing
 
-Applies to everything generated in this repo: reports, analysis write-ups,
-commit messages, PR bodies, docs, and code comments. Adapted from the
-`no-ai-slop` skill; `scripts/no_ai_slop_check.sh` enforces the wordlist
-automatically on write, and the rest is on you.
+Applies to everything generated in this repo: reports, commit messages, PR bodies, and docs. The
+full rules and word list are in `docs/CLAUDE.md`; `scripts/no_ai_slop_check.sh` enforces the word
+list on write.
 
-Preserve the author's point and voice while making the writing clearer. Remove
-AI patterns without turning distinctive writing into generic polished prose.
-
-### Principles
-
-- **Make the minimum effective edit.** Fix AI patterns, errors, repetition, and
-  unclear passages. Leave strong sentences alone.
-- **Lead with the point when the setup adds nothing.** Cut generic
-  throat-clearing. Keep an aside or admission when it creates real context.
-- **Keep the meaning.** Don't invent claims, examples, stats, or opinions. If
-  something is unclear, ask.
-- **Open it up, don't dumb it down.** Keep the substance, nuance, and precision.
-  Strip only what makes it hard to read: jargon, long sentences, abstract nouns,
-  tangled structure.
-- **Use active voice.** "The team shipped it Tuesday" beats "the decision
-  emerged." Never let inanimate things do human verbs.
-- **Be concrete and specific.** "The integration improved efficiency" becomes
-  "The integration cut deploy time from 40 minutes to 4." Names, numbers, dates,
-  mechanisms, and examples beat abstractions.
-- **Protect the specific fact.** Don't smooth a useful detail into generic
-  importance. This matters most in eval and replay write-ups: report the metric
-  and the delta, not that a change was significant.
-- **Make verbs do the work.** "Made a decision" becomes "decided." "Has the
-  ability to" becomes "can."
-- **Make every sentence earn its place.** Cut empty qualifiers. Keep "I think"
-  or "maybe" when they express real uncertainty.
-- **Untangle sentences without flattening the cadence.** Split genuinely hard
-  sentences. Keep fragments and changes in pace that are clear and characteristic.
-- **Preserve useful edge.** Keep strong opinions, blunt language, humor, and
-  honest admissions. Don't replace them with safer wording.
-
-### Words to cut
-
-Banned outright: delve, foster, leverage, utilize, facilitate, empower,
-streamline, cutting-edge, paradigm shift, game changer, this is huge, this
-changes everything, tapestry, realm, beacon, multifaceted, meticulous, intricate,
-paramount, transformative, elevate, embark, supercharge, ever-evolving.
-
-The upstream skill also bans "robust" and "harness"; both are legitimate
-technical terms here (robust estimator, wiring harness, test harness) and are
-exempt in this repo.
-
-Often-empty adverbs: just, literally, honestly, simply, actually, truly,
-fundamentally, importantly, crucially, inherently, inevitably. Cut them when they
-add nothing. Keep them when they carry emphasis, uncertainty, or contrast.
-
-Often-empty phrases: it's worth noting, it's important to note, at the end of the
-day, when it comes to, at its core, in today's world, in the age of, in the world
-of, the reality is, the truth is, in terms of, with regard to, in order to, going
-forward, in this article, let's dive in.
-
-### Patterns to cut
-
-**Binary contrasts.** "This is not X. It's Y." / "The question isn't X, it's Y."
-State Y directly. "The question isn't the model. It's the eval." becomes "The
-eval matters more than the model."
-
-**Throat-clearing openers.** "Here's the thing," "Let me be clear," "I'll be
-honest," "The uncomfortable truth is." Cut them and state the point.
-
-**Faux-insight setups.** "What most people get wrong," "Here's what nobody tells
-you," "The part everyone misses." Cut the setup and let the claim stand alone.
-
-**Colon reveals.** A noun phrase, a colon, then a lowercase dramatic reveal: "The
-detail that makes it work: a separate agent grades it." Rewrite as a plain
-sentence. Use colons for lists, labels, and quotes, not fake drama.
-
-**Superficial analysis.** Cut trailing `-ing` clauses that pretend to explain
-meaning: "highlighting," "underscoring," "reflecting," "showcasing."
-
-**Importance puffery.** "Stands as a testament," "marks a pivotal moment," "plays
-a vital role," "underscores its significance." State the fact and let the reader
-judge whether it matters.
-
-**Weasel attribution.** "Experts agree," "studies show," "widely regarded as."
-Name the source or cut the claim. Never invent one. In this repo the source is
-usually a specific run, recording, or commit -- cite it.
-
-**Fake-strong verbs.** Prefer "is" and "has" when they are clearer. "The app
-serves as a centralized hub for X" becomes "The app tracks X."
-
-**Synonym cycling.** If the clear word is right, repeat it. Don't rotate terms
-for style, and never rotate a term that names a component in this codebase.
-
-**Negative listing.** "Not a X. Not a Y. A Z." Just say Z.
-
-**Dramatic fragmentation.** "X. And Y. And Z." or "That's it. That's the whole
-thing." Use complete sentences.
-
-**Robotic rhythm.** Avoid repeated sentence shapes, identical paragraph
-structures, and stacked punchy fragments.
-
-**Rhetorical setups.** "What if I told you...", "Think about it:", "Plot twist:",
-and self-answered "Question? Answer." pairs. Drop them and make the point.
-
-**Fake-profound kickers.** Cut the final "deep" line that turns the point into a
-metaphor or mic-drop. Don't rewrite it into a better metaphor -- delete it and
-end on the clearest concrete sentence already present.
-
-**Summary-recap endings.** "In conclusion," "Ultimately," "Overall," or a final
-paragraph restating the piece. End on the last concrete point or next action.
-
-**Formatting slop.** Emoji in headings, bold sprinkled mid-sentence, bullet lists
-where two sentences of prose would read better, headers over two-sentence
-sections. Format should follow the content, not decorate it.
-
-**Em dashes.** Not a default rhythm crutch. None in short copy; 1-2 in longer
-drafts if they clearly beat commas, periods, or parentheses.
+- Lead with the point. Use active voice. Make every sentence earn its place.
+- Be concrete: names, numbers, dates, mechanisms. Report the metric and the delta, and cite the
+  run, recording, or commit.
+- Keep the author's meaning, voice, and edge. Don't invent claims, examples, or stats.
+- Cut binary contrasts ("not X, it's Y"), colon reveals, throat-clearing openers, `-ing` analysis
+  tails, importance puffery, rhetorical setups, kicker endings, and summary recaps.
+- No em dashes in short copy, and none of the banned words listed in `docs/CLAUDE.md`.
 
 ## Platforms
 
-- Deployment: Jetson Orin NX on JetPack 7.2 / L4T R39.2 (aarch64, Ubuntu 24.04, Python 3.12, CUDA 13.2, TensorRT 10.16) or JetPack 6.2 / L4T R36.4 (Ubuntu 22.04, Python 3.10, CUDA 12.6, TensorRT 10.3). The ZED Box Mini ships on 6.2.1 (`docs/zed_box_mini.md`). The install scripts branch on the L4T major and take the venv's Python version from `/usr/bin/python3`, because apt builds `python3-libnvinfer` for the system python only
+- Deployment: Jetson Orin NX on JetPack 7.2 / L4T R39.2 (aarch64, Ubuntu 24.04, Python 3.12, CUDA 13.2, TensorRT 10.16) or JetPack 6.2.1 / L4T R36.4 (Ubuntu 22.04, Python 3.10, CUDA 12.6, TensorRT 10.3), the only JetPack 6 release `install/check_jetson_orin.sh` accepts. The ZED Box Mini and the CI Jetson run it (`docs/setup/zed_box_mini.md`). The install scripts branch on the L4T major and take the venv's Python version from `/usr/bin/python3`, because apt builds `python3-libnvinfer` for the system python only
 - Python floor is 3.10 for JetPack 6. Import it as `from auto_battlebot.compat import tomllib`, and use no 3.11+ stdlib API outside `training/synthetic/` (Blender's 3.11). ruff and mypy target 3.10 and catch most of it
-- `BUILD_WITH_ZED` defaults to whether the ZED SDK is installed: OFF on the e-CAM25 Jetson, ON on the ZED Box Mini and dev machines (SVO playback)
+- `BUILD_WITH_ZED` defaults to whether the ZED SDK is installed: ON on the ZED Box Mini and dev machines (SVO playback)
 - TensorRT engines are not portable across TensorRT versions. The `aarch64_sm87` engines must be built on each box's own TensorRT (10.16 on JetPack 7, 10.3 on JetPack 6); the filename is unchanged by a rebuild, so old and new look identical on disk
 - Dev: Ubuntu 22/24 x86_64 with NVIDIA GPU
 - `pyproject.toml` has platform-conditional deps. Do not flatten them.

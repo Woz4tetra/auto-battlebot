@@ -7,14 +7,26 @@
 #include "enum_to_string_lower.hpp"
 
 namespace auto_battlebot {
+Eigen::Quaterniond rotation_between(const Eigen::Vector3d &from, const Eigen::Vector3d &to) {
+    const Eigen::Vector3d u = from.normalized();
+    const Eigen::Vector3d v = to.normalized();
+    const double cos_angle = u.dot(v);
+    if (cos_angle < -1.0 + 1e-12) {
+        const Eigen::Vector3d basis =
+            std::abs(u.z()) < 0.9 ? Eigen::Vector3d::UnitZ() : Eigen::Vector3d::UnitX();
+        const Eigen::Vector3d axis = (basis - u * u.dot(basis)).normalized();
+        return Eigen::Quaterniond(0.0, axis.x(), axis.y(), axis.z());
+    }
+    const Eigen::Vector3d axis = u.cross(v);
+    return Eigen::Quaterniond(1.0 + cos_angle, axis.x(), axis.y(), axis.z()).normalized();
+}
+
 void matrix_to_position_quaternion(const Eigen::Matrix4d &transform, Position &position,
                                    Rotation &quaternion) {
-    // Extract position
     position.x = transform(0, 3);
     position.y = transform(1, 3);
     position.z = transform(2, 3);
 
-    // Extract rotation matrix and convert to quaternion
     Eigen::Matrix3d rotation_matrix = transform.block<3, 3>(0, 0);
     Eigen::Quaterniond quat(rotation_matrix);
     quat.normalize();
@@ -27,14 +39,12 @@ void matrix_to_position_quaternion(const Eigen::Matrix4d &transform, Position &p
 
 void matrix_to_position_euler(const Eigen::Matrix4d &transform, Position &position, double &roll,
                               double &pitch, double &yaw) {
-    // Extract position
     position.x = transform(0, 3);
     position.y = transform(1, 3);
     position.z = transform(2, 3);
 
-    // Extract rotation matrix and convert to Euler angles (ZYX convention)
     Eigen::Matrix3d rotation_matrix = transform.block<3, 3>(0, 0);
-    Eigen::Vector3d euler_angles = rotation_matrix.eulerAngles(2, 1, 0);  // ZYX order
+    Eigen::Vector3d euler_angles = rotation_matrix.eulerAngles(2, 1, 0);
 
     yaw = euler_angles(0);
     pitch = euler_angles(1);
@@ -45,12 +55,10 @@ Eigen::Matrix4d position_quaternion_to_matrix(const Position &position,
                                               const Rotation &quaternion) {
     Eigen::Matrix4d transform = Eigen::Matrix4d::Identity();
 
-    // Create quaternion and convert to rotation matrix
     Eigen::Quaterniond quat(quaternion.w, quaternion.x, quaternion.y, quaternion.z);
     quat.normalize();
     transform.block<3, 3>(0, 0) = quat.toRotationMatrix();
 
-    // Set translation
     transform(0, 3) = position.x;
     transform(1, 3) = position.y;
     transform(2, 3) = position.z;
@@ -62,16 +70,13 @@ Eigen::Matrix4d position_euler_to_matrix(const Position &position, double roll, 
                                          double yaw) {
     Eigen::Matrix4d transform = Eigen::Matrix4d::Identity();
 
-    // Create rotation matrix from Euler angles (ZYX convention: yaw-pitch-roll)
     Eigen::AngleAxisd rollAngle(roll, Eigen::Vector3d::UnitX());
     Eigen::AngleAxisd pitchAngle(pitch, Eigen::Vector3d::UnitY());
     Eigen::AngleAxisd yawAngle(yaw, Eigen::Vector3d::UnitZ());
 
-    // Combined rotation: R = Rz(yaw) * Ry(pitch) * Rx(roll)
     Eigen::Matrix3d rotation = (yawAngle * pitchAngle * rollAngle).toRotationMatrix();
     transform.block<3, 3>(0, 0) = rotation;
 
-    // Set translation
     transform(0, 3) = position.x;
     transform(1, 3) = position.y;
     transform(2, 3) = position.z;
@@ -103,29 +108,24 @@ void quaternion_to_euler(const Rotation &quaternion, double &roll, double &pitch
         z /= norm;
     }
 
-    // Roll (X)
     double sinr_cosp = 2.0 * (w * x + y * z);
     double cosr_cosp = 1.0 - 2.0 * (x * x + y * y);
     roll = std::atan2(sinr_cosp, cosr_cosp);
 
-    // Pitch (Y) -- clamp to avoid NaN at poles
     double sinp = 2.0 * (w * y - z * x);
     sinp = std::clamp(sinp, -1.0, 1.0);
     pitch = std::asin(sinp);
 
-    // Yaw (Z)
     double siny_cosp = 2.0 * (w * z + x * y);
     double cosy_cosp = 1.0 - 2.0 * (y * y + z * z);
     yaw = std::atan2(siny_cosp, cosy_cosp);
 }
 
 Rotation euler_to_quaternion(double roll, double pitch, double yaw) {
-    // Create rotation matrix from Euler angles (ZYX convention)
     Eigen::AngleAxisd rollAngle(roll, Eigen::Vector3d::UnitX());
     Eigen::AngleAxisd pitchAngle(pitch, Eigen::Vector3d::UnitY());
     Eigen::AngleAxisd yawAngle(yaw, Eigen::Vector3d::UnitZ());
 
-    // Combined rotation: R = Rz(yaw) * Ry(pitch) * Rx(roll)
     Eigen::Quaterniond quat = yawAngle * pitchAngle * rollAngle;
     quat.normalize();
 
@@ -141,14 +141,11 @@ Rotation euler_to_quaternion(double roll, double pitch, double yaw) {
 TransformStamped invert_transform(const TransformStamped &transform) {
     TransformStamped inverted;
 
-    // Swap parent and child frames
     inverted.header.frame_id = transform.child_frame_id;
     inverted.child_frame_id = transform.header.frame_id;
 
-    // Copy timestamp
     inverted.header.stamp = transform.header.stamp;
 
-    // Invert the transformation matrix
     inverted.transform.tf = transform.transform.tf.inverse();
 
     return inverted;
@@ -158,12 +155,10 @@ std::string transform_to_string(const TransformStamped &transform) {
     std::ostringstream oss;
     oss << std::fixed << std::setprecision(4);
 
-    // Extract position and quaternion from the transform matrix
     Position position;
     Rotation quaternion;
     matrix_to_position_quaternion(transform.transform.tf, position, quaternion);
 
-    // Convert quaternion to Euler angles for readability
     double roll, pitch, yaw;
     quaternion_to_euler(quaternion, roll, pitch, yaw);
 
@@ -274,16 +269,12 @@ Eigen::Vector3d correct_plane_height_offset(const Eigen::Vector3d &plane_point,
     if (keypoint_height <= 0.0) {
         return plane_point;
     }
-    // Camera sits at the origin in camera frame. Its height above the plane is the distance from
-    // the origin to the plane along the normal; the nadir is the foot of that perpendicular.
     const double signed_plane_offset = plane_normal.dot(plane_center);
     const double camera_height = std::abs(signed_plane_offset);
     if (camera_height <= EPSILON || camera_height <= keypoint_height) {
         return plane_point;
     }
     const Eigen::Vector3d nadir = signed_plane_offset * plane_normal;
-    // Similar triangles: the physical keypoint at keypoint_height projects onto the plane at
-    // plane_point; the true ground point sits inward by the ratio of heights.
     const double scale = (camera_height - keypoint_height) / camera_height;
     return nadir + (plane_point - nadir) * scale;
 }
@@ -293,10 +284,12 @@ Eigen::Vector3d transform_point(const Eigen::Matrix4d &tf, const Eigen::Vector3d
     return (tf * point_homogenous).head<3>();
 }
 
-Eigen::Vector2d body_velocity_to_field(double linear_x, double linear_y, double yaw) {
-    const double cos_yaw = std::cos(yaw);
-    const double sin_yaw = std::sin(yaw);
-    return {linear_x * cos_yaw - linear_y * sin_yaw, linear_x * sin_yaw + linear_y * cos_yaw};
+Eigen::Vector2d body_velocity_to_field(double body_linear_x, double body_linear_y,
+                                       double field_yaw) {
+    const double cos_yaw = std::cos(field_yaw);
+    const double sin_yaw = std::sin(field_yaw);
+    return {body_linear_x * cos_yaw - body_linear_y * sin_yaw,
+            body_linear_x * sin_yaw + body_linear_y * cos_yaw};
 }
 
 }  // namespace auto_battlebot

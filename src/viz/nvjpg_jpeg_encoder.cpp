@@ -4,7 +4,6 @@
 #include <spdlog/spdlog.h>
 
 #include <filesystem>
-#include <opencv2/imgproc.hpp>
 #include <optional>
 #include <string>
 
@@ -12,7 +11,6 @@ namespace auto_battlebot {
 
 const NvjpgJpegEncoder::Plugin *NvjpgJpegEncoder::plugin() {
     static const std::optional<Plugin> loaded = []() -> std::optional<Plugin> {
-        // The plugin is built and installed next to this library.
         Dl_info info{};
         if (dladdr(reinterpret_cast<void *>(&NvjpgJpegEncoder::plugin), &info) == 0 ||
             info.dli_fname == nullptr) {
@@ -56,30 +54,14 @@ std::unique_ptr<NvjpgJpegEncoder> NvjpgJpegEncoder::create() {
 
 NvjpgJpegEncoder::~NvjpgJpegEncoder() { plugin_.destroy(encoder_); }
 
-bool NvjpgJpegEncoder::encode(const cv::Mat &bgr, int quality, std::vector<std::byte> &out) {
+bool NvjpgJpegEncoder::encode_on_owner_thread(const cv::Mat &bgr, int quality,
+                                              std::vector<std::byte> &out) {
     out.clear();
-    if (bgr.empty() || bgr.type() != CV_8UC3) return false;
-    const int width = bgr.cols & ~1;
-    const int height = bgr.rows & ~1;
-    if (width == 0 || height == 0) return false;
-
-    // JPEG decoders read YCbCr as full range (JFIF). COLOR_BGR2YUV_I420 is limited range (Y in
-    // 16-235), which decoded washed out: 6.2 mean error per channel on a gradient. So convert
-    // to full-range YCrCb and subsample the chroma to 4:2:0 here.
-    cv::cvtColor(bgr(cv::Rect(0, 0, width, height)), ycrcb_, cv::COLOR_BGR2YCrCb);
-    cv::split(ycrcb_, planes_);
-    i420_.create(height * 3 / 2, width, CV_8UC1);
-    unsigned char *dst = i420_.ptr<unsigned char>();
-    const size_t luma = static_cast<size_t>(width) * static_cast<size_t>(height);
-    cv::Mat y(height, width, CV_8UC1, dst);
-    cv::Mat cb(height / 2, width / 2, CV_8UC1, dst + luma);
-    cv::Mat cr(height / 2, width / 2, CV_8UC1, dst + luma + luma / 4);
-    planes_[0].copyTo(y);
-    cv::resize(planes_[2], cb, cb.size(), 0, 0, cv::INTER_AREA);
-    cv::resize(planes_[1], cr, cr.size(), 0, 0, cv::INTER_AREA);
+    const cv::Mat *i420 = converter_.convert(bgr);
+    if (i420 == nullptr) return false;
     const unsigned char *jpeg = nullptr;
-    const size_t size =
-        plugin_.encode(encoder_, i420_.ptr<unsigned char>(), width, height, quality, &jpeg);
+    const size_t size = plugin_.encode(encoder_, i420->ptr<unsigned char>(), converter_.width(),
+                                       converter_.height(), quality, &jpeg);
     if (size == 0) return false;
     const auto *begin = reinterpret_cast<const std::byte *>(jpeg);
     out.assign(begin, begin + size);

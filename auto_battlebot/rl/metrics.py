@@ -1,9 +1,4 @@
-"""Episode metrics shared by the evaluator, the training logs and the lockstep recordings.
-
-Hits landed per hit taken is the primary score (plan requirement 1). It is a ratio of totals over
-the scenario set, not a mean of per-episode ratios, so an episode with no contact counts for
-nothing instead of dividing by zero.
-"""
+"""Episode metrics shared by the evaluator, the training logs and the lockstep recordings."""
 
 from __future__ import annotations
 
@@ -15,19 +10,19 @@ import torch
 @dataclass
 class EpisodeMetrics:
     episodes: int
-    success_rate: float  # episodes with at least one strike
-    clean_success_rate: float  # first strike before any hit taken
+    success_rate: float
+    clean_success_rate: float
     strikes_per_episode: float
     rear_strikes_per_episode: float
     hits_taken_per_episode: float
     hits_per_hit_taken: float
-    median_time_to_first_strike_s: float  # episodes with no strike count as the episode length
+    median_time_to_first_strike_s: float
     danger_s_per_episode: float
     wall_events_per_episode: float
     holes_per_episode: float = 0.0
     flips_per_episode: float = 0.0
     block_contacts_per_episode: float = 0.0
-    still_s_per_episode: float = 0.0  # seconds out of contact under WarpNavConfig.still_speed_mps
+    still_s_per_episode: float = 0.0
 
     def as_dict(self) -> dict[str, float]:
         return {k: float(v) for k, v in asdict(self).items()}

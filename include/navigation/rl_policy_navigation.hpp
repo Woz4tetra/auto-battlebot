@@ -15,29 +15,6 @@
 
 namespace auto_battlebot {
 
-/**
- * Drives with a policy from a model bundle (docs/plans/rl_policy_navigation_plan.md section 12).
- *
- * This class finds our robot and the target opponent, schedules policy steps and logs. The
- * bundle decides everything else: the policy kind, the network runtime, the decoder and the
- * observation spec. Every policy_period_ticks control ticks it builds the observation, runs the
- * policy and stores the action; every tick it returns the stored action. By default nothing edits
- * the action on its way to the transmitter and hazards reach the policy only as observations.
- * With hazard_barrier_enable the motion profile's velocity barrier clips linear_x every tick
- * against the measured speed; the action history keeps the policy's own output, which is what
- * training saw.
- *
- * initialize() loads and checks the bundle the first time it runs and throws naming what failed:
- * opponent_mode must be KALMAN, the manifest must parse with known values, a builder must exist
- * for its obs_spec_version and make the tensors the network reads, and the self-test must pass.
- * Every call resets the policy, the history and the schedule.
- *
- * Once our robot has gone unmeasured for longer than max_our_unmeasured_s it commands zero, the
- * same as when our robot is missing. The coasted track keeps reporting the last yaw rate, so the
- * policy otherwise holds whatever it was doing when the keypoints dropped, usually a full-rate
- * spin, and the motion blur from that spin keeps the keypoint model from reacquiring the robot.
- * Stopping lets it reacquire, and the next policy step runs on the first measured tick.
- */
 class RlPolicyNavigation : public NavigationInterface {
    public:
     RlPolicyNavigation(const RlPolicyNavigationConfiguration &config,
@@ -53,23 +30,21 @@ class RlPolicyNavigation : public NavigationInterface {
     }
 
    private:
-    /** The bundle load and every startup check. Throws. */
     void load();
+    void check_command_chain(const rl_policy::PolicyBundle &bundle);
+    void log_command_chain();
 
-    /** ATTACK: the opponent track nearest the selected target. RUN_AWAY: the opponent track
-     * nearest our robot. Null when there is no opponent track. */
     static const RobotDescription *find_target_opponent(const RobotDescriptionsStamped &robots,
                                                         const RobotDescription &our_robot,
                                                         const TargetSelection &target);
 
-    void log_step(const RobotDescriptionsStamped &robots, const RobotDescription &our_robot,
+    void log_step(double observation_age_s, const RobotDescription &our_robot,
                   const RobotDescription *opponent, const FieldDescription &field,
                   double inference_us);
 
     RlPolicyNavigationConfiguration config_;
     std::shared_ptr<ClockInterface> clock_;
     std::shared_ptr<DiagnosticsModuleLogger> logger_;
-    /** Set when hazard_barrier_enable is on. */
     std::optional<HazardAvoidance> hazards_;
 
     std::unique_ptr<rl_policy::PolicyInterface> policy_;
@@ -80,12 +55,12 @@ class RlPolicyNavigation : public NavigationInterface {
     std::string run_id_;
     std::string selftest_summary_;
     int policy_period_ticks_ = 1;
+    DiagnosticLevel command_chain_level_ = DiagnosticLevel::OK;
+    std::string command_chain_message_;
+    DiagnosticsData command_chain_values_;
 
-    /** Control ticks until the next policy step; 0 steps on this tick. */
-    int ticks_until_step_ = 0;
+    int ticks_until_policy_step_ = 0;
     rl_policy::ActionCommand action_;
-    /** Frame of the opponent the policy last saw as its target; EMPTY for none. A change resets
-     * the policy. */
     FrameId target_frame_id_ = FrameId::EMPTY;
     NavigationVisualization last_visualization_;
 };

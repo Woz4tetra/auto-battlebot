@@ -19,8 +19,6 @@ constexpr const char *kProfilesFileName = "profiles.toml";
 constexpr const char *kDefaultProfileFileName = "default_profile";
 constexpr const char *kDefaultSelectionFile = "$HOME/.local/state/auto_battlebot/selected_profile";
 
-// Resolve the current user's home directory: $HOME if set, otherwise the passwd entry for the
-// current uid. Returns empty only if both are unavailable (should never happen on a real system).
 std::filesystem::path resolve_home() {
     const char *home = std::getenv("HOME");
     if (home != nullptr && *home != '\0') {
@@ -36,12 +34,15 @@ std::filesystem::path resolve_home() {
 }  // namespace
 
 std::filesystem::path expand_home(const std::string &raw) {
+    return expand_home(raw, resolve_home());
+}
+
+std::filesystem::path expand_home(const std::string &raw, const std::filesystem::path &home) {
     const bool tilde = !raw.empty() && raw.front() == '~';
     const bool home_var = raw.rfind("$HOME", 0) == 0;
     if (!tilde && !home_var) {
         return std::filesystem::path(raw);
     }
-    const std::filesystem::path home = resolve_home();
     if (home.empty()) {
         throw ConfigValidationError("Cannot expand '" + raw +
                                     "': HOME is unset and the current user has no passwd home dir");
@@ -60,7 +61,6 @@ std::string trim(const std::string &s) {
     return s.substr(begin, end - begin + 1);
 }
 
-// Read the first non-empty, trimmed line of a file, or nullopt if the file is absent/empty.
 std::optional<std::string> read_first_line(const std::filesystem::path &path) {
     std::ifstream file(path);
     if (!file) return std::nullopt;
@@ -72,7 +72,6 @@ std::optional<std::string> read_first_line(const std::filesystem::path &path) {
     return std::nullopt;
 }
 
-// Profile identifier: path relative to config_dir, without .toml, '/'-separated.
 std::string profile_id(const std::filesystem::path &config_dir, const std::filesystem::path &file) {
     std::filesystem::path rel = std::filesystem::relative(file, config_dir);
     rel.replace_extension();
@@ -141,8 +140,8 @@ std::optional<std::string> read_selection_file(const ProfileSelectorConfig &sele
     return read_first_line(selector.selection_file);
 }
 
-std::string read_default_profile(const std::filesystem::path &config_dir) {
-    return read_first_line(config_dir / kDefaultProfileFileName).value_or("");
+std::optional<std::string> read_default_profile(const std::filesystem::path &config_dir) {
+    return read_first_line(config_dir / kDefaultProfileFileName);
 }
 
 std::string resolve_active_profile(const std::filesystem::path &config_dir,
@@ -160,18 +159,18 @@ std::string resolve_active_profile(const std::filesystem::path &config_dir,
                      *selected);
     }
 
-    const std::string fallback = read_default_profile(config_dir);
-    if (fallback.empty()) {
+    const std::optional<std::string> fallback = read_default_profile(config_dir);
+    if (!fallback) {
         throw ConfigValidationError("No profile selected and no default in " +
                                     (config_dir / kDefaultProfileFileName).string());
     }
-    const std::filesystem::path fallback_path = config_dir / (fallback + ".toml");
+    const std::filesystem::path fallback_path = config_dir / (*fallback + ".toml");
     if (!std::filesystem::exists(fallback_path)) {
-        throw ConfigValidationError("Default profile '" + fallback + "' not found at " +
+        throw ConfigValidationError("Default profile '" + *fallback + "' not found at " +
                                     fallback_path.string());
     }
-    spdlog::info("Using default profile '{}'", fallback);
-    return fallback;
+    spdlog::info("Using default profile '{}'", *fallback);
+    return *fallback;
 }
 
 void write_selection_file(const ProfileSelectorConfig &selector, const std::string &profile_name) {

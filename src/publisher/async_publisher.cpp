@@ -39,8 +39,6 @@ void AsyncPublisher::enqueue(std::function<void()> call) {
 
 void AsyncPublisher::flush() {
     std::unique_lock<std::mutex> lock(mutex_);
-    // Waits for the calls queued before this one, not for an empty queue. The recording toggle
-    // flushes from its own thread while the tick keeps publishing, and the queue may never empty.
     const uint64_t target = enqueued_;
     idle_cv_.wait(lock, [this, target] { return completed_ >= target; });
 }
@@ -49,7 +47,6 @@ void AsyncPublisher::run() {
     std::unique_lock<std::mutex> lock(mutex_);
     while (true) {
         work_cv_.wait(lock, [this] { return stop_ || !pending_.empty(); });
-        // Stop only once the queue is empty, so the destructor drains it.
         if (pending_.empty()) return;
         std::function<void()> call = std::move(pending_.front());
         pending_.pop_front();
@@ -57,8 +54,6 @@ void AsyncPublisher::run() {
         space_cv_.notify_one();
 
         call();
-        // Destroyed before relocking: the call holds frames, and the last reference to a pinned
-        // frame frees it, which can be slow. Under the lock, enqueue() on the tick waited for it.
         call = nullptr;
 
         lock.lock();
@@ -86,7 +81,6 @@ void AsyncPublisher::publish_initial_field_description(
 void AsyncPublisher::publish_field_description(
     const FieldDescription &field_description,
     const FieldDescriptionWithInlierPoints &initial_field_description) {
-    // The inlier cloud is held by shared pointer, so this per-tick copy does not copy points.
     enqueue([this, field_description, initial_field_description] {
         inner_->publish_field_description(field_description, initial_field_description);
     });
@@ -98,10 +92,6 @@ void AsyncPublisher::publish_hazards(const FieldDescription &field_description) 
 
 void AsyncPublisher::publish_robots(const RobotDescriptionsStamped &robots) {
     enqueue([this, robots] { inner_->publish_robots(robots); });
-}
-
-void AsyncPublisher::publish_blob_detections(const DetectionsStamped &detections) {
-    enqueue([this, detections] { inner_->publish_blob_detections(detections); });
 }
 
 void AsyncPublisher::publish_keypoint_detections(const DetectionsStamped &detections) {

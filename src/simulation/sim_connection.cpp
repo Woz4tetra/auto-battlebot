@@ -20,7 +20,6 @@ void interrupt_handler(int) { g_interrupted.store(true, std::memory_order_relaxe
 
 namespace auto_battlebot {
 
-// Wire format - keep in sync with simulation/sim_server.py
 #pragma pack(push, 1)
 struct SimRequest {
     double linear_x;
@@ -33,7 +32,7 @@ struct SimResponseHeader {
     uint32_t height;
     double tf_matrix[16];
     double fx, fy, cx, cy;
-    double sim_time;  // sim's logical time in seconds; the sim owns the only dt
+    double sim_time_s;
 };
 #pragma pack(pop)
 
@@ -131,15 +130,15 @@ void SimConnection::disconnect() {
 
 bool SimConnection::is_connected() const { return sock_fd_ >= 0; }
 
-void SimConnection::set_command(VelocityCommand cmd) { pending_command_ = cmd; }
+void SimConnection::set_command(StickCommand cmd) { pending_command_ = cmd; }
 
 bool SimConnection::step_and_receive(CameraData& data) {
     if (!is_connected()) return false;
 
     SimRequest req{};
-    req.linear_x = pending_command_.linear_x;
-    req.linear_y = pending_command_.linear_y;
-    req.angular_z = pending_command_.angular_z;
+    req.linear_x = pending_command_.forward;
+    req.linear_y = pending_command_.lateral;
+    req.angular_z = pending_command_.yaw;
     if (!send_all(&req, sizeof(req))) {
         spdlog::error("SimConnection: failed to send command");
         disconnect();
@@ -177,7 +176,7 @@ bool SimConnection::step_and_receive(CameraData& data) {
         return false;
     }
 
-    data.ground_truth_poses.resize(gt_count);
+    std::vector<Pose2D> gt_poses(gt_count);
     for (uint32_t i = 0; i < gt_count; ++i) {
         struct {
             double x, y, yaw;
@@ -187,12 +186,14 @@ bool SimConnection::step_and_receive(CameraData& data) {
             disconnect();
             return false;
         }
-        data.ground_truth_poses[i] = Pose2D{gt.x, gt.y, gt.yaw};
+        gt_poses[i] = Pose2D{gt.x, gt.y, gt.yaw};
     }
-    last_gt_poses_ = data.ground_truth_poses;
+    if (!gt_poses.empty()) {
+        data.ground_truth = SimGroundTruth{
+            gt_poses.front(), std::vector<Pose2D>(gt_poses.begin() + 1, gt_poses.end())};
+    }
+    last_gt_poses_ = std::move(gt_poses);
 
-    // What the sim's sensing model delivered: a header, then one slot per ground-truth pose.
-    // Flags travel as 0.0 / 1.0 doubles (simulation/protocol.py MEAS_*_FMT).
     struct {
         double delivered, capture_time;
     } meas_header{};
@@ -219,17 +220,15 @@ bool SimConnection::step_and_receive(CameraData& data) {
     }
     last_measurements_ = measurements;
 
-    // Stamp the frame with the sim's logical time (single dt source), not wall-clock, so the
-    // control loop's clock follows sim time and accelerated runs stay correct and deterministic.
-    Header stamp{hdr.sim_time, FrameId::CAMERA};
+    Header sim_time_stamp{hdr.sim_time_s, FrameId::CAMERA};
 
-    data.rgb.header = stamp;
-    data.rgb.image = rgb;
+    data.rgb.header = sim_time_stamp;
+    data.rgb.image = require_rgb_layout(rgb);
 
-    data.depth.header = stamp;
-    data.depth.image = depth;
+    data.depth.header = sim_time_stamp;
+    data.depth.image = require_depth_layout(depth);
 
-    data.camera_info.header = stamp;
+    data.camera_info.header = sim_time_stamp;
     data.camera_info.width = w;
     data.camera_info.height = h;
     data.camera_info.intrinsics =
@@ -240,11 +239,11 @@ bool SimConnection::step_and_receive(CameraData& data) {
     for (int r = 0; r < 4; ++r)
         for (int c = 0; c < 4; ++c) tf(r, c) = hdr.tf_matrix[r * 4 + c];
 
-    data.tf_visodom_from_camera.header = {hdr.sim_time, FrameId::VISUAL_ODOMETRY};
+    data.tf_visodom_from_camera.header = {hdr.sim_time_s, FrameId::VISUAL_ODOMETRY};
     data.tf_visodom_from_camera.child_frame_id = FrameId::CAMERA;
     data.tf_visodom_from_camera.transform.tf = tf;
     last_camera_from_field_ = tf;
-    data.tracking_ok = true;
+    data.pose_tracking_ready = true;
 
     return true;
 }

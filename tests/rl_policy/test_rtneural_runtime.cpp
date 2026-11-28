@@ -1,5 +1,3 @@
-// RtNeuralRuntime against hand-computed values, its load checks, and the rule that run() never
-// allocates: it runs on the 250 Hz control thread.
 
 #include <gtest/gtest.h>
 
@@ -12,37 +10,9 @@
 #include <string>
 #include <vector>
 
+#include "rl_policy/allocation_counter.hpp"
 #include "rl_policy/bundle_writer.hpp"
 #include "rl_policy/runtimes/rtneural_runtime.hpp"
-
-// Counts heap allocations made on the current thread while `t_counting` is set. Defined in the
-// test executable, so it takes the place of libc's malloc for every library in the process,
-// including Eigen's aligned allocations inside RTNeural (they go through malloc too).
-extern "C" {
-void *__libc_malloc(size_t size) noexcept;
-void *__libc_calloc(size_t count, size_t size) noexcept;
-void *__libc_realloc(void *pointer, size_t size) noexcept;
-}
-
-namespace {
-thread_local bool t_counting = false;
-thread_local long t_allocations = 0;
-}  // namespace
-
-extern "C" void *malloc(size_t size) noexcept {
-    if (t_counting) ++t_allocations;
-    return __libc_malloc(size);
-}
-
-extern "C" void *calloc(size_t count, size_t size) noexcept {
-    if (t_counting) ++t_allocations;
-    return __libc_calloc(count, size);
-}
-
-extern "C" void *realloc(void *pointer, size_t size) noexcept {
-    if (t_counting) ++t_allocations;
-    return __libc_realloc(pointer, size);
-}
 
 namespace auto_battlebot::rl_policy {
 namespace {
@@ -59,34 +29,29 @@ NetworkSpec spec_for(const std::filesystem::path &file, int inputs, int outputs)
     return spec;
 }
 
-/** Dense(3, 4, ELU) -> Dense(4, 2, `output_activation`). Weights chosen so the ELU sees both
- * signs. */
 std::vector<DenseLayer> tiny_layers(const std::string &output_activation) {
     DenseLayer hidden;
-    hidden.kernel = {{0.5, -1.0, 0.25, 0.0}, {1.0, 0.5, -0.5, 2.0}, {-0.25, 0.75, 1.0, -1.0}};
+    hidden.kernel_in_out = {
+        {0.5, -1.0, 0.25, 0.0}, {1.0, 0.5, -0.5, 2.0}, {-0.25, 0.75, 1.0, -1.0}};
     hidden.bias = {0.1, -0.2, 0.0, 0.3};
     hidden.activation = "elu";
     DenseLayer output;
-    output.kernel = {{1.0, -0.5}, {0.5, 0.25}, {-1.0, 1.0}, {0.2, -0.3}};
+    output.kernel_in_out = {{1.0, -0.5}, {0.5, 0.25}, {-1.0, 1.0}, {0.2, -0.3}};
     output.bias = {0.05, -0.1};
     output.activation = output_activation;
     return {hidden, output};
 }
 
 std::vector<float> run_once(RtNeuralRuntime &runtime, const std::vector<float> &input) {
-    runtime.inputs()[0].data = input;
+    std::ranges::copy(input, runtime.inputs()[0].values().begin());
     runtime.run();
-    return runtime.outputs()[0].data;
+    const auto output = runtime.outputs()[0].values();
+    return std::vector<float>(output.begin(), output.end());
 }
 
-// Input [0.3, -0.7, 1.2]. Hidden pre-activations, by hand:
-//   0.3*0.5   - 0.7*1.0  + 1.2*-0.25 + 0.1  = -0.75 -> elu: e^-0.75 - 1 = -0.5276334472589853
-//   0.3*-1.0  - 0.7*0.5  + 1.2*0.75  - 0.2  =  0.05 -> 0.05
-//   0.3*0.25  - 0.7*-0.5 + 1.2*1.0   + 0.0  =  1.625 -> 1.625
-//   0.3*0.0   - 0.7*2.0  + 1.2*-1.0  + 0.3  = -2.3  -> elu: e^-2.3 - 1 = -0.8997411562771962
-// Output pre-activations:
-//   -0.52763*1.0 + 0.05*0.5  + 1.625*-1.0 + -0.89974*0.2  + 0.05 = -2.2575816785144247
-//   -0.52763*-0.5 + 0.05*0.25 + 1.625*1.0  + -0.89974*-0.3 - 0.1 =  2.0712390705126515
+constexpr double kOutputPreActivation0 = -2.2575816785144247;
+constexpr double kOutputPreActivation1 = 2.0712390705126515;
+
 TEST(RtNeuralRuntimeTest, DenseEluTanhMatchesHandComputedValues) {
     const auto dir = rl_test::fresh_dir("rtneural_tanh");
     rl_test::write_dense_json(dir / "net.json", 3, tiny_layers("tanh"));
@@ -95,12 +60,11 @@ TEST(RtNeuralRuntimeTest, DenseEluTanhMatchesHandComputedValues) {
 
     const auto out = run_once(runtime, {0.3f, -0.7f, 1.2f});
     ASSERT_EQ(out.size(), 2u);
-    EXPECT_NEAR(out[0], -0.9783532200014169, 1e-5);  // tanh(-2.2575816785144247)
-    EXPECT_NEAR(out[1], 0.968729795880767, 1e-5);    // tanh(2.0712390705126515)
+    EXPECT_NEAR(out[0], std::tanh(kOutputPreActivation0), 1e-5);
+    EXPECT_NEAR(out[1], std::tanh(kOutputPreActivation1), 1e-5);
 }
 
 TEST(RtNeuralRuntimeTest, AnEmptyActivationMeansNone) {
-    // The exporter writes "" for the actor's last layer: the decoder applies tanh, not the net.
     const auto dir = rl_test::fresh_dir("rtneural_linear");
     rl_test::write_dense_json(dir / "net.json", 3, tiny_layers(""));
     RtNeuralRuntime runtime;
@@ -112,7 +76,6 @@ TEST(RtNeuralRuntimeTest, AnEmptyActivationMeansNone) {
 }
 
 TEST(RtNeuralRuntimeTest, LoadsTheExportedTinyMlp) {
-    // The Python exporter's own layout, ELU and an empty activation included.
     RtNeuralRuntime runtime;
     runtime.load(spec_for(rl_test::tiny_mlp_bundle() / "actor.rtneural.json", 4, 2));
     EXPECT_EQ(runtime.inputs()[0].spec, (TensorSpec{"obs.vector", {4}}));
@@ -143,17 +106,26 @@ TEST(RtNeuralRuntimeTest, ModelSizesMustMatchTheManifest) {
 }
 
 TEST(RtNeuralRuntimeTest, AnActivationRtNeuralCannotBuildIsNamed) {
-    // RTNeural's parser would add a null layer for it and crash on the first forward pass.
     const auto dir = rl_test::fresh_dir("rtneural_gelu");
     rl_test::write_dense_json(dir / "net.json", 3, tiny_layers("gelu"));
     const std::string error = load_error(spec_for(dir / "net.json", 3, 2));
     EXPECT_NE(error.find("layers[1] activation 'gelu'"), std::string::npos) << error;
 }
 
+TEST(RtNeuralRuntimeTest, ALayerTypeRtNeuralCannotBuildIsNamed) {
+    const auto dir = rl_test::fresh_dir("rtneural_layer_type");
+    rl_test::write_dense_json(dir / "net.json", 3, tiny_layers("tanh"));
+    rl_test::replace_in_file(dir / "net.json", R"("type": "dense", "activation": "tanh")",
+                             R"("type": "transformer", "activation": "tanh")");
+    const std::string error = load_error(spec_for(dir / "net.json", 3, 2));
+    EXPECT_NE(error.find("layers[1] type 'transformer'"), std::string::npos) << error;
+}
+
 TEST(RtNeuralRuntimeTest, ATransposedKernelIsNamed) {
     auto layers = tiny_layers("tanh");
-    // [out][in] instead of [in][out], the mistake the exporter's transpose exists to avoid.
-    layers[1].kernel = {{1.0, 0.5, -1.0, 0.2}, {-0.5, 0.25, 1.0, -0.3}};
+    const std::vector<std::vector<double>> kOutInKernel = {{1.0, 0.5, -1.0, 0.2},
+                                                           {-0.5, 0.25, 1.0, -0.3}};
+    layers[1].kernel_in_out = kOutInKernel;
     const auto dir = rl_test::fresh_dir("rtneural_transposed");
     rl_test::write_dense_json(dir / "net.json", 3, layers);
     const std::string error = load_error(spec_for(dir / "net.json", 3, 2));
@@ -174,27 +146,21 @@ TEST(RtNeuralRuntimeTest, RunDoesNotAllocate) {
     rl_test::write_dense_json(dir / "net.json", 3, tiny_layers("tanh"));
     RtNeuralRuntime runtime;
     runtime.load(spec_for(dir / "net.json", 3, 2));
-    runtime.inputs()[0].data = {0.3f, -0.7f, 1.2f};
+    const std::vector<float> input = {0.3f, -0.7f, 1.2f};
+    std::ranges::copy(input, runtime.inputs()[0].values().begin());
 
-    // The counter has to see something, or a zero below proves nothing.
-    t_allocations = 0;
-    t_counting = true;
-    std::vector<int> *probe = new std::vector<int>(4);
-    t_counting = false;
+    std::vector<int> *probe = nullptr;
+    ASSERT_GT(rl_test::allocations_during([&] { probe = new std::vector<int>(4); }), 0)
+        << "the counter saw nothing, so a zero below proves nothing";
     delete probe;
-    ASSERT_GT(t_allocations, 0);
 
-    t_allocations = 0;
-    t_counting = true;
-    for (int i = 0; i < 100; ++i) runtime.run();
-    runtime.reset();
-    t_counting = false;
-    EXPECT_EQ(t_allocations, 0);
+    const long allocations = rl_test::allocations_during([&] {
+        for (int i = 0; i < 100; ++i) runtime.run();
+        runtime.reset();
+    });
+    EXPECT_EQ(allocations, 0);
 }
 
-/** The deployed actor's shape (plan section 11): 138 -> 256 -> 256 -> 128 -> 2, ELU, with no
- * activation on the output (the decoder's tanh). Plan requirement 6 is under 50 us on the Orin
- * NX CPU; this prints the time on whatever box runs the test. */
 TEST(RtNeuralRuntimeTest, FullSizeActorInferenceTime) {
     std::mt19937 rng(7);
     std::normal_distribution<double> weight(0.0, 0.08);
@@ -202,9 +168,9 @@ TEST(RtNeuralRuntimeTest, FullSizeActorInferenceTime) {
     std::vector<DenseLayer> layers;
     for (size_t l = 0; l + 1 < sizes.size(); ++l) {
         DenseLayer layer;
-        layer.kernel.assign(static_cast<size_t>(sizes[l]),
-                            std::vector<double>(static_cast<size_t>(sizes[l + 1])));
-        for (auto &row : layer.kernel) {
+        layer.kernel_in_out.assign(static_cast<size_t>(sizes[l]),
+                                   std::vector<double>(static_cast<size_t>(sizes[l + 1])));
+        for (auto &row : layer.kernel_in_out) {
             for (auto &w : row) w = weight(rng);
         }
         layer.bias.assign(static_cast<size_t>(sizes[l + 1]), 0.01);
@@ -215,7 +181,7 @@ TEST(RtNeuralRuntimeTest, FullSizeActorInferenceTime) {
     rl_test::write_dense_json(dir / "net.json", 138, layers);
     RtNeuralRuntime runtime;
     runtime.load(spec_for(dir / "net.json", 138, 2));
-    for (auto &value : runtime.inputs()[0].data) value = static_cast<float>(weight(rng) * 5.0);
+    for (auto &value : runtime.inputs()[0].values()) value = static_cast<float>(weight(rng) * 5.0);
 
     constexpr int kWarmup = 200;
     constexpr int kRuns = 5000;
@@ -236,9 +202,9 @@ TEST(RtNeuralRuntimeTest, FullSizeActorInferenceTime) {
               << " us over " << kRuns << " runs\n";
     RecordProperty("median_us", std::to_string(median));
     RecordProperty("p99_us", std::to_string(p99));
-    EXPECT_TRUE(std::isfinite(runtime.outputs()[0].data[0]));
-    // A loose ceiling so a loaded dev box does not fail it; the printed number is the result.
-    EXPECT_LT(median, 2000.0);
+    EXPECT_TRUE(std::isfinite(runtime.outputs()[0].values()[0]));
+    constexpr double kLoadedBoxMedianCeilingUs = 2000.0;
+    EXPECT_LT(median, kLoadedBoxMedianCeilingUs);
 }
 
 }  // namespace

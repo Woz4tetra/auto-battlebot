@@ -1,4 +1,4 @@
-import blenderproc as bproc  # noqa: F401  # isort: skip  # must be first import for blenderproc run
+import blenderproc as bproc  # noqa: F401
 
 """Render synthetic YOLO training scenes with BlenderProc.
 
@@ -30,15 +30,13 @@ from pathlib import Path
 
 import numpy as np
 
-# Blender's embedded Python ignores PYTHONPATH (BlenderProc clears it before launching
-# Blender), so the two first-party roots this script imports from go on sys.path here, the
-# way render_cage_samples.py does it: training/synthetic for `synthgen`, and the repo root for
-# `auto_battlebot.perception`, which the cage half reads the camera calibration through.
 _SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(_SCRIPT_DIR))
 sys.path.insert(0, str(_SCRIPT_DIR.parents[1]))
 
 from synthgen import logsetup  # noqa: E402
+from synthgen.configuration import DamageMode  # noqa: E402
+from synthgen.constants import VIEWS  # noqa: E402
 
 
 def _parse_render_args() -> argparse.Namespace:
@@ -87,7 +85,7 @@ def _parse_render_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--damage",
-        choices=("config", "off", "all"),
+        choices=[mode.value for mode in DamageMode],
         default="config",
         help=(
             "Battle damage: 'config' keeps the [damage] split, 'off' disables it, 'all'"
@@ -96,13 +94,10 @@ def _parse_render_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--view",
-        choices=("pinhole", "distorted", "rectified"),
+        choices=VIEWS,
         default=None,
-        help=(
-            "Frame every cage scene writes: 'pinhole' at the rectified matrix, 'distorted' as the"
-            " sensor sees it, 'rectified' through the C++ Rectifier's maps. Overrides each"
-            " [[cages]] view; the HDRI arena half stays pinhole."
-        ),
+        help="Frame every cage scene writes: pinhole, distorted, or rectified. Overrides each "
+        "[[cages]] view",
     )
     parser.add_argument(
         "--damage-parts",
@@ -139,8 +134,6 @@ def main() -> None:
         random.seed(args.seed)
         np.random.seed(args.seed)
 
-    # Deferred import: synthgen.pipeline imports bpy, which only exists inside
-    # Blender's Python after the blenderproc import above.
     from synthgen.pipeline import run
 
     run(args)

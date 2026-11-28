@@ -1,11 +1,14 @@
+#include <armed_guard.h>
 #include <driver/gpio.h>
 #include <driver/uart.h>
 #include <esc_config.h>
+#include <esc_tuning_plan.h>
 #include <esp_rom_gpio.h>
 #include <soc/gpio_sig_map.h>
 #include <soc/uart_periph.h>
 
 namespace esc_config {
+const uint32_t REPLY_GAP_MS = 10;
 
 const char *state_name(State state) {
     switch (state) {
@@ -19,13 +22,6 @@ const char *state_name(State state) {
     return "unknown";
 }
 
-// The bootloader link on the ESC signal wires: 19200 8N1, half duplex, one wire per ESC.
-//
-// The passthrough (firmware/BlHeli-Passthrough/ESP32/ESC_Serial.cpp) bit-bangs this with
-// EspSoftwareSerial. Inside this firmware that lost bits: 40 of 72 reads on 2026-10-23 needed a
-// retry (bad CRCs, a 0x30 ack read as 0xfe), so the link uses UART2 instead. The GPIO matrix routes
-// the UART's TX and RX to the selected ESC's pin, set open drain with the pull-up, so the ESC can
-// pull the line low to answer. The receiver hears every byte sent, and receive() drops that echo.
 class EscConfig::SerialLink : public blheli_boot::EscLink {
    public:
     SerialLink(uint8_t pin0, uint8_t pin1) : _pins{pin0, pin1} {}
@@ -43,53 +39,46 @@ class EscConfig::SerialLink : public blheli_boot::EscLink {
             config.source_clk = UART_SCLK_APB;
             uart_driver_install(PORT, 1024, 0, 0, nullptr, 0);
             uart_param_config(PORT, &config);
-            // Hand each byte over as it lands. The default 120-byte threshold holds a reply back
-            // for 62 ms at a time, longer than the 10 ms gap that ends it.
             uart_set_rx_full_threshold(PORT, 1);
             _installed = true;
         }
         if (_current >= 0 && _current != esc) drive(_pins[_current], 1);
         _current = esc;
         const gpio_num_t pin = static_cast<gpio_num_t>(_pins[esc]);
-        // uart_set_pin() leaves the shared pin input only. Open drain gives the UART the line
-        // back, and since gpio_set_direction() reconnects the pin to plain GPIO output, the
-        // UART's TX signal is routed to it again last.
         uart_set_pin(PORT, pin, pin, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
         gpio_set_pull_mode(pin, GPIO_PULLUP_ONLY);
         gpio_set_direction(pin, GPIO_MODE_INPUT_OUTPUT_OD);
         esp_rom_gpio_connect_out_signal(pin, UART_PERIPH_SIGNAL(PORT, SOC_UART_TX_PIN_IDX), false,
                                         false);
         uart_flush_input(PORT);
-        _echo = 0;
+        _echo_bytes_pending = 0;
     }
 
     void send(const uint8_t *data, size_t size) override {
         if (_current < 0) return;
-        // Anything still in the receiver belongs to an earlier exchange.
         uart_flush_input(PORT);
         uart_write_bytes(PORT, reinterpret_cast<const char *>(data), size);
-        _echo = size;
+        _echo_bytes_pending = size;
     }
 
     size_t receive(uint8_t *buf, size_t max, size_t expect, uint32_t first_ms) override {
         if (_current < 0) return 0;
-        // Our own bytes come back first. 256 of them take 135 ms on the wire.
-        while (_echo > 0) {
+        while (_echo_bytes_pending > 0) {
             uint8_t sink[64];
-            const size_t want = _echo < sizeof(sink) ? _echo : sizeof(sink);
+            const size_t want =
+                _echo_bytes_pending < sizeof(sink) ? _echo_bytes_pending : sizeof(sink);
             const int got = uart_read_bytes(PORT, sink, want, pdMS_TO_TICKS(200));
             if (got <= 0) {
-                _echo = 0;
+                _echo_bytes_pending = 0;
                 break;
             }
-            _echo -= got;
+            _echo_bytes_pending -= got;
         }
         int got = uart_read_bytes(PORT, buf, 1, pdMS_TO_TICKS(first_ms));
         if (got <= 0) return 0;
         size_t n = 1;
         while (n < max && (expect == 0 || n < expect)) {
-            // A gap of 10 ms ends the reply, as in the passthrough.
-            got = uart_read_bytes(PORT, buf + n, 1, pdMS_TO_TICKS(10));
+            got = uart_read_bytes(PORT, buf + n, 1, pdMS_TO_TICKS(REPLY_GAP_MS));
             if (got <= 0) break;
             n += got;
         }
@@ -102,24 +91,20 @@ class EscConfig::SerialLink : public blheli_boot::EscLink {
         drive(pin, 0);
         delay(ms);
         drive(pin, 1);
-        _current = -1;  // the next select() hands the pin back to the UART
+        _current = -1;
     }
 
     void delay_ms(uint32_t ms) override { delay(ms); }
 
-    // Drives both signal lines high. A BLHeli ESC that has lost its signal enters the bootloader
-    // only if the line reads high when it checks, so neither line is left floating on a pull-up.
     void idle_high() {
         _current = -1;
         drive(_pins[0], 1);
         drive(_pins[1], 1);
     }
 
-    // Gives both pins back for DShot.
     void release() {
         _current = -1;
         if (_installed) {
-            // Park the receiver on a constant high input before the driver goes.
             esp_rom_gpio_connect_in_signal(GPIO_MATRIX_CONST_ONE_INPUT,
                                            UART_PERIPH_SIGNAL(PORT, SOC_UART_RX_PIN_IDX), false);
             uart_driver_delete(PORT);
@@ -130,9 +115,8 @@ class EscConfig::SerialLink : public blheli_boot::EscLink {
     }
 
    private:
-    static const uart_port_t PORT = UART_NUM_2;  // UART1 is the CRSF receiver
+    static const uart_port_t PORT = UART_NUM_2;
 
-    // Takes the pin from the UART and drives it as a plain GPIO.
     static void drive(uint8_t pin, uint32_t level) {
         const gpio_num_t gpio = static_cast<gpio_num_t>(pin);
         esp_rom_gpio_connect_out_signal(gpio, SIG_GPIO_OUT_IDX, false, false);
@@ -142,28 +126,29 @@ class EscConfig::SerialLink : public blheli_boot::EscLink {
 
     uint8_t _pins[2];
     int8_t _current = -1;
-    size_t _echo = 0;  // bytes sent that the receiver has not given back yet
+    size_t _echo_bytes_pending = 0;
     bool _installed = false;
 };
 
 EscConfig::EscConfig() { _mux = portMUX_INITIALIZER_UNLOCKED; }
 
-void EscConfig::begin(esc::Esc *right, esc::Esc *left, uint8_t right_pin, uint8_t left_pin) {
-    _escs[0] = right;
-    _escs[1] = left;
-    _link = new SerialLink(right_pin, left_pin);
+void EscConfig::begin(esc::Esc *esc0_right, esc::Esc *esc1_left, uint8_t esc0_pin,
+                      uint8_t esc1_pin) {
+    _escs[0] = esc0_right;
+    _escs[1] = esc1_left;
+    _link = new SerialLink(esc0_pin, esc1_pin);
     _server = new blheli_boot::Server(*_link);
 }
 
 void EscConfig::set_error(const char *error) {
     portENTER_CRITICAL(&_mux);
-    _error = error;
+    _guarded.error = error;
     portEXIT_CRITICAL(&_mux);
 }
 
 void EscConfig::request(bool enter) {
     portENTER_CRITICAL(&_mux);
-    _requested = enter ? 1 : 0;
+    _guarded.requested = enter ? Request::ENTER : Request::EXIT;
     portEXIT_CRITICAL(&_mux);
 }
 
@@ -176,28 +161,28 @@ bool EscConfig::submit(const uint8_t *frame, size_t size, uint32_t &id, const ch
     portENTER_CRITICAL(&_mux);
     if (_state != State::TUNING) {
         reason = "not in tuning mode";
-    } else if (_slot_state == Poll::PENDING) {
+    } else if (_guarded.slot_state == Poll::PENDING) {
         reason = "a frame is already pending";
     } else {
-        memcpy(_request, frame, size);
-        _request_size = size;
-        _id = _next_id++;
-        id = _id;
-        _slot_state = Poll::PENDING;
+        memcpy(_guarded.request, frame, size);
+        _guarded.request_size = size;
+        _guarded.id = _guarded.next_id++;
+        id = _guarded.id;
+        _guarded.slot_state = Poll::PENDING;
         ok = true;
     }
     portEXIT_CRITICAL(&_mux);
     return ok;
 }
 
-Poll EscConfig::poll(uint32_t &id, uint8_t *out, size_t &size) {
+Poll EscConfig::poll(uint32_t &id, uint8_t (&out)[blheli_boot::MAX_RESPONSE], size_t &size) {
     portENTER_CRITICAL(&_mux);
-    const Poll state = _slot_state;
-    id = _id;
+    const Poll state = _guarded.slot_state;
+    id = _guarded.id;
     size = 0;
     if (state == Poll::DONE) {
-        memcpy(out, _response, _response_size);
-        size = _response_size;
+        memcpy(out, _guarded.response, _guarded.response_size);
+        size = _guarded.response_size;
     }
     portEXIT_CRITICAL(&_mux);
     return state;
@@ -206,22 +191,21 @@ Poll EscConfig::poll(uint32_t &id, uint8_t *out, size_t &size) {
 status_t EscConfig::status() {
     status_t s = {};
     s.state = _state;
-    s.idle_ms = _state == State::TUNING ? millis() - _last_activity_ms : 0;
-    s.released = _released;
-    s.guard_refusals = _server ? _server->guard_refusals() : 0;
+    s.idle_ms_in_tuning = _state == State::TUNING ? millis() - _last_activity_ms : 0;
+    s.idle_released = _released;
+    s.guard_refusals = _server ? _server->guard_refusals_since_boot() : 0;
     portENTER_CRITICAL(&_mux);
-    s.error = _error;
-    s.frames = _frames;
-    s.pending = _slot_state == Poll::PENDING;
-    s.armed = _armed;
-    s.driving = _driving;
-    memcpy(s.failure, _failure, sizeof(s.failure));
+    s.last_error = _guarded.error;
+    s.frames_relayed = _guarded.frames;
+    s.frame_pending = _guarded.slot_state == Poll::PENDING;
+    s.armed_last_update = _guarded.armed;
+    s.espnow_driving = _guarded.driving;
+    memcpy(s.last_failure, _guarded.failure, sizeof(s.last_failure));
     portEXIT_CRITICAL(&_mux);
     return s;
 }
 
 void EscConfig::enter(uint32_t now_ms) {
-    // deinit() sends a last stop frame, then releases the RMT channels and the pins.
     _escs[0]->deinit();
     _escs[1]->deinit();
     _link->idle_high();
@@ -233,14 +217,13 @@ void EscConfig::enter(uint32_t now_ms) {
 }
 
 void EscConfig::start_exit(uint32_t now_ms) {
-    // A reset restarts each ESC out of its bootloader, then DShot takes the pins back.
     _server->reset_esc(0);
     _server->reset_esc(1);
     _link->release();
     const bool ok = _escs[0]->begin() && _escs[1]->begin();
     portENTER_CRITICAL(&_mux);
-    if (_slot_state == Poll::PENDING) _slot_state = Poll::NONE;
-    _error = ok ? "" : "DShot did not restart: reboot before driving";
+    if (_guarded.slot_state == Poll::PENDING) _guarded.slot_state = Poll::NONE;
+    _guarded.error = ok ? "" : "DShot did not restart: reboot before driving";
     _state = State::EXITING;
     portEXIT_CRITICAL(&_mux);
     _exit_started_ms = now_ms;
@@ -248,31 +231,34 @@ void EscConfig::start_exit(uint32_t now_ms) {
 
 void EscConfig::update(uint32_t now_ms, bool armed, bool driving, bool button_pressed) {
     portENTER_CRITICAL(&_mux);
-    const int8_t requested = _requested;
-    _requested = -1;
-    _armed = armed;
-    _driving = driving;
+    const Request requested = _guarded.requested;
+    _guarded.requested = Request::NONE;
+    _guarded.armed = armed;
+    _guarded.driving = driving;
     portEXIT_CRITICAL(&_mux);
     const bool button_edge = button_pressed && !_prev_button;
     _prev_button = button_pressed;
 
     switch (_state) {
         case State::COMBAT:
-            if (requested != 1) return;
-            if (now_ms - _combat_since_ms < REENTRY_MS) {
-                // Keep the request until the ESCs have run long enough to answer.
-                portENTER_CRITICAL(&_mux);
-                if (_requested == -1) _requested = 1;
-                portEXIT_CRITICAL(&_mux);
-                set_error("ESCs still starting up: tuning mode follows in a moment");
-                return;
-            }
-            if (armed) {
-                set_error("armed: disarm to enter tuning mode");
-            } else if (driving) {
-                set_error("ESP-NOW is driving: stop it to enter tuning mode");
-            } else {
-                enter(now_ms);
+            if (requested != Request::ENTER) return;
+            switch (
+                armed_guard::enter_decision(now_ms, _combat_since_ms, REENTRY_MS, armed, driving)) {
+                case armed_guard::EnterDecision::WAIT_STARTUP:
+                    portENTER_CRITICAL(&_mux);
+                    if (_guarded.requested == Request::NONE) _guarded.requested = Request::ENTER;
+                    portEXIT_CRITICAL(&_mux);
+                    set_error("ESCs still starting up: tuning mode follows in a moment");
+                    break;
+                case armed_guard::EnterDecision::REFUSE_ARMED:
+                    set_error("armed: disarm to enter tuning mode");
+                    break;
+                case armed_guard::EnterDecision::REFUSE_DRIVING:
+                    set_error("ESP-NOW is driving: stop it to enter tuning mode");
+                    break;
+                case armed_guard::EnterDecision::ENTER:
+                    enter(now_ms);
+                    break;
             }
             return;
 
@@ -281,10 +267,9 @@ void EscConfig::update(uint32_t now_ms, bool armed, bool driving, bool button_pr
             uint8_t frame[blheli_boot::MAX_REQUEST];
             size_t size = 0;
             portENTER_CRITICAL(&_mux);
-            // Frames wait out SETTLE_MS: the ESCs need a quiet high line to enter the bootloader.
-            if (_slot_state == Poll::PENDING && now_ms - _entered_ms >= SETTLE_MS) {
-                memcpy(frame, _request, _request_size);
-                size = _request_size;
+            if (_guarded.slot_state == Poll::PENDING && now_ms - _entered_ms >= SETTLE_MS) {
+                memcpy(frame, _guarded.request, _guarded.request_size);
+                size = _guarded.request_size;
                 have_frame = true;
             }
             portEXIT_CRITICAL(&_mux);
@@ -295,13 +280,13 @@ void EscConfig::update(uint32_t now_ms, bool armed, bool driving, bool button_pr
                     Serial.printf("esc tuning: read 0x%02x%02x retried after %s\n", frame[2],
                                   frame[3], _server->first_read_failure());
                 }
-                if (_server->resyncs() != _logged_resyncs) {
-                    _logged_resyncs = _server->resyncs();
+                if (_server->handshake_resyncs() != _logged_resyncs) {
+                    _logged_resyncs = _server->handshake_resyncs();
                     Serial.printf("esc tuning: redid the handshake to finish a read (%lu so far)\n",
                                   (unsigned long)_logged_resyncs);
                 }
-                if (_server->reboots() != _logged_reboots) {
-                    _logged_reboots = _server->reboots();
+                if (_server->handshake_restarts() != _logged_reboots) {
+                    _logged_reboots = _server->handshake_restarts();
                     Serial.printf(
                         "esc tuning: restarted ESC %u to reach its bootloader (%lu so far)\n",
                         frame[5], (unsigned long)_logged_reboots);
@@ -315,28 +300,34 @@ void EscConfig::update(uint32_t now_ms, bool armed, bool driving, bool button_pr
                                   response[5 + (response[4] == 0 ? 256 : response[4])], failure);
                 }
                 portENTER_CRITICAL(&_mux);
-                strncpy(_failure, failure, sizeof(_failure) - 1);
-                memcpy(_response, response, n);
-                _response_size = n;
-                _slot_state = Poll::DONE;
-                _frames++;
+                strncpy(_guarded.failure, failure, sizeof(_guarded.failure) - 1);
+                memcpy(_guarded.response, response, n);
+                _guarded.response_size = n;
+                _guarded.slot_state = Poll::DONE;
+                _guarded.frames++;
                 portEXIT_CRITICAL(&_mux);
                 _last_activity_ms = millis();
                 _released = false;
             }
-            // Checked after the frame, so a write always finishes before the pins change hands.
-            if (requested == 0 || button_edge) {
-                start_exit(now_ms);
-            } else if (!_released && millis() - _last_activity_ms >= IDLE_RELEASE_MS) {
-                _server->reset_esc(0);
-                _server->reset_esc(1);
-                _released = true;
+            switch (esc_tuning_plan::next_action(requested == Request::EXIT, button_edge, _released,
+                                                 millis(), _last_activity_ms,
+                                                 IDLE_BOOTLOADER_RELEASE_MS)) {
+                case esc_tuning_plan::Action::EXIT:
+                    start_exit(now_ms);
+                    break;
+                case esc_tuning_plan::Action::RELEASE_ESCS:
+                    _server->reset_esc(0);
+                    _server->reset_esc(1);
+                    _released = true;
+                    break;
+                case esc_tuning_plan::Action::NONE:
+                    break;
             }
             return;
         }
 
         case State::EXITING:
-            if (now_ms - _exit_started_ms >= WAKE_MS) {
+            if (now_ms - _exit_started_ms >= ESC_WAKE_MS) {
                 _combat_since_ms = now_ms;
                 _state = State::COMBAT;
             }

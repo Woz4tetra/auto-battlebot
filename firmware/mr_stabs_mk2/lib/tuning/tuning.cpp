@@ -1,10 +1,10 @@
 #include "tuning.h"
 
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 namespace tuning {
-// Ranges only catch typos and torn writes; the defaults in yaw_control.h say what is sensible.
 const Field FIELDS[] = {
     {"left_deadzone", "%", 0.0f, 50.0f, [](Settings &s) { return &s.left_deadzone; }},
     {"right_deadzone", "%", 0.0f, 50.0f, [](Settings &s) { return &s.right_deadzone; }},
@@ -36,5 +36,16 @@ bool set(Settings &settings, const char *key, float value) {
     if (!field || !std::isfinite(value) || value < field->min || value > field->max) return false;
     *field->ref(settings) = value;
     return true;
+}
+
+const char *first_invalid_field(Settings settings, const FormField *fields, size_t count) {
+    for (size_t i = 0; i < count; i++) {
+        char *end = nullptr;
+        const float value = strtof(fields[i].value, &end);
+        if (end == fields[i].value || *end != '\0' || !set(settings, fields[i].name, value)) {
+            return fields[i].name;
+        }
+    }
+    return nullptr;
 }
 }  // namespace tuning

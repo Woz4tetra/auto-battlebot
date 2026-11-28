@@ -6,6 +6,7 @@
 #include <spdlog/spdlog.h>
 
 #include <chrono>
+#include <condition_variable>
 #include <foxglove/schemas.hpp>
 #include <memory>
 #include <mutex>
@@ -40,13 +41,27 @@ foxglove::schemas::Log::LogLevel to_log_level(spdlog::level::level_enum level) {
 
 class McapLogSink : public spdlog::sinks::base_sink<std::mutex> {
    public:
-    explicit McapLogSink(std::shared_ptr<McapRecorder> recorder) : recorder_(std::move(recorder)) {
-        rebuild_channel(nullptr);
+    McapLogSink() = default;
+
+    void set_recorder(std::shared_ptr<McapRecorder> recorder) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        recorder_ = std::move(recorder);
+        rebuild_channel(viz_sink_);
     }
 
     void set_viz_sink(std::shared_ptr<VizSink> sink) {
         std::lock_guard<std::mutex> lock(mutex_);
-        rebuild_channel(std::move(sink));
+        viz_sink_ = std::move(sink);
+        rebuild_channel(viz_sink_);
+    }
+
+    bool flush_logger_and_wait(spdlog::logger& logger, std::chrono::milliseconds timeout) {
+        std::unique_lock<std::mutex> lock(flush_mutex_);
+        const uint64_t before = flushes_;
+        lock.unlock();
+        logger.flush();
+        lock.lock();
+        return flushed_cv_.wait_for(lock, timeout, [&] { return flushes_ > before; });
     }
 
    protected:
@@ -71,61 +86,91 @@ class McapLogSink : public spdlog::sinks::base_sink<std::mutex> {
         channel_->log_message(log, time_ns);
     }
 
-    void flush_() override {}
+    void flush_() override {
+        {
+            std::lock_guard<std::mutex> lock(flush_mutex_);
+            ++flushes_;
+        }
+        flushed_cv_.notify_all();
+    }
 
    private:
-    void rebuild_channel(std::shared_ptr<VizSink> sink) {
+    void rebuild_channel(const std::shared_ptr<VizSink>& sink) {
         if (!recorder_ && !sink) {
             channel_.reset();
             return;
         }
         channel_ = std::make_unique<OutputChannel>(
-            "/log", "protobuf", VizSchema::from_sdk(foxglove::schemas::Log::schema()), false,
-            std::move(sink), recorder_);
+            "/log", "protobuf", VizSchema::from_sdk(foxglove::schemas::Log::schema()), false, sink,
+            recorder_);
     }
 
     std::shared_ptr<McapRecorder> recorder_;
+    std::shared_ptr<VizSink> viz_sink_;
     std::unique_ptr<OutputChannel> channel_;
+    std::mutex flush_mutex_;
+    uint64_t flushes_ = 0;
+    std::condition_variable flushed_cv_;
 };
 
-McapLogSink* g_mcap_log_sink = nullptr;
+std::mutex g_mcap_log_sink_mutex;
+std::weak_ptr<McapLogSink> g_mcap_log_sink;
+std::weak_ptr<spdlog::logger> g_mcap_logger;
 
 }  // namespace
 
 namespace {
 constexpr const char* kLoggerName = "auto_battlebot";
 constexpr const char* kPattern = "[%Y-%m-%d %H:%M:%S.%e] [%^%l%$] %v";
-/** Queued log lines. At the overrun policy below, a burst past this drops the oldest lines. */
 constexpr size_t kLogQueueSize = 8192;
 }  // namespace
 
-void setup_logging(std::shared_ptr<McapRecorder> recorder) {
+std::shared_ptr<spdlog::logger> make_async_logger(
+    const std::vector<spdlog::sink_ptr>& sinks,
+    std::shared_ptr<spdlog::details::thread_pool> pool) {
+    return std::make_shared<spdlog::async_logger>(kLoggerName, sinks.begin(), sinks.end(),
+                                                  std::move(pool),
+                                                  spdlog::async_overflow_policy::overrun_oldest);
+}
+
+void setup_logging() {
     std::vector<spdlog::sink_ptr> sinks;
     sinks.push_back(std::make_shared<spdlog::sinks::stdout_color_sink_mt>());
-    auto mcap_sink = std::make_shared<McapLogSink>(std::move(recorder));
-    g_mcap_log_sink = mcap_sink.get();
+    auto mcap_sink = std::make_shared<McapLogSink>();
+    {
+        std::lock_guard<std::mutex> lock(g_mcap_log_sink_mutex);
+        g_mcap_log_sink = mcap_sink;
+    }
     sinks.push_back(std::move(mcap_sink));
 
-    // Asynchronous: a log call formats the line, queues it and returns, and one spdlog thread
-    // runs the sinks. The caller never waits on stdout, the viz socket or the recorder, so the
-    // control thread can log mid-cycle. A full queue overwrites the oldest line rather than
-    // blocking the caller.
     if (!spdlog::thread_pool()) spdlog::init_thread_pool(kLogQueueSize, 1);
-    auto logger = std::make_shared<spdlog::async_logger>(
-        kLoggerName, sinks.begin(), sinks.end(), spdlog::thread_pool(),
-        spdlog::async_overflow_policy::overrun_oldest);
+    auto logger = make_async_logger(sinks, spdlog::thread_pool());
     logger->set_level(spdlog::level::debug);
     logger->set_pattern(kPattern);
 
+    {
+        std::lock_guard<std::mutex> lock(g_mcap_log_sink_mutex);
+        g_mcap_logger = logger;
+    }
     spdlog::set_default_logger(logger);
+}
+
+void attach_log_recorder(std::shared_ptr<McapRecorder> recorder) {
+    std::shared_ptr<McapLogSink> mcap_sink;
+    {
+        std::lock_guard<std::mutex> lock(g_mcap_log_sink_mutex);
+        mcap_sink = g_mcap_log_sink.lock();
+    }
+    if (!mcap_sink) return;
+    mcap_sink->set_recorder(std::move(recorder));
 }
 
 void shutdown_logging() {
     spdlog::default_logger()->flush();
-    // Back to a synchronous console logger for whatever logs during static destruction. Dropping
-    // the async logger also releases the recorder and viz sink it held, here rather than in an
-    // unordered static teardown.
-    g_mcap_log_sink = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_mcap_log_sink_mutex);
+        g_mcap_log_sink.reset();
+    }
     auto logger = std::make_shared<spdlog::logger>(
         kLoggerName, std::make_shared<spdlog::sinks::stdout_color_sink_mt>());
     logger->set_level(spdlog::level::debug);
@@ -134,8 +179,25 @@ void shutdown_logging() {
 }
 
 void attach_log_viz_sink(std::shared_ptr<VizSink> sink) {
-    if (!g_mcap_log_sink) return;
-    g_mcap_log_sink->set_viz_sink(std::move(sink));
+    std::shared_ptr<McapLogSink> mcap_sink;
+    {
+        std::lock_guard<std::mutex> lock(g_mcap_log_sink_mutex);
+        mcap_sink = g_mcap_log_sink.lock();
+    }
+    if (!mcap_sink) return;
+    mcap_sink->set_viz_sink(std::move(sink));
+}
+
+void flush_logging(std::chrono::milliseconds timeout) {
+    std::shared_ptr<McapLogSink> mcap_sink;
+    std::shared_ptr<spdlog::logger> logger;
+    {
+        std::lock_guard<std::mutex> lock(g_mcap_log_sink_mutex);
+        mcap_sink = g_mcap_log_sink.lock();
+        logger = g_mcap_logger.lock();
+    }
+    if (!mcap_sink || !logger) return;
+    mcap_sink->flush_logger_and_wait(*logger, timeout);
 }
 
 }  // namespace auto_battlebot

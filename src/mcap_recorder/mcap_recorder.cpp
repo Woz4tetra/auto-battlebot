@@ -13,6 +13,8 @@
 #include <utility>
 #include <vector>
 
+#include "logging/logging.hpp"
+
 namespace auto_battlebot {
 namespace {
 
@@ -31,7 +33,6 @@ std::string reservation_key(const std::filesystem::path& path) {
     return (ec ? path : canonical).string();
 }
 
-/** Drops are reported at most this often, so a disk that stays behind does not flood the log. */
 constexpr auto kDropReportInterval = std::chrono::seconds(1);
 }  // namespace
 
@@ -47,10 +48,11 @@ bool McapRecorder::is_reserved(const std::filesystem::path& path) {
     return reserved_paths().count(key) != 0;
 }
 
-McapRecorder::McapRecorder(const std::string& active_profile) : active_profile_(active_profile) {
+McapRecorder::McapRecorder(const std::string& active_profile, std::filesystem::path recordings_dir)
+    : active_profile_(active_profile), recordings_dir_(std::move(recordings_dir)) {
     std::filesystem::path refused;
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        MutexLock lock(mutex_);
         metadata_.emplace_back("active_profile", active_profile_);
         start_file_locked(refused);
     }
@@ -59,33 +61,38 @@ McapRecorder::McapRecorder(const std::string& active_profile) : active_profile_(
                       refused.string());
     }
     writer_thread_ = std::thread(&McapRecorder::writer_loop, this);
+    flush();
 }
 
 McapRecorder::~McapRecorder() { close(); }
 
-void McapRecorder::set_size_limits(uint64_t max_size_gb, uint64_t holding_dir_max_size_gb) {
+void McapRecorder::set_size_limits(std::optional<uint64_t> max_size_gb,
+                                   std::optional<uint64_t> holding_dir_max_size_gb) {
     constexpr uint64_t kBytesPerGb = 1024ULL * 1024ULL * 1024ULL;
-    std::lock_guard<std::mutex> lock(mutex_);
-    max_size_bytes_ = max_size_gb * kBytesPerGb;
-    holding_dir_max_size_bytes_ = holding_dir_max_size_gb * kBytesPerGb;
+    MutexLock lock(mutex_);
+    max_size_bytes_ =
+        max_size_gb ? std::optional<uint64_t>(*max_size_gb * kBytesPerGb) : std::nullopt;
+    holding_dir_max_size_bytes_ =
+        holding_dir_max_size_gb ? std::optional<uint64_t>(*holding_dir_max_size_gb * kBytesPerGb)
+                                : std::nullopt;
 }
 
 void McapRecorder::set_ignored_topics(const std::vector<std::string>& topics) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    MutexLock lock(mutex_);
     ignored_topics_ = std::unordered_set<std::string>(topics.begin(), topics.end());
 }
 
 std::filesystem::path McapRecorder::next_file_path_locked() {
-    std::filesystem::path path = make_file_path(active_profile_, 0);
+    std::filesystem::path path = make_file_path(recordings_dir_, active_profile_, 0);
     for (int part = 1; std::filesystem::exists(path) || issued_paths_.count(path.string()) != 0;
          ++part) {
-        path = make_file_path(active_profile_, part);
+        path = make_file_path(recordings_dir_, active_profile_, part);
     }
     issued_paths_.insert(path.string());
     return path;
 }
 
-bool McapRecorder::start_file_locked(std::filesystem::path& refused) {
+bool McapRecorder::start_file_locked(std::filesystem::path& refused, std::future<void>* completed) {
     std::filesystem::path path = next_file_path_locked();
     if (is_reserved(path)) {
         refused = std::move(path);
@@ -93,34 +100,49 @@ bool McapRecorder::start_file_locked(std::filesystem::path& refused) {
     }
     file_path_ = path;
     file_started_ = std::chrono::steady_clock::now();
-    push_locked(OpenOp{std::move(path), metadata_}, 0);
+    OpenOp op{std::move(path), metadata_, nullptr};
+    if (completed) {
+        op.done = std::make_shared<std::promise<void>>();
+        *completed = op.done->get_future();
+    }
+    push_locked(std::move(op), 0);
     enabled_ = true;
     enabled_hint_.store(true);
+    generation_.fetch_add(1);
     return true;
 }
 
 void McapRecorder::push_locked(Op op, size_t bytes) {
-    // After close() the writer thread is draining for the last time; nothing new may land.
-    if (stop_) return;
     queue_.push_back(std::move(op));
     queued_bytes_ += bytes;
     ++queued_seq_;
 }
 
-bool McapRecorder::set_enabled(bool enabled) {
+bool McapRecorder::set_enabled(bool enabled, std::future<void>* completed) {
     std::filesystem::path refused;
+    if (completed) {
+        std::promise<void> ready;
+        ready.set_value();
+        *completed = ready.get_future();
+    }
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        MutexLock lock(mutex_);
         if (!enabled) {
             if (enabled_) {
                 enabled_ = false;
                 enabled_hint_.store(false);
-                push_locked(CloseOp{}, 0);
+                generation_.fetch_add(1);
+                CloseOp op;
+                if (completed) {
+                    op.done = std::make_shared<std::promise<void>>();
+                    *completed = op.done->get_future();
+                }
+                push_locked(std::move(op), 0);
             }
         } else if (closed_for_good_) {
             return false;
         } else if (!enabled_) {
-            start_file_locked(refused);
+            start_file_locked(refused, completed);
         }
     }
     work_cv_.notify_one();
@@ -131,23 +153,23 @@ bool McapRecorder::set_enabled(bool enabled) {
 }
 
 bool McapRecorder::is_enabled() const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    MutexLock lock(mutex_);
     return enabled_;
 }
 
 bool McapRecorder::records_topic(const std::string& topic) const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    MutexLock lock(mutex_);
     return enabled_ && ignored_topics_.count(topic) == 0;
 }
 
 std::optional<double> McapRecorder::file_age_s() const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    MutexLock lock(mutex_);
     if (!enabled_) return std::nullopt;
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - file_started_).count();
 }
 
 std::filesystem::path McapRecorder::file_path() const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    MutexLock lock(mutex_);
     return file_path_;
 }
 
@@ -155,21 +177,20 @@ bool McapRecorder::past_size_limit() const {
     std::filesystem::path path;
     uint64_t max_size_bytes = 0;
     {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (max_size_bytes_ == 0 || !enabled_) return false;
+        MutexLock lock(mutex_);
+        if (!max_size_bytes_ || !enabled_) return false;
         path = file_path_;
-        max_size_bytes = max_size_bytes_;
+        max_size_bytes = *max_size_bytes_;
     }
-    // Outside the lock: a stat is I/O. The writer thread may not have created a new file yet, so
-    // a missing file reads as under the limit.
     std::error_code ec;
     const auto size = std::filesystem::file_size(path, ec);
     return !ec && size >= max_size_bytes;
 }
 
 void McapRecorder::close() {
+    flush_logging();
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        MutexLock lock(mutex_);
         closed_for_good_ = true;
         if (enabled_) {
             enabled_ = false;
@@ -179,25 +200,23 @@ void McapRecorder::close() {
         stop_ = true;
     }
     work_cv_.notify_all();
-    std::lock_guard<std::mutex> join_lock(join_mutex_);
+    MutexLock join_lock(join_mutex_);
     if (writer_thread_.joinable()) writer_thread_.join();
 }
 
 void McapRecorder::flush() {
-    std::unique_lock<std::mutex> lock(mutex_);
+    MutexLock lock(mutex_);
     const uint64_t target = queued_seq_;
-    written_cv_.wait(lock, [this, target] { return written_seq_ >= target; });
+    while (written_seq_ < target) lock.wait(written_cv_);
 }
 
 McapRecorder::ChannelId McapRecorder::open_channel(const std::string& topic,
                                                    const std::string& message_encoding,
                                                    const VizSchema& schema) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    MutexLock lock(mutex_);
     if (auto it = channel_by_topic_.find(topic); it != channel_by_topic_.end()) {
         return it->second;
     }
-    // The writer thread creates the channel in the current file on its first message, and in
-    // every later file from this spec.
     channel_specs_.push_back(ChannelSpec{topic, message_encoding, schema});
     const ChannelId id = static_cast<ChannelId>(channel_specs_.size());
     channel_by_topic_[topic] = id;
@@ -207,16 +226,13 @@ McapRecorder::ChannelId McapRecorder::open_channel(const std::string& topic,
 void McapRecorder::write(ChannelId channel, const std::byte* data, size_t len,
                          uint64_t log_time_ns) {
     if (len == 0 || !enabled_hint_.load(std::memory_order_relaxed)) return;
-    // Copied before taking the lock, so the lock is held only for the push.
     WriteOp op{channel, log_time_ns, std::vector<std::byte>(data, data + len)};
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        MutexLock lock(mutex_);
         if (!enabled_ || channel == 0 || channel > channel_specs_.size()) return;
         if (ignored_topics_.count(channel_specs_[channel - 1].topic) != 0) return;
         const size_t cap = len > kLargeMessageBytes ? kMaxQueuedLargeBytes : kMaxQueuedBytes;
         if (queued_bytes_ + len > cap) {
-            // Counted here and reported by the writer thread. write() runs inside the log sink,
-            // so it must never log.
             ++dropped_messages_;
             return;
         }
@@ -226,13 +242,13 @@ void McapRecorder::write(ChannelId channel, const std::byte* data, size_t len,
 }
 
 uint64_t McapRecorder::dropped_messages() const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    MutexLock lock(mutex_);
     return dropped_messages_;
 }
 
 void McapRecorder::write_metadata(const std::string& key, const std::string& value) {
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        MutexLock lock(mutex_);
         for (auto& entry : metadata_) {
             if (entry.first == key) {
                 entry.second = value;
@@ -253,12 +269,10 @@ void McapRecorder::writer_loop() {
         size_t batch_bytes = 0;
         uint64_t batch_seq = 0;
         {
-            std::unique_lock<std::mutex> lock(mutex_);
-            work_cv_.wait(lock, [this] { return stop_ || (!queue_.empty() && !writer_held_); });
+            MutexLock lock(mutex_);
+            while (!stop_ && (queue_.empty() || paused_for_test_)) lock.wait(work_cv_);
             if (queue_.empty()) break;
             batch.swap(queue_);
-            // queued_bytes_ keeps counting the batch until it is written, so the cap bounds
-            // everything in memory, not only what is waiting.
             batch_bytes = queued_bytes_;
             batch_seq = queued_seq_;
         }
@@ -267,7 +281,7 @@ void McapRecorder::writer_loop() {
         }
         uint64_t dropped = 0;
         {
-            std::lock_guard<std::mutex> lock(mutex_);
+            MutexLock lock(mutex_);
             queued_bytes_ -= batch_bytes;
             written_seq_ = batch_seq;
             dropped = dropped_messages_;
@@ -275,34 +289,39 @@ void McapRecorder::writer_loop() {
         written_cv_.notify_all();
 
         const auto now = std::chrono::steady_clock::now();
-        if (dropped > dropped_reported_ && now - last_drop_report >= kDropReportInterval) {
+        if (dropped > writer_state_.dropped_reported &&
+            now - last_drop_report >= kDropReportInterval) {
             spdlog::warn("[McapRecorder] Write queue full: dropped {} messages ({} total)",
-                         dropped - dropped_reported_, dropped);
-            dropped_reported_ = dropped;
+                         dropped - writer_state_.dropped_reported, dropped);
+            writer_state_.dropped_reported = dropped;
             last_drop_report = now;
         }
     }
-    if (writer_) close_file();
+    if (writer_state_.writer) close_file();
 }
 
 void McapRecorder::handle(OpenOp& op) {
-    if (writer_) close_file();
+    struct Completion {
+        std::shared_ptr<std::promise<void>>& done;
+        ~Completion() {
+            if (done) done->set_value();
+        }
+    } completion{op.done};
+    if (writer_state_.writer) close_file();
     enforce_holding_dir_size(op.path.parent_path());
 
     std::error_code ec;
     std::filesystem::create_directories(op.path.parent_path(), ec);
-    context_ = foxglove::Context::create();
+    writer_state_.context = foxglove::Context::create();
     const std::string path_string = op.path.string();
     foxglove::McapWriterOptions opts;
-    opts.context = context_;
+    opts.context = writer_state_.context;
     opts.path = path_string;
-    // No compression: the Jetson writes this at 60 Hz next to the control loop.
     opts.compression = foxglove::McapCompression::None;
     auto writer = foxglove::McapWriter::create(opts);
     if (!writer.has_value()) {
         {
-            std::lock_guard<std::mutex> lock(mutex_);
-            // Only if no later toggle has already moved recording on to another file.
+            MutexLock lock(mutex_);
             if (file_path_ == op.path && enabled_) {
                 enabled_ = false;
                 enabled_hint_.store(false);
@@ -312,13 +331,14 @@ void McapRecorder::handle(OpenOp& op) {
                       foxglove::strerror(writer.error()));
         return;
     }
-    writer_.emplace(std::move(writer.value()));
-    open_path_ = op.path;
-    channels_.clear();
-    channel_failed_.clear();
-    write_failures_ = 0;
+    writer_state_.writer.emplace(std::move(writer.value()));
+    writer_state_.open_path = op.path;
+    writer_state_.channels.clear();
+    writer_state_.channel_failed.clear();
+    writer_state_.write_failures = 0;
 
-    auto status = writer_->writeMetadata("auto_battlebot", op.metadata.begin(), op.metadata.end());
+    auto status = writer_state_.writer->writeMetadata("auto_battlebot", op.metadata.begin(),
+                                                      op.metadata.end());
     if (status != foxglove::FoxgloveError::Ok) {
         spdlog::warn("[McapRecorder] Failed to write metadata: {}", foxglove::strerror(status));
     }
@@ -326,28 +346,34 @@ void McapRecorder::handle(OpenOp& op) {
                  active_profile_.empty() ? "<none>" : active_profile_);
 }
 
-void McapRecorder::handle(CloseOp& /*op*/) {
-    if (writer_) close_file();
+void McapRecorder::handle(CloseOp& op) {
+    if (writer_state_.writer) close_file();
+    if (op.done) op.done->set_value();
+}
+
+foxglove::FoxgloveError McapRecorder::log_to_channel(foxglove::RawChannel& channel,
+                                                     const WriteOp& op) {
+    return channel.log(op.data.data(), op.data.size(), op.log_time_ns);
 }
 
 void McapRecorder::handle(WriteOp& op) {
-    if (!writer_) return;
+    if (!writer_state_.writer) return;
     foxglove::RawChannel* channel = channel_for(op.channel);
     if (!channel) return;
-    auto status = channel->log(op.data.data(), op.data.size(), op.log_time_ns);
+    const auto status = channel_log_(*channel, op);
     if (status == foxglove::FoxgloveError::Ok) return;
-    // Logged once per file and counted after. A disk error repeats every message, and each log
-    // line is itself a /log message headed for the same failing file.
-    if (write_failures_++ == 0) {
+    const bool first_failure_in_file = writer_state_.write_failures++ == 0;
+    if (first_failure_in_file) {
         spdlog::warn("[McapRecorder] Write to {} failed: {}. Counting further failures.",
-                     open_path_.string(), foxglove::strerror(status));
+                     writer_state_.open_path.string(), foxglove::strerror(status));
     }
 }
 
 void McapRecorder::handle(MetadataOp& op) {
-    if (!writer_) return;
+    if (!writer_state_.writer) return;
     std::vector<std::pair<std::string, std::string>> single = {{op.key, op.value}};
-    auto status = writer_->writeMetadata("auto_battlebot", single.begin(), single.end());
+    auto status =
+        writer_state_.writer->writeMetadata("auto_battlebot", single.begin(), single.end());
     if (status != foxglove::FoxgloveError::Ok) {
         spdlog::warn("[McapRecorder] Failed to write {} metadata: {}", op.key,
                      foxglove::strerror(status));
@@ -356,63 +382,63 @@ void McapRecorder::handle(MetadataOp& op) {
 
 foxglove::RawChannel* McapRecorder::channel_for(ChannelId id) {
     if (id == 0) return nullptr;
-    if (channels_.size() < id) {
-        channels_.resize(id);
-        channel_failed_.resize(id, false);
+    if (writer_state_.channels.size() < id) {
+        writer_state_.channels.resize(id);
+        writer_state_.channel_failed.resize(id, false);
     }
-    if (channels_[id - 1]) return channels_[id - 1].get();
-    if (channel_failed_[id - 1]) return nullptr;
+    if (writer_state_.channels[id - 1]) return writer_state_.channels[id - 1].get();
+    if (writer_state_.channel_failed[id - 1]) return nullptr;
 
     ChannelSpec spec;
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        MutexLock lock(mutex_);
         if (id > channel_specs_.size()) return nullptr;
         spec = channel_specs_[id - 1];
     }
     std::optional<foxglove::Schema> sdk_schema;
     if (!spec.schema.name.empty()) sdk_schema = spec.schema.to_sdk();
-    auto created =
-        foxglove::RawChannel::create(spec.topic, spec.message_encoding, sdk_schema, context_);
+    auto created = foxglove::RawChannel::create(spec.topic, spec.message_encoding, sdk_schema,
+                                                writer_state_.context);
     if (!created.has_value()) {
-        channel_failed_[id - 1] = true;
+        writer_state_.channel_failed[id - 1] = true;
         spdlog::error("[McapRecorder] Failed to open channel {}: {}", spec.topic,
                       foxglove::strerror(created.error()));
         return nullptr;
     }
-    channels_[id - 1] = std::make_unique<foxglove::RawChannel>(std::move(created.value()));
-    return channels_[id - 1].get();
+    writer_state_.channels[id - 1] =
+        std::make_unique<foxglove::RawChannel>(std::move(created.value()));
+    return writer_state_.channels[id - 1].get();
 }
 
 void McapRecorder::close_file() {
-    for (auto& channel : channels_) {
+    for (auto& channel : writer_state_.channels) {
         if (channel) channel->close();
     }
-    channels_.clear();
-    channel_failed_.clear();
-    auto status = writer_->close();
-    writer_.reset();
+    writer_state_.channels.clear();
+    writer_state_.channel_failed.clear();
+    auto status = writer_state_.writer->close();
+    writer_state_.writer.reset();
     if (status != foxglove::FoxgloveError::Ok) {
-        spdlog::warn("[McapRecorder] Closing {}: {}", open_path_.string(),
+        spdlog::warn("[McapRecorder] Closing {}: {}", writer_state_.open_path.string(),
                      foxglove::strerror(status));
     }
-    if (write_failures_ > 0) {
-        spdlog::warn("[McapRecorder] {} writes to {} failed", write_failures_, open_path_.string());
+    if (writer_state_.write_failures > 0) {
+        spdlog::warn("[McapRecorder] {} writes to {} failed", writer_state_.write_failures,
+                     writer_state_.open_path.string());
     }
-    spdlog::info("[McapRecorder] Closed {}", open_path_.string());
+    spdlog::info("[McapRecorder] Closed {}", writer_state_.open_path.string());
 }
 
 void McapRecorder::enforce_holding_dir_size(const std::filesystem::path& directory) {
-    uint64_t limit = 0;
+    std::optional<uint64_t> limit;
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        MutexLock lock(mutex_);
         limit = holding_dir_max_size_bytes_;
     }
-    if (limit == 0) return;
+    if (!limit) return;
     std::error_code ec;
     if (!std::filesystem::exists(directory, ec)) return;
 
-    // error_code overloads throughout: this runs on the writer thread, where an exception from a
-    // file vanishing mid-scan would terminate the app.
     struct Entry {
         std::filesystem::path path;
         std::filesystem::file_time_type mtime;
@@ -433,7 +459,7 @@ void McapRecorder::enforce_holding_dir_size(const std::filesystem::path& directo
     uintmax_t total = 0;
     for (const auto& file : files) total += file.size;
     for (const auto& file : files) {
-        if (total <= limit) break;
+        if (total <= *limit) break;
         std::error_code remove_ec;
         if (std::filesystem::remove(file.path, remove_ec)) {
             spdlog::info("[McapRecorder] Deleted the oldest recording to free space: {}",
@@ -446,13 +472,19 @@ void McapRecorder::enforce_holding_dir_size(const std::filesystem::path& directo
 std::shared_ptr<McapRecorder> make_mcap_recorder(const McapRecorderConfig& config,
                                                  const std::string& active_profile) {
     if (!config.enable) return nullptr;
-    auto recorder = std::make_shared<McapRecorder>(active_profile);
+    auto recorder = std::make_shared<McapRecorder>(
+        active_profile, std::filesystem::absolute(config.recordings_dir));
     recorder->set_ignored_topics(config.ignored_topics);
-    recorder->set_size_limits(config.max_size_gb, config.holding_dir_max_size_gb);
+    const auto limit_or_none = [](uint64_t gb) -> std::optional<uint64_t> {
+        return gb == 0 ? std::nullopt : std::optional<uint64_t>(gb);
+    };
+    recorder->set_size_limits(limit_or_none(config.max_size_gb),
+                              limit_or_none(config.holding_dir_max_size_gb));
     return recorder;
 }
 
-std::filesystem::path McapRecorder::make_file_path(const std::string& active_profile, int segment) {
+std::filesystem::path McapRecorder::make_file_path(const std::filesystem::path& recordings_dir,
+                                                   const std::string& active_profile, int segment) {
     std::time_t now = std::time(nullptr);
     std::tm tm_buf{};
     localtime_r(&now, &tm_buf);
@@ -470,7 +502,7 @@ std::filesystem::path McapRecorder::make_file_path(const std::string& active_pro
     }
     oss << ".mcap";
 
-    return std::filesystem::current_path() / "data" / "recordings" / oss.str();
+    return recordings_dir / oss.str();
 }
 
 }  // namespace auto_battlebot

@@ -1,18 +1,14 @@
-"""Build the NHRL cage in Blender from a `CageSceneSpec` (requires Blender).
-
-Geometry comes from `synthgen.cage_spec`; this module only turns boxes and cylinders into
-mesh objects, wires materials, places lights, and sets the camera from a fitted
-`CageCalibration`. The pure geometry stays testable without a renderer.
-"""
+"""Build the NHRL cage in Blender from a CageSceneSpec (requires Blender)."""
 
 from __future__ import annotations
+
+import blenderproc as bproc
 
 import json
 import math
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
-import blenderproc as bproc
 import bpy
 import cv2
 import mathutils
@@ -40,16 +36,14 @@ from synthgen.cage_spec import (
     venue_floor,
     wall_quads,
 )
-from synthgen.constants import HOUSE_BOT_CATEGORY_ID
+from synthgen.constants import HOUSE_BOT_CATEGORY_ID, MAT_CATEGORY_ID
 from synthgen.logsetup import get_logger
+from synthgen.pass_index import assign_pass_index
 
 logger = get_logger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
-# Segmentation id for the mat, away from the robot/distractor ids in synthgen.constants.
-MAT_CATEGORY_ID = 7
-# HSV saturation above which a house bot texel counts as a lit LED rather than grey steel.
 LED_SATURATION_THRESHOLD = 0.35
 LED_SATURATION_BOOST = 1.6
 LED_STRENGTH_NODE = "led_strength"
@@ -130,13 +124,14 @@ def make_mat_material(
     return mat
 
 
-def _set_mat_uvs(obj: bproc.types.MeshObject, box: Box, mat_size: float) -> None:
-    """UVs so the albedo (hfield layout) lands on the mat in the W frame.
+def drop_nodes_added_by_previous_hdri_loads(tree: bpy.types.NodeTree) -> None:
+    for node in list(tree.nodes):
+        if node.type not in ("BACKGROUND", "OUTPUT_WORLD"):
+            tree.nodes.remove(node)
 
-    The world position comes from the box, not from `matrix_world`: a primitive created on
-    this tick still carries the identity matrix until the depsgraph catches up, and a stale
-    matrix silently rescales the texture, or repeats it once the mat is cut around a pit.
-    """
+
+def _set_mat_uvs(obj: bproc.types.MeshObject, box: Box, mat_size: float) -> None:
+    """UVs so the albedo (hfield layout) lands on the mat in the W frame, from the box."""
     mesh = obj.blender_obj.data
     if not mesh.uv_layers:
         mesh.uv_layers.new(name="UVMap")
@@ -158,6 +153,7 @@ def add_box(
     obj.set_scale([s / 2.0 for s in box.size])
     obj.set_rotation_euler([0.0, 0.0, math.radians(box.yaw_deg)])
     obj.set_cp("category_id", category_id)
+    assign_pass_index(obj)
     obj.replace_materials(material)
     return obj
 
@@ -172,6 +168,7 @@ def add_cylinder(cyl: Cylinder, material: bproc.types.Material) -> bproc.types.M
     ]
     obj.set_rotation_euler(rotation)
     obj.set_cp("category_id", 0)
+    assign_pass_index(obj)
     obj.replace_materials(material)
     return obj
 
@@ -188,6 +185,7 @@ def add_quad(quad: Quad, material: bproc.types.Material) -> bproc.types.MeshObje
     bpy.context.scene.collection.objects.link(blender_obj)
     obj = bproc.types.MeshObject(blender_obj)
     obj.set_cp("category_id", 0)
+    assign_pass_index(obj)
     obj.replace_materials(material)
     return obj
 
@@ -249,11 +247,7 @@ def set_one_way_glass(
     panels_by_wall: dict[str, bproc.types.MeshObject],
     camera_positions: list[np.ndarray],
 ) -> None:
-    """Keyframe each pane out of the frames whose camera stands outside it.
-
-    Visibility has to be animated rather than set once: one scene renders several camera
-    poses in a single pass, and they can sit on different sides of the cage.
-    """
+    """Keyframe each pane out of the frames whose camera stands outside it."""
     for wall, obj in panels_by_wall.items():
         blender_obj = obj.blender_obj
         blender_obj.animation_data_clear()
@@ -366,8 +360,8 @@ def _add_backdrop(
     backdrop.set_location([0.0, 0.0, spec.backdrop.height / 2 - spec.venue.floor_drop])
     backdrop.set_scale([spec.backdrop.radius, spec.backdrop.radius, spec.backdrop.height / 2])
     backdrop.set_cp("category_id", 0)
+    assign_pass_index(backdrop)
     backdrop.replace_materials(backdrop_material)
-    # Drop the cap faces so the tubes above still light the scene.
     mesh = backdrop.blender_obj.data
     cap_polys = [p.index for p in mesh.polygons if abs(p.normal.z) > 0.9]
     if cap_polys:
@@ -409,11 +403,7 @@ def _find_texture(texture_dir: Path, suffix: str) -> Path | None:
 def make_textured_material(
     name: str, texture_dir: Path, albedo_gain: float = 1.0, led_emission: float = 0.0
 ) -> bproc.types.Material:
-    """Principled BSDF fed by an ambientCG-style set (Color, Roughness, Metalness, NormalGL).
-
-    `albedo_gain` scales the colour map. `led_emission` makes the saturated texels (the LED
-    eyes and mouth on the house bot) glow with their own colour; grey texels stay dark.
-    """
+    """Principled BSDF fed by an ambientCG-style set (Color, Roughness, Metalness, NormalGL)."""
     mat = bproc.material.create(name)
     bsdf = _principled(mat)
     for suffix, socket, non_color in (
@@ -442,18 +432,16 @@ def make_textured_material(
                 hsv = mat.new_node("ShaderNodeSeparateColor")
                 hsv.mode = "HSV"
                 mat.link(tex.outputs["Color"], hsv.inputs["Color"])
-                # The body texel is a slightly bluish grey (saturation ~0.1), the LEDs are
-                # 0.6 and up, so gate on saturation above a threshold before scaling.
                 gate = mat.new_node("ShaderNodeMath")
                 gate.operation = "GREATER_THAN"
                 gate.inputs[1].default_value = LED_SATURATION_THRESHOLD
-                mat.link(hsv.outputs["Green"], gate.inputs[0])  # saturation
+                saturation = hsv.outputs["Green"]
+                mat.link(saturation, gate.inputs[0])
                 strength = mat.new_node("ShaderNodeMath")
                 strength.name = LED_STRENGTH_NODE
                 strength.operation = "MULTIPLY"
                 strength.inputs[1].default_value = float(led_emission)
                 mat.link(gate.outputs["Value"], strength.inputs[0])
-                # Push the LED colour further from grey so it survives the exposure gain.
                 saturate = mat.new_node("ShaderNodeHueSaturation")
                 saturate.inputs["Saturation"].default_value = LED_SATURATION_BOOST
                 mat.link(tex.outputs["Color"], saturate.inputs["Color"])
@@ -476,11 +464,7 @@ def make_textured_material(
 def add_house_bot_model(
     spec: CageSceneSpec, repo_root: Path, category_id: int = HOUSE_BOT_CATEGORY_ID
 ) -> bproc.types.MeshObject | None:
-    """The textured house bot GLB on the mat, footprint scaled to the spec size.
-
-    Every mesh of the model carries *category_id* so the segmentation pass can box it as one
-    object; the annotation itself is built in the pipeline.
-    """
+    """The textured house bot GLB on the mat, footprint scaled to the spec size."""
     hb = spec.house_bot_box
     model_path = repo_root / hb.model if hb.model else None
     texture_dir = repo_root / hb.texture_dir if hb.texture_dir else None
@@ -503,6 +487,7 @@ def add_house_bot_model(
     for obj in loaded:
         obj.blender_obj.parent = parent
         obj.set_cp("category_id", category_id)
+        assign_pass_index(obj)
 
     def world_corners() -> np.ndarray:
         bpy.context.view_layer.update()
@@ -514,9 +499,6 @@ def add_house_bot_model(
             ]
         )
 
-    # The GLB ships lying on its side: roll about its x axis (the LED-face normal) stands it
-    # up, then the footprint is measured on the standing box. size[0] <= 0 keeps the model's
-    # own dimensions.
     parent.rotation_euler = mathutils.Euler((math.radians(hb.roll_deg), 0.0, 0.0), "XYZ")
     extent = world_corners().max(axis=0) - world_corners().min(axis=0)
     scale = hb.size[0] / max(float(extent[0]), float(extent[1]), 1e-6) if hb.size[0] > 0 else 1.0
@@ -533,8 +515,6 @@ def add_house_bot_model(
     )
     bpy.context.view_layer.update()
     if hb.front_fill > 0:
-        # The overhead tubes barely reach the box's vertical face; the real venue lights it
-        # from the crowd side. A small area light on the camera side stands in for that.
         light = bproc.types.Light()
         light.set_type("SPOT")
         light.set_name("house_bot_fill")
@@ -549,17 +529,7 @@ def add_house_bot_model(
 
 
 def house_bot_keypoints(parent: bpy.types.Object) -> tuple[np.ndarray, np.ndarray] | None:
-    """Front/back keypoints of the placed house bot, in its parent's local frame.
-
-    Same convention as every other robot in the set, the one
-    `nhrl_common.keypoints_along_axis` applies to the CAD distractors: both points sit on the
-    model's centerline at ground height, at the front and back extremes of its footprint. The
-    axis is not fitted here, it is known: the house bot's LED face is its own +x, so +x is the
-    front, the way `HouseBotBoxSpec.roll_deg` and `yaw_deg` already treat it.
-
-    Returns:
-        ``(front, back)`` in parent-local metres, or None when the model has no geometry.
-    """
+    """Front/back keypoints of the placed house bot, in its parent's local frame."""
     meshes = [child for child in parent.children_recursive if child.type == "MESH"]
     points = np.array(
         [
@@ -573,7 +543,7 @@ def house_bot_keypoints(parent: bpy.types.Object) -> tuple[np.ndarray, np.ndarra
 
     basis = parent.matrix_world.to_3x3()
     axis = np.array((basis @ mathutils.Vector((1.0, 0.0, 0.0))).normalized().to_tuple())
-    axis[2] = 0.0  # the model stands upright, so its front axis is horizontal
+    axis[2] = 0.0
     axis = axis / max(float(np.linalg.norm(axis)), 1e-9)
 
     center = (points.max(axis=0) + points.min(axis=0)) / 2
@@ -619,11 +589,7 @@ def set_world(
     color_gain: tuple[float, float, float] = (1.0, 1.0, 1.0),
     repo_root: Path = REPO_ROOT,
 ) -> None:
-    """Flat background colour, or the spec's panorama when `world.hdri` names one.
-
-    Both go through the one Background node: `set_world_background` unlinks any texture
-    feeding it, so switching from a panorama venue back to a flat one needs nothing extra.
-    """
+    """Flat background colour, or the spec's panorama when `world.hdri` names one."""
     if not spec.world.hdri:
         color = [float(c) * g for c, g in zip(spec.world.background_color, color_gain)]
         bproc.renderer.set_world_background(color, spec.world.ambient_strength)
@@ -631,19 +597,13 @@ def set_world(
     path = repo_root / spec.world.hdri
     if not path.exists():
         raise FileNotFoundError(f"world.hdri {path} is missing")
-    # The loader adds a texture, mapping and coordinate node on every call, and a scene mix
-    # activates this venue once per scene: drop the previous call's nodes first.
     tree = bpy.context.scene.world.node_tree
-    for node in list(tree.nodes):
-        if node.type not in ("BACKGROUND", "OUTPUT_WORLD"):
-            tree.nodes.remove(node)
+    drop_nodes_added_by_previous_hdri_loads(tree)
     bproc.world.set_world_background_hdr_img(
         str(path),
         strength=float(spec.world.ambient_strength),
         rotation_euler=[0.0, 0.0, math.radians(spec.world.hdri_rotation_deg)],
     )
-    # Colour gain between the panorama and the Background node, so auto exposure can tint it
-    # the way it tints a flat background.
     background = tree.nodes["Background"]
     source = background.inputs["Color"].links[0].from_socket
     tint = tree.nodes.new("ShaderNodeVectorMath")
@@ -654,11 +614,7 @@ def set_world(
 
 
 def set_led_emission(spec: CageSceneSpec, exposure_gain: float) -> None:
-    """Scale the house bot LED emission by the inverse exposure gain.
-
-    `led_emission` is the LED brightness in output units: 1.0 puts the texel colour at full
-    scale after the view exposure, so pink stays pink instead of clipping to white.
-    """
+    """Scale the house bot LED emission by the inverse exposure gain."""
     for material in bpy.data.materials:
         if not material.use_nodes:
             continue
@@ -695,7 +651,32 @@ def set_camera(
     return int(bproc.camera.add_camera_pose(cam2world, frame=frame))
 
 
-# ------------------------------------------------------------------ rendering helpers
+class GlassPanes(NamedTuple):
+    spec: CageSceneSpec
+    objects: dict[str, bproc.types.MeshObject]
+
+
+def render_pass(
+    poses: list[Path],
+    k_rect: np.ndarray,
+    width: int,
+    height: int,
+    glass: GlassPanes | None,
+) -> tuple[list[np.ndarray], list[np.ndarray]]:
+    """Render every pose in one BlenderProc pass; returns (RGB frames, category segmaps)."""
+    bproc.utility.reset_keyframes()
+    positions = []
+    for i, pose_path in enumerate(poses):
+        calibration = load_cage_calibration(pose_path)
+        cam2world = blender_cam2world(calibration.tf_cvcamera_from_hfield)
+        positions.append(cam2world[:3, 3])
+        set_camera(k_rect, width, height, cam2world, frame=i)
+    if glass is not None:
+        set_one_way_glass(glass.spec, panels_by_wall(glass.objects), positions)
+    data = bproc.renderer.render()
+    colors = [np.asarray(frame)[:, :, :3] for frame in data["colors"]]
+    segmaps = [np.asarray(seg) for seg in data["category_id_segmaps"]]
+    return colors, segmaps
 
 
 def render_poses(
@@ -703,31 +684,23 @@ def render_poses(
     k_rect: np.ndarray,
     width: int,
     height: int,
-    category_ids: tuple[int, ...] | None = None,
-    spec: CageSceneSpec | None = None,
-    objects: dict[str, bproc.types.MeshObject] | None = None,
-) -> tuple[list[np.ndarray], list[Any]]:
-    """Render every pose in one BlenderProc pass.
+    glass: GlassPanes | None = None,
+) -> tuple[list[np.ndarray], list[np.ndarray]]:
+    """Render RGB frames and one mat mask per pose; `glass` hides panes a pose looks through."""
+    colors, segmaps = render_pass(poses, k_rect, width, height, glass)
+    return colors, [(seg == MAT_CATEGORY_ID).astype(np.uint8) * 255 for seg in segmaps]
 
-    Returns (RGB frames, masks). With `category_ids` None each mask is the mat mask; otherwise
-    each entry is a list of one mask per requested category id. Pass `spec` and the object dict
-    from `build_cage` to get one-way glass: panes a pose looks through from outside the cage
-    are hidden for that frame.
-    """
-    bproc.utility.reset_keyframes()
-    positions = []
-    for i, pose_path in enumerate(poses):
-        calibration = load_cage_calibration(pose_path)
-        cam2world = blender_cam2world(calibration.tf_camera_from_fieldcenter)
-        positions.append(cam2world[:3, 3])
-        set_camera(k_rect, width, height, cam2world, frame=i)
-    if spec is not None and objects is not None:
-        set_one_way_glass(spec, panels_by_wall(objects), positions)
-    data = bproc.renderer.render()
-    colors = [np.asarray(frame)[:, :, :3] for frame in data["colors"]]
-    segmaps = [np.asarray(seg) for seg in data["category_id_segmaps"]]
-    if category_ids is None:
-        return colors, [(seg == MAT_CATEGORY_ID).astype(np.uint8) * 255 for seg in segmaps]
+
+def render_category_masks(
+    poses: list[Path],
+    k_rect: np.ndarray,
+    width: int,
+    height: int,
+    category_ids: tuple[int, ...],
+    glass: GlassPanes | None = None,
+) -> tuple[list[np.ndarray], list[list[np.ndarray]]]:
+    """Render RGB frames and, per pose, one mask per entry of `category_ids`."""
+    colors, segmaps = render_pass(poses, k_rect, width, height, glass)
     return colors, [
         [(seg == cid).astype(np.uint8) * 255 for cid in category_ids] for seg in segmaps
     ]
@@ -780,7 +753,6 @@ def solve_exposure(
             )
             if target_bgr is None or target_mask is None:
                 continue
-            # A render without a mat category id (the sample renderer) falls back to the hull.
             common = ((mask > 0) & (target_mask > 0)) if (mask > 0).any() else (target_mask > 0)
             if common.sum() < 1000:
                 continue

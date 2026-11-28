@@ -5,7 +5,6 @@
 
 #include "config/config_cast.hpp"
 #include "config/config_parser.hpp"
-#include "field_filter/calibrated_field_filter.hpp"
 #include "field_filter/fiducial_field_filter.hpp"
 #include "field_filter/fixed_field_filter.hpp"
 #include "field_filter/homography_field_filter.hpp"
@@ -16,24 +15,17 @@
 #endif
 
 namespace auto_battlebot {
-// Automatic registration of config types
 REGISTER_CONFIG(FieldFilterConfiguration, NoopFieldFilterConfiguration, "NoopFieldFilter")
 REGISTER_CONFIG(FieldFilterConfiguration, FixedFieldFilterConfiguration, "FixedFieldFilter")
 REGISTER_CONFIG(FieldFilterConfiguration, HomographyFieldFilterConfiguration,
                 "HomographyFieldFilter")
-REGISTER_CONFIG(FieldFilterConfiguration, CalibratedFieldFilterConfiguration,
-                "CalibratedFieldFilter")
 REGISTER_CONFIG(FieldFilterConfiguration, FiducialFieldFilterConfiguration, "FiducialFieldFilter")
 #ifdef BUILD_WITH_ZED
-// The depth path goes with the ZED: outside simulation it is the only camera that produces a
-// depth image for it to fit a plane to.
 REGISTER_CONFIG(FieldFilterConfiguration, PointCloudFieldFilterConfiguration,
                 "PointCloudFieldFilter")
 #endif
 
 std::unique_ptr<FieldFilterConfiguration> parse_field_filter_config(ConfigParser &parser) {
-    // Hand-rolled rather than create_and_parse, because the hazard fields are shared by every
-    // field filter type and have to be read before validate_no_extra_fields rejects them.
     auto &factory = ConfigFactory<FieldFilterConfiguration>::instance();
     auto config = factory.create(parser.get_required_string("type"));
     config->parse_common_fields(parser);
@@ -75,9 +67,6 @@ std::shared_ptr<FieldFilterInterface> make_field_filter(const FieldFilterConfigu
     } else if (config.type == "HomographyFieldFilter") {
         return std::make_shared<HomographyFieldFilter>(
             config_cast<HomographyFieldFilterConfiguration>(config));
-    } else if (config.type == "CalibratedFieldFilter") {
-        return std::make_shared<CalibratedFieldFilter>(
-            config_cast<CalibratedFieldFilterConfiguration>(config));
     } else if (config.type == "FiducialFieldFilter") {
         return std::make_shared<FiducialFieldFilter>(
             config_cast<FiducialFieldFilterConfiguration>(config));

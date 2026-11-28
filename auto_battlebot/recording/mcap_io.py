@@ -1,21 +1,13 @@
-"""Shared MCAP reading utilities.
-
-Recordings follow ``docs/foxglove_recording_format.md``: ``protobuf`` channels carrying Foxglove
-schemas and ``json`` channels carrying the project's own payloads. The C++ stack writes them with
-the Foxglove SDK; ``auto_battlebot.recording.mcap_write`` writes them from Python.
-
-``iter_messages`` tags every payload it yields with the channel's message encoding, schema name
-and topic, and every ``decode_*`` function dispatches on that tag. Recordings from before the
-Foxglove migration are refused; ``scripts/convert_ros1_mcap.py`` rewrites them into this layout.
-"""
+"""MCAP readers for the layout in docs/reference/recording/foxglove_recording_format.md."""
 
 from __future__ import annotations
 
 import json
 import math
 from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, NamedTuple, TypedDict
 
 import cv2
 import numpy as np
@@ -23,6 +15,7 @@ from mcap.reader import make_reader
 from mcap.records import Schema
 from mcap_protobuf.decoder import DecoderFactory as _ProtobufDecoderFactory
 
+_H264_IDR_NAL_TYPE = 5
 DIAGNOSTICS_TOPIC = "/diagnostics"
 DIAGNOSTICS_TOPIC_PREFIX = "/diagnostics/"
 BLOB_DETECTIONS_TOPIC = "/blob_detections"
@@ -44,11 +37,7 @@ _NS = 1_000_000_000
 
 
 class MessageBytes(bytes):
-    """Raw message payload tagged with how to decode it.
-
-    ``iter_messages`` yields these; the tag is what lets one ``decode_*`` call serve both the
-    protobuf and the JSON channels.
-    """
+    """Raw message payload tagged with how to decode it."""
 
     encoding: str
     schema_name: str
@@ -72,9 +61,8 @@ def _require_current_format(data: bytes) -> None:
     if encoding in (ENCODING_PROTOBUF, ENCODING_JSON):
         return
     raise ValueError(
-        f"Message encoding {encoding or 'untagged'!r} is not readable: only the layout in "
-        "docs/foxglove_recording_format.md is supported. A recording from before the Foxglove "
-        "migration must be rewritten with scripts/convert_ros1_mcap.py first."
+        f"Message encoding {encoding or 'untagged'!r} is not readable; "
+        "convert old recordings with scripts/convert_ros1_mcap.py"
     )
 
 
@@ -82,18 +70,17 @@ def topic_of(data: bytes) -> str:
     return getattr(data, "topic", "")
 
 
-# Protobuf decoders keyed by schema name, filled from the schema records of every file read
-# through ``iter_messages``. Foxglove schema names are stable, so a decoder learned from one
-# recording serves any other.
 _PROTO_DECODERS: dict[str, Callable[[bytes], Any]] = {}
+
+
+def _decoder_from_fresh_factory(schema: Schema) -> Callable[[bytes], Any] | None:
+    return _ProtobufDecoderFactory().decoder_for("protobuf", schema)
 
 
 def _register_proto_schema(schema: Schema | None) -> None:
     if schema is None or schema.encoding != "protobuf" or schema.name in _PROTO_DECODERS:
         return
-    # One factory per schema: the factory caches decoders by the file-local schema id, which
-    # collides across files (id 1 is CompressedImage in one recording and RawImage in another).
-    decoder = _ProtobufDecoderFactory().decoder_for("protobuf", schema)
+    decoder = _decoder_from_fresh_factory(schema)
     if decoder is not None:
         _PROTO_DECODERS[schema.name] = decoder
 
@@ -110,11 +97,7 @@ def _proto(data: bytes) -> Any:
 
 
 def _expand_topics(reader: Any, topics: list[str] | None) -> list[str] | None:
-    """Map requested topics onto the channels a file has.
-
-    ``/diagnostics`` selects every per-module ``/diagnostics/<module>`` channel, so callers keep
-    one name.
-    """
+    """Map requested topics onto the channels the file has (/diagnostics expands per module)."""
     if topics is None:
         return None
     summary = reader.get_summary()
@@ -184,11 +167,6 @@ def read_active_profile(path: Path | str) -> str | None:
     return None
 
 
-# ---------------------------------------------------------------------------
-# Timestamps
-# ---------------------------------------------------------------------------
-
-
 def _proto_stamp_ns(stamp: Any) -> int:
     return int(stamp.seconds) * _NS + int(stamp.nanos)
 
@@ -199,11 +177,6 @@ def stamp_to_ns(stamp_seconds: float) -> int:
     nsec = int(round((stamp_seconds - sec) * 1e9))
     nsec = min(max(nsec, 0), _NS - 1)
     return sec * _NS + nsec
-
-
-# ---------------------------------------------------------------------------
-# Strings and JSON payloads
-# ---------------------------------------------------------------------------
 
 
 def decode_string(data: bytes) -> str:
@@ -223,14 +196,7 @@ class FrameMeta:
 
 
 def decode_frame_meta(data: bytes) -> FrameMeta:
-    """``/camera/frame_meta``. ``image_stamp_ns`` is a decimal string on the wire (it is above
-    2^53); the legacy bare-number form is accepted too.
-
-    Recordings written before video moved into the MCAP carry ``svo_frame_index`` and ``svo_path``
-    instead. The index reads back as ``video_frame_index``, which is what it always was: the
-    ordinal of the frame in whatever video stream the run was writing. The path is dropped, since
-    with one file there is no second file to join to.
-    """
+    """Decode a `/camera/frame_meta` message."""
     payload = decode_json(data)
     index = payload.get("video_frame_index", payload.get("svo_frame_index", -1))
     return FrameMeta(
@@ -239,18 +205,16 @@ def decode_frame_meta(data: bytes) -> FrameMeta:
     )
 
 
-# ---------------------------------------------------------------------------
-# Diagnostics
-# ---------------------------------------------------------------------------
+class DiagnosticStatus(TypedDict):
+    level: int
+    name: str
+    message: str
+    hardware_id: str
+    values: dict[str, Any]
 
 
-def decode_diagnostic_array(data: bytes) -> list[dict]:
-    """One dict per diagnostic status: ``{level, name, message, hardware_id, values}``.
-
-    For a ``/diagnostics/<module>`` JSON message ``hardware_id`` is the module (from the topic),
-    ``name`` is the section key and ``values`` are typed. Held sections, which repeat values
-    logged before this message, are skipped, so each logged value is read once.
-    """
+def decode_diagnostic_array(data: bytes) -> list[DiagnosticStatus]:
+    """One status per diagnostic section that is not held."""
     topic = topic_of(data)
     module = (
         topic[len(DIAGNOSTICS_TOPIC_PREFIX) :] if topic.startswith(DIAGNOSTICS_TOPIC_PREFIX) else ""
@@ -269,11 +233,6 @@ def decode_diagnostic_array(data: bytes) -> list[dict]:
     ]
 
 
-# ---------------------------------------------------------------------------
-# Compressed images
-# ---------------------------------------------------------------------------
-
-
 @dataclass
 class CompressedImage:
     stamp_ns: int
@@ -283,11 +242,7 @@ class CompressedImage:
 
 
 def decode_image_stamp_ns(data: bytes) -> int:
-    """Only the header stamp of a compressed image (no JPEG decode).
-
-    The recorded log_time is wall clock; the header stamp is the frame stamp. Use this to align
-    images with detections without decoding every frame.
-    """
+    """Only the header stamp of a compressed image, without JPEG decode."""
     _require_current_format(data)
     return _proto_stamp_ns(_proto(data).timestamp)
 
@@ -299,9 +254,15 @@ def decode_compressed_image_bytes(data: bytes) -> tuple[int, str, str, bytes]:
     return _proto_stamp_ns(msg.timestamp), str(msg.frame_id), str(msg.format), bytes(msg.data)
 
 
-def decode_raw_image_bytes(data: bytes) -> tuple[int, str, np.ndarray, str]:
-    """(stamp_ns, frame_id, HxWxC uint8 array, encoding) of a ``foxglove.RawImage``. Only 8-bit
-    encodings are supported."""
+class RawImageFrame(NamedTuple):
+    stamp_ns: int
+    frame_id: str
+    pixels: np.ndarray
+    encoding: str
+
+
+def decode_raw_image_bytes(data: bytes) -> RawImageFrame:
+    """Decode a ``foxglove.RawImage``."""
     _require_current_format(data)
     msg = _proto(data)
     height, width, step = int(msg.height), int(msg.width), int(msg.step)
@@ -310,7 +271,7 @@ def decode_raw_image_bytes(data: bytes) -> tuple[int, str, np.ndarray, str]:
     frame = np.frombuffer(bytes(msg.data), dtype=np.uint8).reshape(height, step)[
         :, : width * channels
     ]
-    return (
+    return RawImageFrame(
         _proto_stamp_ns(msg.timestamp),
         str(msg.frame_id),
         frame.reshape(height, width, channels),
@@ -325,11 +286,6 @@ def decode_compressed_image(data: bytes) -> CompressedImage:
     if image is None:
         raise ValueError(f"Failed to decode compressed image (format={fmt!r})")
     return CompressedImage(stamp_ns=stamp_ns, frame_id=frame_id, format=fmt, image=image)
-
-
-# ---------------------------------------------------------------------------
-# Compressed video
-# ---------------------------------------------------------------------------
 
 
 @dataclass
@@ -347,28 +303,32 @@ def decode_compressed_video_bytes(data: bytes) -> tuple[int, str, str, bytes]:
     return _proto_stamp_ns(msg.timestamp), str(msg.frame_id), str(msg.format), bytes(msg.data)
 
 
+def _contains_idr(access_unit: bytes) -> bool:
+    start = access_unit.find(b"\x00\x00\x01")
+    while 0 <= start < len(access_unit) - 3:
+        if access_unit[start + 3] & 0x1F == _H264_IDR_NAL_TYPE:
+            return True
+        start = access_unit.find(b"\x00\x00\x01", start + 3)
+    return False
+
+
 class VideoStreamDecoder:
-    """Decodes ``/camera/video`` into BGR frames.
-
-    Stateful where ``cv2.imdecode`` was not: H.264 frames reference the ones before them, so the
-    decoder holds one context per file and has to be fed in stream order. Every caller already
-    iterates a whole recording in order. Seeking means starting from a keyframe, never from the
-    middle of a GOP.
-
-    The C++ encoder writes with ``max_b_frames = 0``, so decode order equals capture order and the
-    nth frame out is the nth frame captured. ``export_camera_transforms.py`` matches dataset images
-    by position in the stream and depends on that.
-    """
+    """Decodes ``/camera/video`` into BGR frames, fed in stream order from an IDR."""
 
     def __init__(self) -> None:
         import av
 
         self._codec = av.CodecContext.create("h264", "r")
+        self._started = False
 
     def decode(self, packet_bytes: bytes) -> list[np.ndarray]:
         """BGR frames produced by one access unit. Usually one; empty while the decoder primes."""
         import av
 
+        if not self._started:
+            if not _contains_idr(packet_bytes):
+                raise ValueError("video stream must start on an IDR access unit")
+            self._started = True
         packets = [av.packet.Packet(packet_bytes)]
         frames = []
         for packet in packets:
@@ -397,12 +357,7 @@ def iter_video_frames(path: Path | str) -> Iterator[tuple[int, np.ndarray]]:
 def iter_camera_frames(
     path: Path | str, prefer_video: bool = True
 ) -> Iterator[tuple[int, np.ndarray]]:
-    """Frames from whichever camera topic the recording carries.
-
-    A label run records ``/camera/image`` because its config clears ``ignored_topics``; an ordinary
-    match recording carries ``/camera/video`` and no JPEG at all. Tools that used to need
-    ``scripts/combine_mcap_svo.py`` to reach match frames can point straight at the recording.
-    """
+    """Frames from whichever camera topic the recording carries."""
     topics = recording_topics(path)
     if prefer_video and CAMERA_VIDEO_TOPIC in topics:
         yield from iter_video_frames(path)
@@ -417,11 +372,6 @@ def iter_camera_frames(
         yield image.stamp_ns, image.image
 
 
-# ---------------------------------------------------------------------------
-# Camera calibration
-# ---------------------------------------------------------------------------
-
-
 @dataclass
 class CameraInfo:
     stamp_ns: int
@@ -430,9 +380,20 @@ class CameraInfo:
     height: int
     distortion_model: str
     distortion: np.ndarray
-    intrinsics: np.ndarray  # 3x3 K
-    projection: np.ndarray  # 3x4 P
-    rectification: np.ndarray = field(default_factory=lambda: np.eye(3))  # 3x3 R
+    intrinsics: np.ndarray
+    projection: np.ndarray
+    rectification: np.ndarray = field(default_factory=lambda: np.eye(3))
+
+    def __post_init__(self) -> None:
+        for name, shape in (
+            ("intrinsics", (3, 3)),
+            ("projection", (3, 4)),
+            ("rectification", (3, 3)),
+        ):
+            if getattr(self, name).shape != shape:
+                raise ValueError(
+                    f"CameraInfo.{name} must be {shape}, got {getattr(self, name).shape}"
+                )
 
 
 def decode_camera_info(data: bytes) -> CameraInfo:
@@ -454,17 +415,12 @@ def decode_camera_info(data: bytes) -> CameraInfo:
     )
 
 
-# ---------------------------------------------------------------------------
-# Frame transforms
-# ---------------------------------------------------------------------------
-
-
 @dataclass
 class Transform:
     stamp_ns: int
     parent_frame_id: str
     child_frame_id: str
-    matrix: np.ndarray  # 4x4 homogeneous, maps points in child into parent
+    parent_from_child: np.ndarray
 
     @property
     def key(self) -> tuple[str, str]:
@@ -499,7 +455,7 @@ def decode_tf_message(data: bytes) -> list[Transform]:
             stamp_ns=_proto_stamp_ns(tf.timestamp),
             parent_frame_id=str(tf.parent_frame_id),
             child_frame_id=str(tf.child_frame_id),
-            matrix=_transform_matrix(
+            parent_from_child=_transform_matrix(
                 tf.translation.x,
                 tf.translation.y,
                 tf.translation.z,
@@ -511,11 +467,6 @@ def decode_tf_message(data: bytes) -> list[Transform]:
         )
         for tf in msg.transforms
     ]
-
-
-# ---------------------------------------------------------------------------
-# Detections
-# ---------------------------------------------------------------------------
 
 
 @dataclass
@@ -580,10 +531,6 @@ def read_detections(path: Path | str, topic: str = BLOB_DETECTIONS_TOPIC) -> lis
     return [decode_detections(data) for _topic, _ts, data in iter_messages(path, [topic])]
 
 
-# ---------------------------------------------------------------------------
-# Point clouds
-# ---------------------------------------------------------------------------
-
 _POINT_FIELD_DTYPES = {
     1: np.uint8,
     2: np.int8,
@@ -618,15 +565,35 @@ def decode_point_cloud(data: bytes) -> np.ndarray:
     return np.stack(columns, axis=1)
 
 
-# ---------------------------------------------------------------------------
-# Scene updates (and legacy marker arrays mapped onto the same shape)
-# ---------------------------------------------------------------------------
+class _NamedEnum(str, Enum):
+    def __str__(self) -> str:
+        return str(self.value)
+
+
+class LineType(_NamedEnum):
+    LINE_STRIP = "LINE_STRIP"
+    LINE_LOOP = "LINE_LOOP"
+    LINE_LIST = "LINE_LIST"
+
+
+class DeletionType(_NamedEnum):
+    MATCHING_ID = "MATCHING_ID"
+    ALL = "ALL"
+
+
+class LogLevel(_NamedEnum):
+    UNKNOWN = "UNKNOWN"
+    DEBUG = "DEBUG"
+    INFO = "INFO"
+    WARN = "WARN"
+    ERROR = "ERROR"
+    FATAL = "FATAL"
 
 
 @dataclass
 class Pose:
     position: tuple[float, float, float] = (0.0, 0.0, 0.0)
-    orientation: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 1.0)  # x, y, z, w
+    orientation_xyzw: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 1.0)
 
 
 @dataclass
@@ -639,7 +606,7 @@ class Color:
 
 @dataclass
 class LinePrimitive:
-    type: str  # LINE_STRIP, LINE_LOOP, LINE_LIST
+    type: LineType
     pose: Pose
     thickness: float
     scale_invariant: bool
@@ -711,7 +678,7 @@ class SceneEntity:
 
 @dataclass
 class SceneEntityDeletion:
-    type: str  # MATCHING_ID or ALL
+    type: DeletionType
     id: str
     stamp_ns: int
 
@@ -722,14 +689,14 @@ class SceneUpdate:
     deletions: list[SceneEntityDeletion] = field(default_factory=list)
 
 
-_LINE_TYPES = {0: "LINE_STRIP", 1: "LINE_LOOP", 2: "LINE_LIST"}
-_DELETION_TYPES = {0: "MATCHING_ID", 1: "ALL"}
+_LINE_TYPES = {0: LineType.LINE_STRIP, 1: LineType.LINE_LOOP, 2: LineType.LINE_LIST}
+_DELETION_TYPES = {0: DeletionType.MATCHING_ID, 1: DeletionType.ALL}
 
 
 def _proto_pose(pose: Any) -> Pose:
     return Pose(
         position=(pose.position.x, pose.position.y, pose.position.z),
-        orientation=(
+        orientation_xyzw=(
             pose.orientation.x,
             pose.orientation.y,
             pose.orientation.z,
@@ -753,7 +720,7 @@ def _proto_entity(e: Any) -> SceneEntity:
     for line in e.lines:
         entity.lines.append(
             LinePrimitive(
-                type=_LINE_TYPES.get(int(line.type), "LINE_STRIP"),
+                type=_LINE_TYPES.get(int(line.type), LineType.LINE_STRIP),
                 pose=_proto_pose(line.pose),
                 thickness=float(line.thickness),
                 scale_invariant=bool(line.scale_invariant),
@@ -812,7 +779,7 @@ def decode_scene_update(data: bytes) -> SceneUpdate:
     for d in msg.deletions:
         update.deletions.append(
             SceneEntityDeletion(
-                type=_DELETION_TYPES.get(int(d.type), "MATCHING_ID"),
+                type=_DELETION_TYPES.get(int(d.type), DeletionType.MATCHING_ID),
                 id=str(d.id),
                 stamp_ns=_proto_stamp_ns(d.timestamp),
             )
@@ -820,22 +787,24 @@ def decode_scene_update(data: bytes) -> SceneUpdate:
     return update
 
 
-# ---------------------------------------------------------------------------
-# Logs
-# ---------------------------------------------------------------------------
-
-
 @dataclass
 class LogMessage:
     stamp_ns: int
-    level: str  # DEBUG, INFO, WARN, ERROR, FATAL
+    level: LogLevel
     name: str
     message: str
     file: str
     line: int
 
 
-_FOXGLOVE_LOG_LEVELS = {0: "UNKNOWN", 1: "DEBUG", 2: "INFO", 3: "WARN", 4: "ERROR", 5: "FATAL"}
+_FOXGLOVE_LOG_LEVELS = {
+    0: LogLevel.UNKNOWN,
+    1: LogLevel.DEBUG,
+    2: LogLevel.INFO,
+    3: LogLevel.WARN,
+    4: LogLevel.ERROR,
+    5: LogLevel.FATAL,
+}
 
 
 def decode_log(data: bytes) -> LogMessage:
@@ -844,7 +813,7 @@ def decode_log(data: bytes) -> LogMessage:
     msg = _proto(data)
     return LogMessage(
         stamp_ns=_proto_stamp_ns(msg.timestamp),
-        level=_FOXGLOVE_LOG_LEVELS.get(int(msg.level), "UNKNOWN"),
+        level=_FOXGLOVE_LOG_LEVELS.get(int(msg.level), LogLevel.UNKNOWN),
         name=str(msg.name),
         message=str(msg.message),
         file=str(msg.file),
@@ -852,20 +821,10 @@ def decode_log(data: bytes) -> LogMessage:
     )
 
 
-# ---------------------------------------------------------------------------
-# Stamp alignment
-# ---------------------------------------------------------------------------
-
-
 def match_stamps(
     reference_ns: list[int], candidate_ns: list[int], tolerance_ns: int = 1_000_000
 ) -> dict[int, int]:
-    """Match each reference stamp to the nearest candidate stamp within tolerance.
-
-    Playback replays of the same SVO produce identical frame stamps, but the stamp reaches
-    different topics through different double->ns conversions, so allow a small tolerance
-    (default 1 ms; frames are >15 ms apart). Returns {reference_stamp: candidate_stamp}.
-    """
+    """Match each reference stamp to the nearest candidate stamp within tolerance."""
     matches: dict[int, int] = {}
     if not reference_ns or not candidate_ns:
         return matches

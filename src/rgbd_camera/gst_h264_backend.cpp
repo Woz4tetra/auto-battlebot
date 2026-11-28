@@ -1,7 +1,3 @@
-// H.264 through GStreamer. nvv4l2h264enc is the Jetson's hardware encoder, which FFmpeg cannot
-// reach on stock L4T. x264enc is the software encoder for the dashboard preview on a Jetson with no
-// NVENC (the Orin Nano), where NVIDIA's FFmpeg build has no libx264. Built only when pkg-config
-// finds gstreamer-app-1.0 (AUTO_BATTLEBOT_HAVE_GSTREAMER).
 #include <gst/app/gstappsink.h>
 #include <gst/app/gstappsrc.h>
 #include <gst/gst.h>
@@ -21,9 +17,6 @@ namespace auto_battlebot {
 namespace {
 constexpr const char *kNvv4l2Factory = "nvv4l2h264enc";
 constexpr const char *kX264Factory = "x264enc";
-/** Frames appsrc may hold. Past it encode() waits up to kStallTimeout for the pipeline, then
- *  drops: VideoEncoder's own queue absorbs bursts, and a push into a stalled pipeline must not
- *  hang stop(). The pipeline holds 1920x1200 at 60 fps on the ZED Box, so this is a stall guard. */
 constexpr guint64 kMaxQueuedFrames = 2;
 constexpr auto kStallTimeout = std::chrono::milliseconds(1000);
 constexpr GstClockTime kFinishTimeout = 2 * GST_SECOND;
@@ -51,8 +44,6 @@ GstElement *make_element(const char *factory, const char *name) {
     return element;
 }
 
-/** The appsrc format. For nvvidconv, BGR is converted to BGRA in encode(): it has no 3-channel
- *  input. videoconvert takes BGR as is. */
 const char *gst_format_name(VideoInputFormat format, bool hardware) {
     switch (format) {
         case VideoInputFormat::UYVY:
@@ -86,8 +77,6 @@ bool gst_element_installed(const char *factory_name) {
 
 class GstH264Backend : public H264Backend {
    public:
-    /** `factory` is kNvv4l2Factory (NVMM through nvvidconv) or kX264Factory (I420 through
-     *  videoconvert). */
     GstH264Backend(const char *factory, PacketSink sink)
         : name_(factory), hardware_(name_ == kNvv4l2Factory), sink_(std::move(sink)) {}
     ~GstH264Backend() override { teardown(); }
@@ -108,13 +97,8 @@ class GstH264Backend : public H264Backend {
             return false;
         }
         appsrc_ = GST_APP_SRC(source);
-        // The pipeline owns the elements from here; teardown() releases them with it.
         gst_bin_add_many(GST_BIN(pipeline_), source, convert, encoder, parse, sink, nullptr);
         encoder_ = encoder;
-        // The keyframe request fires from a probe on the encoder's input as the requested frame
-        // arrives, so it lands on that frame however many frames appsrc held ahead of it.
-        // nvv4l2h264enc ignores the force-key-unit event and takes its force-IDR action instead;
-        // x264enc takes the event.
         GstPad *encoder_input = gst_element_get_static_pad(encoder, "sink");
         gst_pad_add_probe(encoder_input, GST_PAD_PROBE_TYPE_BUFFER,
                           &GstH264Backend::on_encoder_input, this, nullptr);
@@ -125,8 +109,6 @@ class GstH264Backend : public H264Backend {
             gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, format, "width", G_TYPE_INT,
                                 options_.width, "height", G_TYPE_INT, options_.height, "framerate",
                                 GST_TYPE_FRACTION, options_.fps, 1, nullptr);
-        // Not blocking: encode() runs on VideoEncoder's thread, and a push that waits on a stalled
-        // pipeline would hang stop(). encode() drops instead, and VideoEncoder counts it.
         g_object_set(source, "caps", raw, "is-live", TRUE, "format", GST_FORMAT_TIME, "block",
                      FALSE, "do-timestamp", FALSE, nullptr);
         gst_caps_unref(raw);
@@ -134,13 +116,9 @@ class GstH264Backend : public H264Backend {
         if (hardware_) {
             g_object_set(encoder, "bitrate", static_cast<guint>(options_.bitrate), "iframeinterval",
                          static_cast<guint>(options_.keyframe_interval), "idrinterval",
-                         static_cast<guint>(options_.keyframe_interval),
-                         // SPS/PPS in band ahead of every IDR: CompressedVideo needs it, and it is
-                         // what makes a mid-file seek decode.
-                         "insert-sps-pps", TRUE, "num-B-Frames", 0u, "maxperf-enable", TRUE,
-                         nullptr);
+                         static_cast<guint>(options_.keyframe_interval), "insert-sps-pps", TRUE,
+                         "num-B-Frames", 0u, "maxperf-enable", TRUE, nullptr);
         } else {
-            // The preview shares the CPU with perception: the cheapest preset, on one core.
             gst_util_set_object_arg(G_OBJECT(encoder), "tune", "zerolatency");
             gst_util_set_object_arg(G_OBJECT(encoder), "speed-preset",
                                     options_.software_preview ? "ultrafast" : "veryfast");
@@ -148,7 +126,6 @@ class GstH264Backend : public H264Backend {
                          "key-int-max", static_cast<guint>(options_.keyframe_interval), "bframes",
                          0u, "threads", options_.software_preview ? 1u : 0u, "byte-stream", TRUE,
                          nullptr);
-            // x264enc writes SPS/PPS once; h264parse repeats them ahead of every IDR.
             g_object_set(parse, "config-interval", -1, nullptr);
         }
 
@@ -173,15 +150,10 @@ class GstH264Backend : public H264Backend {
             return false;
         }
 
-        // Messages are only read in finish(). Anything else would pile up on the bus for hours.
         GstBus *bus = gst_element_get_bus(pipeline_);
         gst_bus_set_sync_handler(bus, &GstH264Backend::on_bus_message, nullptr, nullptr);
         gst_object_unref(bus);
 
-        // nvv4l2h264enc opens /dev/v4l2-nvenc on the way to READY, so a box without the encoder
-        // block fails here, before the first frame. Never wait on get_state: a live appsrc with
-        // no frames yet does not preroll, so the wait always ran to its timeout, and that blocked
-        // the runner (recording toggle) or the publisher (preview subscribe) for 2 s each time.
         if (gst_element_set_state(pipeline_, GST_STATE_READY) == GST_STATE_CHANGE_FAILURE ||
             gst_element_set_state(pipeline_, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE) {
             spdlog::warn("[VideoEncoder] The {} pipeline did not start", name_);
@@ -216,11 +188,9 @@ class GstH264Backend : public H264Backend {
             gst_util_uint64_scale(static_cast<guint64>(pts), GST_SECOND, options_.fps);
         if (force_keyframe) {
             std::lock_guard<std::mutex> lock(force_mutex_);
-            force_idr_at_.insert(timestamp);
+            pending_idr_timestamps_.insert(timestamp);
         }
 
-        // The buffer borrows the Mat's pixels and frees the Mat when the encoder is done with it,
-        // so the frame VideoEncoder already copied once is not copied again.
         auto *owner = new cv::Mat(std::move(image));
         const gsize size = owner->total() * owner->elemSize();
         GstBuffer *buffer =
@@ -259,13 +229,11 @@ class GstH264Backend : public H264Backend {
         bool force = false;
         {
             std::lock_guard<std::mutex> lock(self->force_mutex_);
-            force = self->force_idr_at_.erase(timestamp) > 0;
+            force = self->pending_idr_timestamps_.erase(timestamp) > 0;
         }
         if (force && self->hardware_) {
             g_signal_emit_by_name(self->encoder_, "force-IDR");
         } else if (force) {
-            // gst_video_event_new_downstream_force_key_unit() without linking gstreamer-video:
-            // the structure is the event. No running time means the next frame, which is this one.
             GstStructure *request = gst_structure_new(
                 "GstForceKeyUnit", "timestamp", G_TYPE_UINT64, GST_CLOCK_TIME_NONE, "stream-time",
                 G_TYPE_UINT64, GST_CLOCK_TIME_NONE, "running-time", G_TYPE_UINT64,
@@ -285,10 +253,6 @@ class GstH264Backend : public H264Backend {
         GstBuffer *buffer = gst_sample_get_buffer(sample);
         GstMapInfo map;
         if (buffer != nullptr && gst_buffer_map(buffer, &map, GST_MAP_READ)) {
-            // Running time, not the raw PTS: x264enc (a GstVideoEncoder) shifts its output PTS
-            // and segment by 1000 hours to keep DTS positive, and VideoEncoder drops a packet
-            // whose ordinal matches no frame it queued. nvv4l2h264enc does not shift, and there
-            // the two are equal.
             const GstClockTime running_time = gst_segment_to_running_time(
                 gst_sample_get_segment(sample), GST_FORMAT_TIME, GST_BUFFER_PTS(buffer));
             const auto pts = static_cast<int64_t>(gst_util_uint64_scale_round(
@@ -347,11 +311,9 @@ class GstH264Backend : public H264Backend {
     VideoEncoderOptions options_;
     GstElement *pipeline_ = nullptr;
     GstAppSrc *appsrc_ = nullptr;
-    /** Owned by pipeline_. */
     GstElement *encoder_ = nullptr;
     std::mutex force_mutex_;
-    /** Buffer timestamps whose frame must come out as an IDR. */
-    std::set<GstClockTime> force_idr_at_;
+    std::set<GstClockTime> pending_idr_timestamps_;
     guint64 frame_bytes_ = 0;
 };
 

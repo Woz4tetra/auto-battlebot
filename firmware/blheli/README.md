@@ -12,9 +12,11 @@ settings model, disassembly, and a keyboard sweep of every slider in its UI.
   the diagnostics page's ESC SETTINGS panel (`web/esc.js`, `web/esc_panel.js`)
 - Page field table: `firmware/mr_stabs_mk2/web/esc_layout.json`, written by
   `firmware/blheli/export_layout.py` from `layout.py` (a test fails while they differ)
-- Tests: `tests/python/test_blheli32.py`, against pages read from the robot
+- Tests: `auto_battlebot/blheli32/tests/test_blheli32.py`, against pages read from the robot
 - Captured pages the tests read: `firmware/blheli/captures/` (other `.bin` dumps there are
   gitignored)
+- `BLHELISUITE_ESC1` in `auto_battlebot/blheli32/tests/test_blheli32.py` is what BLHeliSuite32xl showed for ESC 1 after Read Setup on 2026-10-23.
+- `FakePassthrough` in `auto_battlebot/blheli32/tests/test_blheli32.py` answers 4-way requests from the captured ESC 1 data. It re-encrypts every read with fresh nonces, as the real ESC does. `drop_writes` acknowledges writes without storing them, like the dry-run passthrough build.
 - Backups made with the CLI: `firmware/blheli/backups/` (gitignored, local to each machine)
 
 ## Usage
@@ -63,7 +65,7 @@ tuning mode, and `GET /esc/status` reports it. The relay answers `InterfaceGetNa
 every `DevicePageErase` and `DeviceEraseAll`.
 
 The relay differs from the passthrough where the robot showed it had to (2026-10-23, details in
-`docs/plans/esc_settings_dashboard_plan.md`, "Bench findings"):
+`docs/plans/esc_settings_dashboard_plan.md` (deleted 2026-11-18, in git history), "Bench findings"):
 
 - Tuning mode stops DShot and holds both lines high, and that alone puts the ESCs in their
   bootloader. `DeviceReset` therefore only selects the ESC. A real restart (the passthrough's
@@ -310,10 +312,167 @@ a match recording, or a driver note. Read-back-and-restore tests do not count.
 | 2026-10-23 | 0 (right) | `music_notes` | `A5 1/1 A5 1/1 A5 1/1` → `F5 1/8 A5 1/8 C6 1/8 F6 1/2` | A nicer startup tune: F major, played with ESC 1 as a chord | Written and verified through the page over the USB dashboard; a CLI read differed from `backups/esc0_2026-10-23_205816.json` in payload bytes 144-147 only. Not yet heard after a power cycle |
 | 2026-10-23 | 1 (left) | `music_notes` | `D5 1/1 D5 1/1 D5 1/1` → `C5 1/8 F5 1/8 A5 1/8 C6 1/2` | Harmony under ESC 0's tune | Same, against `backups/esc1_2026-10-23_205816.json` |
 
+## Python module notes
+
+Notes on the modules under `auto_battlebot/blheli32/`.
+
+### `blheli32/cipher.py`
+
+BLHeli_32 settings page encryption.
+
+The ESC stores its 256-byte settings page at 0xF800 and returns it encrypted over the bootloader.
+Each 8-byte block is XTEA (32 rounds) with a tweak added into every round key: the page base
+BLHeliSuite passes (0xF800 on 64 KB parts, 0x7C00 on 32 KB parts) plus 8 per block. The key is
+BLHeliSuite32xl 1.0.4.4's, at VA 0xdd4e2c in the Linux binary.
+
+A decrypted block is a 2-byte nonce and 6 payload bytes. The ESC draws a fresh nonce for every
+block on every read, so two reads of the same settings never match as ciphertext. The nonce
+carries no check: a wrong key shows up as a payload whose firmware and layout bytes are wrong
+(layout.check_layout), and transport errors are caught by the 4-way CRC. 32 blocks carry 192
+payload bytes, which is the settings record `layout.py` describes.
+
+### `blheli32/esc.py`
+
+Read and write BLHeli_32 settings through the 4-way passthrough.
+
+The read sequence is BLHeliSuite32xl's, from a usbmon capture: per ESC, DeviceReset(n),
+DeviceInitFlash(n), read 256 bytes at 0xF800 (settings), 16 at 0xFA00 (input frame counters),
+16 at 0xFD90, then DeviceReset(n) to release it.
+
+Write Setup, from a capture against a passthrough that acknowledged writes without forwarding
+them: DeviceReset(n), DeviceInitFlash(n), read the three regions, one DeviceWrite of the
+256-byte encrypted page at 0xF800 (no DevicePageErase; the bootloader erases), read the three
+regions back to verify, DeviceReset(n). Every payload byte BLHeliSuite does not edit, reserved
+ones included, is written back exactly as read.
+
+#### `EscSnapshot`
+
+0xFA00 stats: byte 3 is the detected input protocol (5 on DShot; other codes unmapped),
+then good and bad input frame counters as little-endian u32.
+
+### `blheli32/fourway.py`
+
+BLHeli 4-way interface client over a serial passthrough (firmware/BlHeli-Passthrough).
+
+Framing, from the passthrough's Check_4Way and a usbmon capture of BLHeliSuite32xl 1.0.4.4:
+
+    request:  0x2F cmd addr_hi addr_lo n params[n or 256] crc_hi crc_lo
+    response: 0x2E cmd addr_hi addr_lo n params[n or 256] ack crc_hi crc_lo
+
+n = 0 means 256 bytes. CRC is CRC16-XMODEM over everything before it. The serial link first
+switches from MSP to 4-way with MSP_SET_4WAY_IF (0xF5), as BLHeliSuite does. The Mk2 robot's
+tuning-mode relay (http_port.HttpPort) speaks 4-way only, so it skips that step.
+
+### `blheli32/http_port.py`
+
+4-way transport over the Mk2 robot's ESC tuning mode (firmware/mr_stabs_mk2, /esc/ routes).
+
+HttpPort satisfies fourway.SerialPort, so esc.Session runs over WiFi unchanged: write() posts one
+4-way request frame and waits for the robot to relay it, and read() serves the response bytes.
+Pass msp=False to Session; the relay speaks 4-way from the start.
+
+    POST /esc/tuning  enter=1|0      enter or leave tuning mode (409 while armed)
+    GET  /esc/status                 {"state": "combat"|"tuning"|"exiting", "error": ...}
+    POST /esc/4way    frame=<hex>    queue one request frame -> {"id": n}
+    GET  /esc/4way                   {"id": n, "state": "none"|"pending"|"done", "frame": <hex>}
+
+### `blheli32/layout.py`
+
+BLHeli_32 settings record: the 192-byte payload of the 0xF800 page, firmware 32.x layout 48.
+
+Offsets follow BLHeliSuite32xl 1.0.4.4's `Eep_*` record order, checked against two decrypted
+Flycolor Raptor 5 pages (firmware/blheli/captures/). Encodings come from stepping every
+BLHeliSuite slider and reading back its model byte and label (firmware/blheli/README.md).
+`verified=False` marks fields whose offset or encoding has not been confirmed on hardware.
+
+#### `NOTE_NAMES`
+
+Startup music. One byte per note: bits 7-6 length (0 = 1/8, 1 = 1/4, 2 = 1/2, 3 = 1/1),
+bits 5-0 = (octave - 4) * 16 + semitone. 0xFF ends the list. Decoded from BLHeliSuite's
+Write Setup for "C5 1/8 C#5 1/4 D6 1/2 C4 1/2 B5 1/1 A5 1/8" -> 10 51 A2 80 DB 19.
+
 ## Next steps
 
 1. Power-cycle the pack and listen for the F major tune from both ESCs together. On 2026-10-23
    ESC 0 had played its earlier `A5 1/1 A5 1/1 A5 1/1`, so the running firmware does pick up
    written settings; ESC 1's tune has not been heard yet. Startup beep volume is 40 on ESC 0 and
    254 on ESC 1, so the right ESC's half of the chord will be quiet until those match.
-2. Run the WiFi relay's bench checklist in `docs/plans/esc_settings_dashboard_plan.md` (step 2).
+2. Run the WiFi relay's bench checklist in `docs/plans/esc_settings_dashboard_plan.md` (deleted 2026-11-18, in git history) (step 2).
+
+## Notes moved from code comments
+
+### tuning mode over WiFi
+
+- `mr_stabs_mk2/include/esc_config.h`: ESC tuning mode. Stops DShot, hands both ESC signal wires to the BLHeli bootloader link, and relays 4-way frames posted over HTTP. The robot never decodes settings: the diagnostics page and firmware/blheli/blheli32.py --url do. ESC indices follow the passthrough: 0 = A2, the right ESC; 1 = A3, the left ESC.
+- `mr_stabs_mk2/lib/blheli_boot/blheli_boot.cpp`: Tuning mode owns the pins; leaving it is POST /esc/tuning.
+- `mr_stabs_mk2/src/diagnostics_server.cpp`: The 4-way relay for tuning mode. The loop runs one frame at a time: POST queues it and returns an id, GET reports it pending or done.
+- `mr_stabs_mk2/web/esc_panel.js`: backupJson decodes the settings; a page from another layout gets an empty decode instead.
+- `mr_stabs_mk2/web/esc_panel.js`: Show what the ESC holds now; the edits stay in the form.
+
+### tuning mode
+
+- `mr_stabs_mk2/lib/DShot/DShot.h`: Uninstalls both RMT channels and hands the pad back as a plain GPIO with nothing routed to it, so tuning mode can talk to the ESC bootloader on the same wire. begin() works again.
+- `mr_stabs_mk2/lib/blheli_boot/blheli_boot.cpp`: Tuning mode puts the ESCs in their bootloader by stopping DShot, so the handshake normally answers at once. If it does not, the ESC is restarted the passthrough's way and given REBOOT_SETTLE_MS of quiet high line before the handshake is tried again.
+- `mr_stabs_mk2/lib/blheli_boot/blheli_boot.cpp`: Betaflight's sequence: line low 300 ms, then high. No reply; drain whatever comes.
+- `mr_stabs_mk2/src/esc_config.cpp`: Drives both signal lines high. A BLHeli ESC that has lost its signal enters the bootloader only if the line reads high when it checks, so neither line is left floating on a pull-up.
+- `mr_stabs_mk2/src/esc_config.cpp`: Frames wait out SETTLE_MS: the ESCs need a quiet high line to enter the bootloader.
+
+### 4-way protocol
+
+- `mr_stabs_mk2/lib/blheli_boot/blheli_boot.cpp`: The passthrough's DeviceInitFlash handshake. It carries its own CRC, so it goes out raw.
+- `mr_stabs_mk2/lib/blheli_boot/blheli_boot.cpp`: The passthrough's InterfaceGetVersion, 20.0.05.
+- `mr_stabs_mk2/lib/blheli_boot/blheli_boot.cpp`: The passthrough's retry count for the steps of a write.
+- `mr_stabs_mk2/lib/blheli_boot/blheli_boot.cpp`: a read changes nothing, so it can repeat
+- `mr_stabs_mk2/lib/blheli_boot/blheli_boot.cpp`: Answered OK whatever the ESC says, as the passthrough does.
+- `mr_stabs_mk2/lib/blheli_boot/blheli_boot.h`: 4-way framing: request 2F cmd addr_hi addr_lo n params[n] crc_hi crc_lo, response 2E cmd addr_hi addr_lo n params[n] ack crc_hi crc_lo. n = 0 means 256. CRC16-XMODEM.
+
+### bootloader link
+
+- `mr_stabs_mk2/lib/blheli_boot/blheli_boot.cpp`: Data, CRC low and high, result. 256 bytes take 135 ms on the wire at 19200.
+- `mr_stabs_mk2/lib/blheli_boot/blheli_boot.h`: Bootloader link: 19200 8N1 half duplex on the signal wire, CRC16 poly 0xA001 (reflected, init 0), sent low byte first. Replies end in a result byte.
+- `mr_stabs_mk2/lib/blheli_boot/blheli_boot.h`: Reads until expect bytes have arrived (0: no length known), a 10 ms gap after the first byte, max bytes, or nothing at all for first_ms. Returns the count read.
+- `mr_stabs_mk2/src/esc_config.cpp`: The bootloader link on the ESC signal wires: 19200 8N1, half duplex, one wire per ESC. The passthrough (firmware/BlHeli-Passthrough/ESP32/ESC_Serial.cpp) bit-bangs this with EspSoftwareSerial. Inside this firmware that lost bits: 40 of 72 reads on 2026-10-23 needed a retry (bad CRCs, a 0x30 ack read as 0xfe), so the link uses UART2 instead. The GPIO matrix routes the UART's TX and RX to the selected ESC's pin, set open drain with the pull-up, so the ESC can pull the line low to answer. The receiver hears every byte sent, and receive() drops that echo.
+- `mr_stabs_mk2/src/esc_config.cpp`: Our own bytes come back first. 256 of them take 135 ms on the wire.
+- `mr_stabs_mk2/src/esc_config.cpp`: Park the receiver on a constant high input before the driver goes.
+- `mr_stabs_mk2/test/test_blheli_boot/test_blheli_boot.cpp`: n = 0 means 256 parameter bytes.
+
+### Transport
+
+- `mr_stabs_mk2/lib/blheli_boot/blheli_boot.h`: BLHeli 4-way interface server and BLHeli_32 bootloader client. Tuning mode relays 4-way request frames from HTTP (the diagnostics page, or firmware/blheli/blheli32.py --url) to the ESC signal wires. Ported from firmware/BlHeli-Passthrough/ESP32/4Way.cpp and ESC_Serial.cpp, minus MSP, with reads that end on the expected length instead of fixed delays, and with an address guard. Protocol and settings layout: firmware/blheli/README.md.
+- `mr_stabs_mk2/src/esc_config.cpp`: Anything still in the receiver belongs to an earlier exchange.
+- `mr_stabs_mk2/src/esc_config.cpp`: the next select() hands the pin back to the UART
+
+### Write path
+
+- `mr_stabs_mk2/lib/blheli_boot/blheli_boot.h`: The settings page is the only flash a write may touch. BLHeliSuite's Write Setup is one 256-byte DeviceWrite here and no page erase, so anything else is refused: a bad page can corrupt settings (restored from a backup) but never the ESC's application or bootloader.
+
+### captured bootloader exchanges
+
+- `mr_stabs_mk2/test/test_blheli_boot/test_blheli_boot.cpp`: Captured on the robot: a handshake answered while the ESC was booting, then a clean one.
+- `mr_stabs_mk2/test/test_blheli_boot/test_blheli_boot.cpp`: Captured on the robot: the address ack arrived as fe 30.
+
+### Stall protection row
+
+- `mr_stabs_mk2/test/test_motor_guard/test_motor_guard.cpp`: BLHeli restarts a reversed motor at a fraction of the commanded duty. The model alone overestimates; the shunt bound must keep the guard from cutting power.
+
+### General
+
+- `mr_stabs_mk2/web/esc.js`: XTEA, 32 rounds, with a tweak added into each round key term: 0xF800 + 8 per block. Each decrypted block is a 2-byte nonce and 6 payload bytes.
+- `mr_stabs_mk2/web/esc_panel.js`: Left to right as seen from behind the robot. ESC numbers follow the passthrough.
+
+### encryption
+
+- `mr_stabs_mk2/web/esc.js`: Random nonces per block, as BLHeliSuite's Write Setup sends.
+
+### captured ESC pages
+
+- `mr_stabs_mk2/web/esc.test.mjs`: What BLHeliSuite32xl showed for ESC 1 after Read Setup on 2026-10-23.
+- `mr_stabs_mk2/web/esc.test.mjs`: BLHeliSuite's own Write Setup with PWM low 16 / high 48 changed bytes 5 and 34 only.
+
+### dashboard ESC panel
+
+- `mr_stabs_mk2/web/esc_panel.js`: Every read and write lands here, in this browser only: nothing is stored on the robot, and nothing downloads until DOWNLOAD CURRENT or DOWNLOAD HISTORY. localStorage is per origin, so mr-stabs.local and 192.168.4.1 keep separate histories.
+
+### xlg log format section
+
+- `parse_blheli_log.py`: Extract length-prefixed text records from xlg binary data. The xlg format embeds strings after 0xFF delimiters as: FF [00|80] [00|FF] FF <4-byte LE length> <string bytes>

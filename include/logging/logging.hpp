@@ -1,23 +1,28 @@
 #pragma once
 
+#include <spdlog/async.h>
+#include <spdlog/spdlog.h>
+
+#include <chrono>
 #include <memory>
+#include <vector>
 
 namespace auto_battlebot {
 
 class McapRecorder;
 class VizSink;
 
-// Initialize spdlog with a stdout color sink and an MCAP sink writing foxglove.Log on /log.
-// Must be called before any spdlog::info/warn/error calls.
-/** Makes the default spdlog logger asynchronous, writing to the console and to /log in the
- *  recorder and live viz. Callers never block on a sink. */
-void setup_logging(std::shared_ptr<McapRecorder> recorder);
+std::shared_ptr<spdlog::logger> make_async_logger(
+    const std::vector<spdlog::sink_ptr>& sinks, std::shared_ptr<spdlog::details::thread_pool> pool);
 
-/** Flushes queued lines and swaps in a synchronous console logger. Call before main returns. */
+void setup_logging();
+
+void attach_log_recorder(std::shared_ptr<McapRecorder> recorder);
+
 void shutdown_logging();
 
-// Also stream /log to the viz relay so spdlog messages show up live in Foxglove's Log panel.
-// Call once the sink exists; earlier messages are only recorded.
+void flush_logging(std::chrono::milliseconds timeout = std::chrono::milliseconds(2000));
+
 void attach_log_viz_sink(std::shared_ptr<VizSink> sink);
 
 }  // namespace auto_battlebot

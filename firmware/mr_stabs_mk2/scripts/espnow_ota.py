@@ -1,13 +1,5 @@
 #!/usr/bin/env python3
-"""Flash mr_stabs_mk2 over ESP-NOW through the USB dongle.
-
-Run it on the machine the dongle is plugged into, normally the ZED Box (scripts/ota does that over
-ssh). The robot must be disarmed. The transfer is go-back-N over the 0x10-0x14 messages in
-docs/plans/espnow_link_plan.md, then the script waits for the rebooted robot to report the new
-image valid and checks its MD5.
-
-    venv/bin/python firmware/mr_stabs_mk2/scripts/espnow_ota.py firmware.bin --manage-service
-"""
+"""Flash mr_stabs_mk2 over ESP-NOW through the USB dongle."""
 
 from __future__ import annotations
 
@@ -21,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import serial
+from auto_battlebot.robot_link.esp32_serial import open_esp32_serial
 
 SERIAL_MAGIC = b"\x7b\xb0"
 MSG_OTA_BEGIN = 0x10
@@ -41,11 +34,14 @@ ERROR_NAMES = {
     6: "robot has no transfer in progress",
 }
 
-CHUNK = 240  # espnow_protocol::OTA_CHUNK_DATA
-WINDOW = 16  # chunks in flight past the last acknowledged offset
-PROGRESS_TIMEOUT_S = 0.5  # above a ~150 ms block erase, which stalls acknowledgements
+CHUNK = 240
+WINDOW_CHUNKS = 16
+PROGRESS_TIMEOUT_S = 0.5
+GOBACK_DEDUPE_S = 0.1
 MAX_TIMEOUTS = 10
-VALIDATE_TIMEOUT_S = 30.0  # reboot plus the robot's 10 s validation hold
+ROBOT_VALIDATION_HOLD_S = 10.0
+REBOOT_MARGIN_S = 20.0
+VALIDATE_TIMEOUT_S = ROBOT_VALIDATION_HOLD_S + REBOOT_MARGIN_S
 SERVICE = "auto-battlebot"
 
 
@@ -138,7 +134,7 @@ def begin_transfer(port: serial.Serial, reader: FrameReader, image: bytes, md5: 
 
 
 class Transfer:
-    """Go-back-N sender: at most WINDOW chunks past the robot's acknowledged offset."""
+    """Go-back-N sender: at most WINDOW_CHUNKS chunks past the robot's acknowledged offset."""
 
     def __init__(self, port: serial.Serial, reader: FrameReader, image: bytes) -> None:
         self.port = port
@@ -151,7 +147,7 @@ class Transfer:
         self.last_goback: tuple[int, float] = (-1, 0.0)
 
     def fill_window(self) -> None:
-        end = min(len(self.image), self.acked + WINDOW * CHUNK)
+        end = min(len(self.image), self.acked + WINDOW_CHUNKS * CHUNK)
         while self.send_offset < end:
             data = self.image[self.send_offset : self.send_offset + CHUNK]
             frame = encode_frame(MSG_OTA_CHUNK, struct.pack("<I", self.send_offset) + data)
@@ -166,11 +162,9 @@ class Transfer:
             self.last_progress = time.monotonic()
             self.timeouts = 0
         if status.next_offset < self.send_offset:
-            # The robot dropped a chunk. Every chunk behind it in flight draws the same answer, so
-            # only go back once per offset in a short window.
             now = time.monotonic()
             offset, when = self.last_goback
-            if offset != status.next_offset or now - when > 0.1:
+            if offset != status.next_offset or now - when > GOBACK_DEDUPE_S:
                 self.send_offset = status.next_offset
                 self.last_goback = (status.next_offset, now)
 
@@ -209,9 +203,8 @@ def finish_transfer(port: serial.Serial, reader: FrameReader, md5: bytes) -> Non
     status = wait_for_status(reader, VALIDATE_TIMEOUT_S, {OTA_VALIDATED})
     if status is None:
         raise OtaError(
-            f"no validation within {VALIDATE_TIMEOUT_S:.0f} s: the new image is installed but did "
-            "not report running for 10 s with the dongle in range. There is no rollback; if the "
-            "robot is not driving, recover over USB with scripts/upload."
+            f"no validation within {VALIDATE_TIMEOUT_S:.0f} s; the new image is installed, "
+            "recover over USB with scripts/upload if the robot is not driving"
         )
     if status.running_md5 != md5:
         raise OtaError(f"robot validated an image with md5 {status.running_md5.hex()}, not ours")
@@ -252,15 +245,8 @@ def main() -> int:
             print(f"stopping {SERVICE}")
             systemctl("stop")
             stopped = True
-        # DTR and RTS stay high, as Linux raises them on open. Setting them low one at a time
-        # passes through DTR low with RTS high, which resets an ESP32-S3 USB-Serial/JTAG port,
-        # and two resets within ~500 ms drop an Adafruit board into its TinyUF2 bootloader.
-        port = serial.Serial(timeout=0.01, exclusive=True)
-        port.port = args.port
-        port.baudrate = 921600
-        port.dtr = True
-        port.rts = True
-        with port:  # opens it
+        port = open_esp32_serial(args.port, 921600, timeout=0.01)
+        with port:
             flash(port, image)
     except OtaError as error:
         print(f"OTA failed: {error}", file=sys.stderr)

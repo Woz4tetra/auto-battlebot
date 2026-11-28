@@ -1,0 +1,7 @@
+[navigation]
+type = "MotionProfileNavigation"
+stop_distance_m = 0.15
+wall_reverse_distance_m = 0.25
+wall_heading_threshold_rad = 1.047
+wall_reverse_min_speed_mps = 1.09
+max_linear_speed_mps = 3.48

@@ -28,7 +28,6 @@ void FreeRoamMaskModelConfiguration::parse_fields(ConfigParser &parser) {
     parser.validate_no_extra_fields();
 }
 
-// Automatic registration of config types
 REGISTER_CONFIG(MaskModelConfiguration, NoopMaskModelConfiguration, "NoopMaskModel")
 REGISTER_CONFIG(MaskModelConfiguration, FixedMaskModelConfiguration, "FixedMaskModel")
 REGISTER_CONFIG(MaskModelConfiguration, FreeRoamMaskModelConfiguration, "FreeRoamMaskModel")
@@ -47,18 +46,6 @@ std::unique_ptr<MaskModelConfiguration> load_field_model_from_toml(
     ConfigParser parser(*section, "field_model");
     auto config = parse_mask_model_config(parser);
     parsed_sections.push_back("field_model");
-    return config;
-}
-
-std::unique_ptr<MaskModelConfiguration> load_robot_mask_model_from_toml(
-    toml::table const &toml_data, std::vector<std::string> &parsed_sections) {
-    auto section = toml_data["robot_mask_model"].as_table();
-    if (!section) {
-        throw ConfigValidationError("Missing required section [robot_mask_model]");
-    }
-    ConfigParser parser(*section, "robot_mask_model");
-    auto config = parse_mask_model_config(parser);
-    parsed_sections.push_back("robot_mask_model");
     return config;
 }
 

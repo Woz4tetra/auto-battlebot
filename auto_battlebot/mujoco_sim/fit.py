@@ -1,30 +1,11 @@
-"""Staged CMA-ES fit of the Mr Stabs Mk2 MuJoCo plant against hand-driven windows.
-
-Each generation scores every candidate on every window at once: one world per (candidate,
-window) pair. CMA-ES is gradient-free, so the delay (a tape shift) and the chaotic contact
-don't need special handling. Parameters live on a unit cube (log scale where the range spans
-decades) and are released in stages so each group is fit on the data that identifies it:
-
-1. flat windows: delay, deadzones, throttle curve, R, efficiency, gearbox friction
-2. flat windows: skid and torsional friction, left/right ratio, wheel sliding friction
-3. nose-lift windows: armature scale and wheel traction, everything else frozen
-4. all windows: every continuous parameter, starting from the staged result
-
-The zero-command mode (brake or coast) is discrete; `fit` runs once per mode asked for.
-
-`specs` overrides the parameter bounds for another robot (Mrs Buff Mk3's motor and four-wheel
-scrub sit outside Mr Stabs Mk2's ranges); the default is PARAM_SPECS.
-
-Loss: at each horizon, the raw measurement nearest to it (within 20 ms) against the prediction
-at that measurement's time. Position and heading errors are divided by the session noise floor
-and Huber-weighted; nose-lift windows add a pitch term over every measurement in the window.
-"""
+"""Staged CMA-ES fit of the Mr Stabs Mk2 MuJoCo plant against hand-driven windows."""
 
 from __future__ import annotations
 
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, fields
+from typing import Protocol
 
 import numpy as np
 
@@ -32,7 +13,7 @@ from auto_battlebot.mujoco_sim.actuator import PlantParams
 from auto_battlebot.mujoco_sim.rollout import pose_from_qpos
 from auto_battlebot.mujoco_sim.session import HORIZON_TOLERANCE_S, WindowBatch
 
-HUBER_DELTA = 3.0  # noise-floor multiples
+HUBER_DELTA_NOISE_MULTIPLES = 3.0
 
 
 @dataclass(frozen=True)
@@ -54,7 +35,6 @@ class ParamSpec:
         return self.lo + u * (self.hi - self.lo)
 
 
-# Bounds from the plan's parameter table; "wide" ones span what the robot could physically be.
 PARAM_SPECS: tuple[ParamSpec, ...] = (
     ParamSpec("delay_s", 0.0, 0.06),
     ParamSpec("deadzone_left", 0.0, 0.06),
@@ -123,7 +103,7 @@ def unit_of(
     return np.array([specs[n].to_unit(getattr(params, n)) for n in names])
 
 
-def _huber(r: np.ndarray, delta: float = HUBER_DELTA) -> np.ndarray:
+def _huber(r: np.ndarray, delta: float = HUBER_DELTA_NOISE_MULTIPLES) -> np.ndarray:
     a = np.abs(r)
     return np.asarray(np.where(a <= delta, 0.5 * a**2, delta * (a - 0.5 * delta)))
 
@@ -136,13 +116,12 @@ def _wrap(a: np.ndarray) -> np.ndarray:
 class WindowErrors:
     """Errors at each horizon for each window (NaN where no measurement landed near it)."""
 
-    position: np.ndarray  # (N, H) meters
-    heading: np.ndarray  # (N, H) radians
-    pitch_rms: np.ndarray  # (N,) radians over the whole window, NaN for flat windows
-    loss: np.ndarray  # (N,)
-    # The sigma each error was scored against (N, H): the measurement's own, or the window's.
-    position_sigma: np.ndarray
-    heading_sigma: np.ndarray
+    position_err_m: np.ndarray
+    heading_err_rad: np.ndarray
+    pitch_rms_rad: np.ndarray
+    loss: np.ndarray
+    position_sigma_m: np.ndarray
+    heading_sigma_rad: np.ndarray
 
 
 def window_errors(batch: WindowBatch, qpos: np.ndarray, record_dt: float) -> WindowErrors:
@@ -153,7 +132,7 @@ def window_errors(batch: WindowBatch, qpos: np.ndarray, record_dt: float) -> Win
     h = len(batch.horizons)
     pos_err = np.full((n, h), np.nan)
     yaw_err = np.full((n, h), np.nan)
-    pitch_rms = np.full(n, np.nan)
+    pitch_rms_rad = np.full(n, np.nan)
     loss = np.zeros(n)
     pos_sigma = np.full((n, h), np.nan)
     yaw_sigma = np.full((n, h), np.nan)
@@ -174,46 +153,49 @@ def window_errors(batch: WindowBatch, qpos: np.ndarray, record_dt: float) -> Win
             yaw_sigma[i, j] = batch.meas_sigma_yaw[i][k] if own else batch.noise_yaw[i]
             pos_err[i, j] = float(np.hypot(px[k] - batch.meas_x[i][k], py[k] - batch.meas_y[i][k]))
             terms.append(float(_huber(np.asarray(pos_err[i, j] / pos_sigma[i, j]))))
-            # A source without heading (NaN yaw) scores position only.
             if np.isfinite(batch.meas_yaw[i][k]) and np.isfinite(yaw_sigma[i, j]):
                 yaw_err[i, j] = float(_wrap(np.asarray(pyaw[k] - batch.meas_yaw[i][k])))
                 terms.append(float(_huber(np.asarray(yaw_err[i, j] / yaw_sigma[i, j]))))
         has_pitch = np.isfinite(batch.meas_pitch[i])
         if batch.kind[i] == "nose_lift" and has_pitch.any():
             pp = np.interp(mt[has_pitch], sample_t, pose["pitch"][i])
-            # Both are the rotation about body +y (FLU), so nose-down is positive in each.
             diff = pp - batch.meas_pitch[i][has_pitch]
-            pitch_rms[i] = float(np.sqrt(np.mean(diff**2)))
+            pitch_rms_rad[i] = float(np.sqrt(np.mean(diff**2)))
             resid = diff / batch.noise_pitch[i]
             terms.append(float(np.mean(_huber(resid))))
         loss[i] = float(np.mean(terms)) if terms else 0.0
     return WindowErrors(
-        position=pos_err,
-        heading=yaw_err,
-        pitch_rms=pitch_rms,
+        position_err_m=pos_err,
+        heading_err_rad=yaw_err,
+        pitch_rms_rad=pitch_rms_rad,
         loss=loss,
-        position_sigma=pos_sigma,
-        heading_sigma=yaw_sigma,
+        position_sigma_m=pos_sigma,
+        heading_sigma_rad=yaw_sigma,
     )
 
 
-# A simulator takes a window batch and one parameter set per world (len == len(batch)) and
-# returns the recorded chassis qpos (N, S, 7) plus the recording interval.
-Simulator = Callable[[WindowBatch, list[PlantParams]], tuple[np.ndarray, float]]
+class Simulator(Protocol):
+    def __call__(
+        self, batch: WindowBatch, params_per_world: list[PlantParams]
+    ) -> tuple[np.ndarray, float]:
+        """Chassis qpos (N, S, 7) and the recording interval, one parameter set per window."""
+        ...
 
 
 def warp_simulator(rollout_factory: Callable[[int, int], object]) -> Simulator:
     """Adapt WarpRollout to the Simulator shape, rebuilding the batch only when N changes."""
     cache: dict[tuple[int, int], object] = {}
 
-    def simulate(batch: WindowBatch, params: list[PlantParams]) -> tuple[np.ndarray, float]:
+    def simulate(
+        batch: WindowBatch, params_per_world: list[PlantParams]
+    ) -> tuple[np.ndarray, float]:
         key = (len(batch), batch.steps)
         if key not in cache:
             cache.clear()
             cache[key] = rollout_factory(len(batch), batch.steps)
         rollout = cache[key]
-        volts, zero = batch.tapes(params)
-        rollout.set_params(params)  # type: ignore[attr-defined]
+        volts, zero = batch.tapes(params_per_world)
+        rollout.set_params(params_per_world)  # type: ignore[attr-defined]
         rollout.set_tapes(volts, zero)  # type: ignore[attr-defined]
         qpos = rollout.run(batch.state)  # type: ignore[attr-defined]
         return qpos, batch.dt * rollout.record_every  # type: ignore[attr-defined]
@@ -280,7 +262,6 @@ def run_stage(
         sigma0,
         {"bounds": [0.0, 1.0], "popsize": popsize, "seed": seed + 1, "verbose": -9},
     )
-    # Score the starting point first: a stage must never hand back something worse than it got.
     start_loss, _ = score_candidates(simulate, sub, [start])
     best = start
     best_loss = float(start_loss[0]) if np.isfinite(start_loss[0]) else math.inf
@@ -340,8 +321,7 @@ def params_dict(params: PlantParams) -> dict[str, float | bool]:
 
 
 def restart_spread(results: list[FitResult]) -> dict[str, dict[str, float]]:
-    """Per parameter, spread of the restarts' best values in unit-cube terms, to judge
-    whether the fit identifies it (plan validation check 6)."""
+    """Per-parameter spread of restart best values in unit-cube terms."""
     out = {}
     for spec in PARAM_SPECS:
         units = np.array([spec.to_unit(getattr(r.best, spec.name)) for r in results])
@@ -358,8 +338,7 @@ def restart_spread(results: list[FitResult]) -> dict[str, dict[str, float]]:
 def tradeoff_pairs(
     results: list[FitResult], threshold: float = 0.8
 ) -> list[tuple[str, str, float]]:
-    """Parameter pairs whose restart values correlate past `threshold`: candidates to pin one
-    of from an outside measurement."""
+    """Parameter pairs whose restart values correlate past threshold."""
     if len(results) < 3:
         return []
     units = np.array([[s.to_unit(getattr(r.best, s.name)) for s in PARAM_SPECS] for r in results])

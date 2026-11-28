@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "remote/messages.hpp"
 
@@ -18,20 +19,8 @@ namespace remote {
 class StatusBus;
 }
 
-/**
- * Host-side jobs the loop must never wait on: opening the dashboard to Wi-Fi and reading the
- * network addresses the System tab shows.
- *
- * One worker thread. set_wifi_access() queues the request and returns; the worker runs
- * `systemctl start|stop dashboard-wifi.service`, which a polkit rule from
- * install/install_dashboard_network.sh lets the app user do for that unit only. The setting
- * persists in `state_file` and is applied again at startup, so a phone reaches the box after a
- * reboot without the iPad. The worker publishes /status/network after each change and every
- * `refresh_period`.
- */
 class HostServices {
    public:
-    /** Runs `systemctl <verb> <unit>`; returns the exit code. Replaced in tests. */
     using SystemctlRunner = std::function<int(const std::string& verb, const std::string& unit)>;
 
     struct Options {
@@ -47,25 +36,18 @@ class HostServices {
     HostServices(const HostServices&) = delete;
     HostServices& operator=(const HostServices&) = delete;
 
-    /** Never blocks on the subprocess. */
     void set_wifi_access(bool enabled);
 
-    /** The last applied setting. */
     bool wifi_access() const;
 
     remote::NetworkMessage network() const;
 
-    /** $HOME/.local/state/auto_battlebot/wifi_access. Under $HOME, not config/, because a deploy
-     *  overwrites the repo tree. */
     static std::filesystem::path default_state_file();
 
-    /** `systemctl --no-ask-password <verb> <unit>`, so a missing polkit rule fails instead of
-     *  prompting on a terminal. */
+    static std::vector<std::string> systemctl_arguments(const std::string& verb,
+                                                        const std::string& unit);
     static int run_systemctl_command(const std::string& verb, const std::string& unit);
 
-    /** Reads interface addresses with getifaddrs(): the first address on the dashboard cable
-     *  subnet is the cable, and the first interface with /sys/class/net/<name>/wireless is the
-     * Wi-Fi. */
     static remote::NetworkMessage read_network();
 
    private:

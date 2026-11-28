@@ -1,3 +1,4 @@
+#include <command_repeater.h>
 #include <command_tracker.h>
 #include <espnow_protocol.h>
 #include <gtest/gtest.h>
@@ -20,13 +21,13 @@ void collect(void *context, uint8_t type, const uint8_t *payload, uint8_t length
 }
 
 std::vector<uint8_t> serial_frame(uint8_t type, const std::vector<uint8_t> &payload) {
-    std::vector<uint8_t> out(SERIAL_OVERHEAD + payload.size());
-    out.resize(encode_serial_frame(type, payload.data(), static_cast<uint8_t>(payload.size()),
-                                   out.data()));
-    return out;
+    uint8_t buffer[SERIAL_MAX_FRAME];
+    const size_t size =
+        encode_serial_frame(type, payload.data(), static_cast<uint8_t>(payload.size()), buffer);
+    return std::vector<uint8_t>(buffer, buffer + size);
 }
 
-CommandPayload command(uint32_t seq, float channel_a = 0.5f) { return {seq, 0, channel_a, 0.0f}; }
+CommandPayload command(uint32_t seq, float ch0_value = 0.5f) { return {seq, 0, ch0_value, 0.0f}; }
 
 }  // namespace
 
@@ -74,12 +75,24 @@ TEST(SerialFrameParser, SkipsLeadingTextAndStrayMagicBytes) {
     EXPECT_EQ(got[0].type, MSG_LINK_STATS);
 }
 
+TEST(SerialFrameParser, BufferNeverExceedsMaxFrame) {
+    SerialFrameParser parser;
+    std::vector<Received> got;
+    std::vector<uint8_t> stream = {0x7B, 0xB0, MSG_COMMAND, 255};
+    for (size_t i = 0; i < 3 * SERIAL_MAX_FRAME; i++) stream.push_back(i % 2 ? 0x7B : 0xB0);
+    for (const uint8_t byte : stream) {
+        parser.feed(&byte, 1, collect, &got);
+        ASSERT_LE(parser.buffered(), SERIAL_MAX_FRAME);
+    }
+}
+
 TEST(SerialFrameParser, CorruptFrameDoesNotHideTheNextOne) {
     auto bad = serial_frame(MSG_COMMAND, {1, 2, 3, 4});
-    bad[5] ^= 0xFF;  // corrupt the payload so the CRC fails
+    bad[5] ^= 0xFF;
     const auto good = serial_frame(MSG_TELEMETRY, {7});
-    // Truncate the bad frame so the good frame starts inside its claimed length.
-    std::vector<uint8_t> stream(bad.begin(), bad.begin() + 6);
+    const size_t kCutInsideClaimedLength = 6;
+    std::vector<uint8_t> truncated_bad(bad.begin(), bad.begin() + kCutInsideClaimedLength);
+    std::vector<uint8_t> stream = truncated_bad;
     stream.insert(stream.end(), good.begin(), good.end());
     stream.insert(stream.end(), good.begin(), good.end());
 
@@ -105,7 +118,7 @@ TEST(AirFrame, RoundTripsAndRejectsForeignMagic) {
 
 TEST(AirFrame, RefusesPayloadPastTheEspNowLimit) {
     uint8_t payload[AIR_MAX_PAYLOAD + 1] = {};
-    uint8_t out[AIR_MAX_FRAME + 1];
+    uint8_t out[AIR_MAX_FRAME];
     EXPECT_EQ(encode_air_frame(MSG_OTA_CHUNK, payload, sizeof(payload), out), 0u);
     EXPECT_EQ(encode_air_frame(MSG_OTA_CHUNK, payload, AIR_MAX_PAYLOAD, out), AIR_MAX_FRAME);
 }
@@ -133,7 +146,7 @@ TEST(CommandTracker, RepeatDoesNotChangeValues) {
     CommandTracker tracker;
     tracker.on_command(command(4, 0.25f), 0);
     EXPECT_EQ(tracker.on_command(command(4, 0.9f), 4), CommandTracker::ACCEPTED_REPEAT);
-    EXPECT_FLOAT_EQ(tracker.latest().channel_a, 0.25f);
+    EXPECT_FLOAT_EQ(tracker.latest().ch0_value, 0.25f);
 }
 
 TEST(CommandTracker, DropsOlderSeq) {
@@ -178,9 +191,9 @@ TEST(OtaSequencer, AcceptsOnlyTheNextOffset) {
     ota.begin(500);
     EXPECT_EQ(ota.on_chunk(240, 240), OtaSequencer::DROP);
     EXPECT_EQ(ota.on_chunk(0, 240), OtaSequencer::ACCEPT);
-    EXPECT_EQ(ota.on_chunk(0, 240), OtaSequencer::DROP);  // duplicate
+    EXPECT_EQ(ota.on_chunk(0, 240), OtaSequencer::DROP);
     EXPECT_EQ(ota.on_chunk(240, 240), OtaSequencer::ACCEPT);
-    EXPECT_EQ(ota.on_chunk(480, 40), OtaSequencer::DROP);  // runs past the end
+    EXPECT_EQ(ota.on_chunk(480, 40), OtaSequencer::DROP);
     EXPECT_EQ(ota.on_chunk(480, 20), OtaSequencer::ACCEPT);
     EXPECT_TRUE(ota.complete());
 }
@@ -214,4 +227,50 @@ TEST(OtaSequencer, DropsEverythingWhenIdle) {
 int main(int argc, char **argv) {
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();
+}
+
+TEST(CommandRepeater, RepeatIsByteIdenticalSoRobotCountsItAsRepeat) {
+    CommandRepeater repeater(100, 4000);
+    const uint8_t payload[3] = {1, 2, 3};
+    repeater.on_command(payload, sizeof(payload), 1000, 1000000);
+    const std::vector<uint8_t> first(repeater.frame(), repeater.frame() + repeater.length());
+
+    ASSERT_TRUE(repeater.repeat_due(1004, 1004000));
+    const std::vector<uint8_t> repeat(repeater.frame(), repeater.frame() + repeater.length());
+    EXPECT_EQ(first, repeat);
+}
+
+TEST(CommandRepeater, WaitsOnePeriodBetweenRepeats) {
+    CommandRepeater repeater(100, 4000);
+    const uint8_t payload[1] = {7};
+    repeater.on_command(payload, sizeof(payload), 1000, 1000000);
+
+    EXPECT_FALSE(repeater.repeat_due(1002, 1002000));
+    EXPECT_TRUE(repeater.repeat_due(1004, 1004000));
+    EXPECT_FALSE(repeater.repeat_due(1006, 1006000));
+}
+
+TEST(CommandRepeater, StopsRepeatingOnceHostIsSilent) {
+    CommandRepeater repeater(100, 4000);
+    const uint8_t payload[1] = {7};
+    repeater.on_command(payload, sizeof(payload), 1000, 1000000);
+
+    EXPECT_TRUE(repeater.repeat_due(1099, 1099000));
+    EXPECT_FALSE(repeater.repeat_due(1100, 1100000));
+    EXPECT_FALSE(repeater.commanding(1100));
+}
+
+TEST(CommandRepeater, NeverRepeatsBeforeFirstCommand) {
+    CommandRepeater repeater(100, 4000);
+    EXPECT_FALSE(repeater.repeat_due(10, 10000));
+}
+
+TEST(OtaShouldAbort, ArmingAbortsAnActiveTransfer) {
+    EXPECT_TRUE(ota_should_abort(true, true, 100, 90, 5000));
+    EXPECT_FALSE(ota_should_abort(false, true, 100, 90, 5000));
+}
+
+TEST(OtaShouldAbort, SilenceAbortsOnlyPastTheLimit) {
+    EXPECT_FALSE(ota_should_abort(true, false, 5090, 90, 5000));
+    EXPECT_TRUE(ota_should_abort(true, false, 5091, 90, 5000));
 }

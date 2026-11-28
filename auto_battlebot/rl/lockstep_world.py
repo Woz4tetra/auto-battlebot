@@ -1,19 +1,4 @@
-"""One RL evaluation scenario on CPU MuJoCo, for the lockstep sim (plan gates G4 and G5).
-
-The Warp environment exports its held-out evaluation episodes as scenarios
-(`WarpNavEnv.export_scenarios`); this module plays one of them against whatever drives the
-robot, so the real C++ binary (`RlPolicyNavigation` or `MotionProfileNavigation`) runs the same
-episodes the Python evaluation scored:
-
-- the same model: `warp_nav.build_model` (fitted MJCF, mocap walls, blocks, house bot, opponent)
-- the same command chain, scalar: transport delay, `FirmwareMixer` (Mr Stabs Mk2) or the radio's
-  direct mix (Mrs Buff Mk3), drivetrain delay, shaping
-- the same opponent behaviours (`opponents.Opponents` with one world on the CPU), and the same
-  policy-driven opponents (`policy_opponents.PolicyOpponents`) for scenarios that drew one
-
-The robot is the scenario's (`robot`, Mr Stabs Mk2 when absent).
-- the same contact classification and episode scoring as `WarpNavEnv.step`, tick by tick
-"""
+"""One RL evaluation scenario on CPU MuJoCo, for the lockstep sim (plan gates G4 and G5)."""
 
 from __future__ import annotations
 
@@ -45,7 +30,7 @@ from auto_battlebot.mujoco_sim.mjcf import (
 from auto_battlebot.mujoco_sim.rollout import ModelIndex, pose_from_qpos, rest_height
 from auto_battlebot.rl import obs_spec
 from auto_battlebot.rl.env import EnvSpec
-from auto_battlebot.rl.envs.opponents import OpponentParams, Opponents
+from auto_battlebot.rl.envs.opponents import HIST_X, HIST_Y, OpponentParams, Opponents
 from auto_battlebot.rl.envs.policy_opponents import PolicyOpponents
 from auto_battlebot.rl.envs.replay_tracks import ReplayTracks
 from auto_battlebot.rl.envs.warp_nav import (
@@ -60,7 +45,10 @@ from auto_battlebot.rl.envs.warp_nav import (
     WALL_HEIGHT_M,
     WALL_MOCAPS,
     WALL_T_M,
+    ArcRule,
+    CommandPath,
     WarpNavConfig,
+    Weapon,
     build_model,
     resolved_fit_file,
     smoothstep,
@@ -107,7 +95,7 @@ class EpisodeScore:
     run_away: float = 0.0
     behaviour: float = 0.0
     seconds: float = 0.0
-    episode_s: float = 20.0  # the time limit, so a scorer can fill "never struck" with it
+    episode_s: float = 20.0
     outcome: str = "TIMEOUT"
     extra: dict[str, Any] = field(default_factory=dict)
 
@@ -116,9 +104,8 @@ class LockstepWorld:
     def __init__(
         self, scenario: dict[str, Any], cfg: WarpNavConfig | None = None, timestep: float = 1e-3
     ) -> None:
-        # Scenarios record the episode length they were exported with; older ones ran 20 s.
         self.cfg = cfg or WarpNavConfig(
-            episode_s=float(scenario.get("episode_s", 20.0)),
+            episode_s=float(scenario["episode_s"]),
             robot=str(scenario.get("robot", "mr_stabs_mk2")),
         )
         self.sc = scenario
@@ -137,7 +124,7 @@ class LockstepWorld:
         self.model = build_model(mp, fit, collision, timestep, self.cfg.robot)
         self.data = mujoco.MjData(self.model)
         self.index = ModelIndex.of(self.model)
-        self.motor = MotorConstants(gear_ratio=mp.gear_ratio, kt=mp.motor_kt)
+        self.motor = MotorConstants(gear_ratio=mp.gear_ratio, kt_nm_per_a=mp.motor_kt)
         names = [
             mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_GEOM, i) or ""
             for i in range(self.model.ngeom)
@@ -156,7 +143,7 @@ class LockstepWorld:
         self.t = 0.0
         self.engaged = self.struck = self.prev_arc = self.prev_wall = self.prev_block = False
         self.apart_s = 0.0
-        self.arc_s = 0.0
+        self.arc_contact_s = 0.0
         self.flip_s = 0.0
         self.done = False
         self.arc = math.radians(self.cfg.arc_half_angle_deg)
@@ -213,13 +200,33 @@ class LockstepWorld:
         self.side_gain = np.array([float(gain_l), float(gain_r)])
         self.deadzone = np.array([fit.deadzone_left, fit.deadzone_right])
         self.mixer = FirmwareMixer(auto_steer=True)
-        self.direct = self.profile.command == "direct"
+        self.direct = self.profile.command == CommandPath.OPEN_LOOP_ESC
         latency = float(scenario.get("latency", 0.06))
         transport = max(0, round((latency - fit.delay_s) / timestep))
         drive = max(0, round(fit.delay_s / timestep))
         self.transport: deque[tuple[float, float]] = deque([(0.0, 0.0)] * transport)
         self.drive: deque[tuple[float, float]] = deque([(0.0, 0.0)] * drive)
         self.upside = False
+        self.slew_per_s = float(scenario.get("slew_per_s", 0.0))
+        self.guard_scale = float(scenario.get("guard_scale", 1.0))
+        if self.direct and self.guard_scale != 1.0:
+            raise ValueError(
+                "guard_scale models the Mr Stabs Mk2 firmware guard; this robot has none"
+            )
+        self.slew_last_linear: float | None = None
+        self.trace: list[tuple[float, float, float]] | None = (
+            [] if scenario.get("trace", False) else None
+        )
+
+    def _limit_slew(self, linear: float, dt: float) -> float:
+        """`EspNowTransmitter::limit_linear_acceleration`: the first command passes through."""
+        if self.slew_per_s <= 0.0:
+            return linear
+        if self.slew_last_linear is not None:
+            step = self.slew_per_s * dt
+            linear = min(max(linear, self.slew_last_linear - step), self.slew_last_linear + step)
+        self.slew_last_linear = linear
+        return linear
 
     def _init_opponent(self, scenario: dict[str, Any]) -> None:
         self.opponents = Opponents(
@@ -275,11 +282,9 @@ class LockstepWorld:
             self.opponents.replay_index = torch.tensor([int(scenario["replay_index"])])
             self.opponents.replay_t = torch.tensor([float(scenario["replay_t"])])
         x, y, _ = scenario["our_pose"]
-        self.opponents.history[:, :, 0] = x
-        self.opponents.history[:, :, 1] = y
+        self.opponents.history[:, :, HIST_X] = x
+        self.opponents.history[:, :, HIST_Y] = y
         self.opp_vel = np.zeros(3)
-
-    # ------------------------------------------------------------------ truth
 
     def pose(self) -> tuple[float, float, float]:
         pq = pose_from_qpos(self.data.qpos[:7])
@@ -318,24 +323,22 @@ class LockstepWorld:
         p = self.data.mocap_pos[HOUSE_MOCAP]
         return float(p[0]), float(p[1]), 0.0
 
-    # ------------------------------------------------------------------ stepping
-
     def _wheel_volts(self, left: float, right: float) -> np.ndarray:
         u = np.array([left, right]) / 100.0
         shaped = shape_command(u, self.deadzone, self.fit.curve)
         volts = shaped * NOMINAL_PACK_V * self.side_gain
         if not self.fit.brake_on_zero:
-            # Coast: a zero command lets the wheel freewheel, the back-EMF voltage.
             emf = self.motor.back_emf_volts(self.data.qvel[self.index.wheel_dofs])
             volts = np.where(shaped == 0.0, emf, volts)
         return np.asarray(volts)
 
     def _sweep_hits(self, rot: np.ndarray) -> bool:
-        """`warp_kernels.weapon_sweep_hit`: the weapon's sweep cylinder within the margin of the
-        opponent's box, at the same sample points."""
-        from auto_battlebot.rl.envs.warp_kernels import SWEEP_ANGLES, SWEEP_MARGIN_M
+        """CPU mirror of `warp_kernels.weapon_sweep_hit`."""
+        from auto_battlebot.rl.envs.warp_kernels import SWEEP_ANGLES, WEAPON_SWEEP_MARGIN_M
 
         sweep = self.mp.weapon
+        if sweep is None:
+            raise ValueError("the disk weapon profile needs a weapon in the mass properties")
         ox, oy, oyaw = self.opponent_pose()
         centre = np.array([ox, oy, self.data.mocap_pos[OPP_MOCAP][2]])
         half = self.model.geom_size[self.opp_geom]
@@ -350,7 +353,7 @@ class LockstepWorld:
                     d = self.data.qpos[:3] + rot @ local - centre
                     lx, ly = c * d[0] + s_ * d[1], -s_ * d[0] + c * d[1]
                     q = np.maximum(np.abs([lx, ly, d[2]]) - half, 0.0)
-                    if float(np.linalg.norm(q)) < SWEEP_MARGIN_M:
+                    if float(np.linalg.norm(q)) < WEAPON_SWEEP_MARGIN_M:
                         return True
         return False
 
@@ -360,14 +363,14 @@ class LockstepWorld:
 
         if abs(phi) >= self.arc:
             return False
-        if self.profile.arc_rule == "front_face":
+        if self.profile.arc_rule == ArcRule.FRONT_FACE_IN_ARC:
             along = math.cos(oyaw) * (p[0] - ox) + math.sin(oyaw) * (p[1] - oy)
-            return along > self.opp_half[0] - FRONT_FACE_MARGIN_M
+            return bool(along > self.opp_half[0] - FRONT_FACE_MARGIN_M)
         return True
 
     def _on_weapon(self, rot: np.ndarray, p: np.ndarray) -> bool:
         """A contact with the opponent lands on our weapon: Mk3's disk sweep, Mk2's wedge."""
-        if self.profile.weapon == "disk":
+        if self.profile.weapon == Weapon.DISK_SWEEP_CYLINDER:
             return self._sweep_hits(rot)
         b = rot.T @ (p - self.data.qpos[:3])
         return bool(b[0] > self.cfg.strike_x_m and abs(b[1]) < self.cfg.strike_half_width_m)
@@ -424,22 +427,27 @@ class LockstepWorld:
             half,
             foot,
             dt,
-            opp_half=torch.as_tensor(np.asarray(self.opp_half)[None], dtype=torch.float64),
-            override=self._policy_override(x0, y0, yaw0, v0, ox, oy, oyaw),
+            opp_half_length_width=torch.as_tensor(
+                np.asarray(self.opp_half)[None], dtype=torch.float64
+            ),
+            external_drive=self._policy_override(x0, y0, yaw0, v0, ox, oy, oyaw),
         )
         self.opp_vel = cmd[0].numpy()
         self._house_command()
 
         flags = np.zeros(7)
-        a_percent = -100.0 * float(np.clip(linear, -1.0, 1.0))
+        commanded = float(np.clip(linear, -1.0, 1.0))
+        sent = self._limit_slew(commanded, dt)
+        a_percent = -100.0 * sent
         b_percent = -100.0 * float(np.clip(angular, -1.0, 1.0))
         sub = self.timestep
+        wheel = 0.0
         for _ in range(max(1, round(dt / sub))):
             self.transport.append((a_percent, b_percent))
             a, b = self.transport.popleft()
             if self.direct:
-                # The radio's mix: left = linear - angular, right = linear + angular.
                 self.drive.append((-a + b, -a - b))
+                wheel = -a
                 self.data.ctrl[:] = self._wheel_volts(*self.drive.popleft())
                 self._move_mocaps(sub)
                 mujoco.mj_step(self.model, self.data)
@@ -460,12 +468,18 @@ class LockstepWorld:
                 upside_down=self.upside,
                 yaw_rate_dps=gyro_from_yaw_rate(self.yaw_rate),
             )
+            left *= self.guard_scale
+            right *= self.guard_scale
+            wheel = 0.5 * (left + right)
             self.drive.append((left, right))
             self.data.ctrl[:] = self._wheel_volts(*self.drive.popleft())
             self._move_mocaps(sub)
             mujoco.mj_step(self.model, self.data)
             self._classify(flags)
         self.t += dt
+        if self.trace is not None:
+            self.trace.append((commanded, sent, wheel))
+            self.score.extra["trace"] = self.trace
         self._score(flags, phi0, dt)
 
     def _policy_override(
@@ -484,7 +498,7 @@ class LockstepWorld:
             return None
         f = torch.float32
 
-        def t(values: list[float]) -> torch.Tensor:
+        def t(values: list[Any]) -> torch.Tensor:
             return torch.tensor([values], dtype=f)
 
         slots = self.slots
@@ -595,9 +609,9 @@ class LockstepWorld:
             s.strikes += 1
             s.rear_strikes += float(f[3] > 2 * math.pi / 3)
             s.first_strike_s = min(s.first_strike_s, self.t)
-        self.arc_s = self.arc_s + dt if arc else 0.0
-        if arc and (not self.prev_arc or self.arc_s >= cfg.arc_rehit_s):
-            self.arc_s = 0.0
+        self.arc_contact_s = self.arc_contact_s + dt if arc else 0.0
+        if arc and (not self.prev_arc or self.arc_contact_s >= cfg.arc_rehit_s):
+            self.arc_contact_s = 0.0
             r += rw["hit_taken"]
             s.hits_taken += 1
             s.first_hit_s = min(s.first_hit_s, self.t)

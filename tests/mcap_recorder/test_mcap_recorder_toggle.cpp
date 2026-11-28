@@ -9,14 +9,18 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <map>
 #include <mcap/reader.hpp>
+#include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "../scratch_recordings.hpp"
 #include "logging/logging.hpp"
 #include "mcap_recorder/mcap_recorder.hpp"
 
@@ -27,6 +31,7 @@ struct FileContents {
     bool has_summary = false;
     std::map<std::string, int> count_by_topic;
     std::map<std::string, std::string> metadata;
+    std::map<std::string, int> metadata_count;
 };
 
 FileContents read_file(const std::filesystem::path &path) {
@@ -43,7 +48,10 @@ FileContents read_file(const std::filesystem::path &path) {
     mcap::FileStreamReader data_source(stream);
     mcap::TypedRecordReader record_reader(data_source, 8);
     record_reader.onMetadata = [&out](const mcap::Metadata &metadata, mcap::ByteOffset) {
-        for (const auto &[key, value] : metadata.metadata) out.metadata[key] = value;
+        for (const auto &[key, value] : metadata.metadata) {
+            out.metadata[key] = value;
+            ++out.metadata_count[key];
+        }
     };
     while (record_reader.next() && record_reader.status().ok()) {
     }
@@ -63,15 +71,51 @@ VizSchema empty_json_schema() {
     return schema;
 }
 
+class HookSink : public spdlog::sinks::sink {
+   public:
+    explicit HookSink(std::function<void(const std::string &)> hook) : hook_(std::move(hook)) {}
+    void log(const spdlog::details::log_msg &msg) override {
+        hook_(std::string(msg.payload.data(), msg.payload.size()));
+    }
+    void flush() override {}
+    void set_pattern(const std::string &) override {}
+    void set_formatter(std::unique_ptr<spdlog::formatter>) override {}
+
+   private:
+    std::function<void(const std::string &)> hook_;
+};
+
+class ScopedHookLogger {
+   public:
+    explicit ScopedHookLogger(std::function<void(const std::string &)> hook)
+        : previous_(spdlog::default_logger()) {
+        spdlog::set_default_logger(
+            std::make_shared<spdlog::logger>("hook", std::make_shared<HookSink>(std::move(hook))));
+    }
+    ~ScopedHookLogger() { spdlog::set_default_logger(previous_); }
+
+   private:
+    std::shared_ptr<spdlog::logger> previous_;
+};
+
 }  // namespace
 
 struct McapRecorderTestAccess {
+    static std::filesystem::path make_file_path(const std::filesystem::path &dir,
+                                                const std::string &profile, int segment) {
+        return McapRecorder::make_file_path(dir, profile, segment);
+    }
     static void hold_writer(McapRecorder &recorder, bool hold) {
         {
-            std::lock_guard<std::mutex> lock(recorder.mutex_);
-            recorder.writer_held_ = hold;
+            MutexLock lock(recorder.mutex_);
+            recorder.paused_for_test_ = hold;
         }
         recorder.work_cv_.notify_all();
+    }
+    static void fail_channel_writes(McapRecorder &recorder, foxglove::FoxgloveError error) {
+        recorder.channel_log_ = [error](foxglove::RawChannel &, const McapRecorder::WriteOp &) {
+            return error;
+        };
     }
 };
 
@@ -79,30 +123,29 @@ namespace {
 
 class McapRecorderToggleTest : public ::testing::Test {
    protected:
+    void SetUp() override { dir_ = make_scratch_recordings_dir("toggle_test"); }
     void TearDown() override {
         std::error_code ec;
         for (const auto &path : paths_) std::filesystem::remove(path, ec);
+        std::filesystem::remove_all(dir_, ec);
     }
+    std::filesystem::path dir_;
     std::vector<std::filesystem::path> paths_;
 };
 
-// Turning recording off finishes the file (summary written, readable while the app runs); turning
-// it back on starts a new one in which the channel ids producers already hold still record.
 TEST_F(McapRecorderToggleTest, OffClosesTheFileAndOnStartsANewOne) {
-    McapRecorder recorder("toggle_test");
+    McapRecorder recorder("toggle_test", dir_);
     recorder.write_metadata("camera_calibration", "calibration");
     const auto early = recorder.open_channel("/early", "json", empty_json_schema());
     write_one(recorder, early, 1);
     const std::filesystem::path first = recorder.file_path();
     paths_.push_back(first);
 
-    ASSERT_TRUE(recorder.set_enabled(false));
+    std::future<void> closed_first;
+    ASSERT_TRUE(recorder.set_enabled(false, &closed_first));
     EXPECT_FALSE(recorder.is_enabled());
-    // Registered while off: it has to exist in the next file.
-    const auto late = recorder.open_channel("/late", "json", empty_json_schema());
-    EXPECT_NE(late, 0u);
-    write_one(recorder, early, 2);  // dropped, recording is off
-    recorder.flush();               // off only queues the close
+    write_one(recorder, early, 2);
+    closed_first.wait();
 
     FileContents closed = read_file(first);
     EXPECT_TRUE(closed.has_summary) << "the file recording-off closed is not finalized";
@@ -113,45 +156,59 @@ TEST_F(McapRecorderToggleTest, OffClosesTheFileAndOnStartsANewOne) {
     paths_.push_back(second);
     EXPECT_NE(second, first) << "the new file reused the closed one's name";
     write_one(recorder, early, 3);
-    write_one(recorder, late, 4);
     recorder.close();
 
     FileContents reopened = read_file(second);
     EXPECT_TRUE(reopened.has_summary);
     EXPECT_EQ(reopened.count_by_topic["/early"], 1);
-    EXPECT_EQ(reopened.count_by_topic["/late"], 1);
-    // Replay needs the calibration from the file itself, so every file carries it.
     EXPECT_EQ(reopened.metadata["camera_calibration"], "calibration");
     EXPECT_EQ(reopened.metadata["active_profile"], "toggle_test");
-    // The first file is untouched by the second.
     EXPECT_EQ(read_file(first).count_by_topic["/early"], 1);
 }
 
-// The app's logger copies every line into the MCAP. Toggling recording logs from inside the
-// recorder's lock, which came straight back into write() on the same thread and deadlocked the
-// app on the ZED Box. Run the toggles on a detached thread so a regression fails instead of
-// hanging the suite.
+TEST_F(McapRecorderToggleTest, TheFileExistsOnceTheConstructorReturns) {
+    McapRecorder recorder("toggle_ctor_test", dir_);
+    paths_.push_back(recorder.file_path());
+    EXPECT_TRUE(std::filesystem::exists(recorder.file_path()));
+}
+
+TEST_F(McapRecorderToggleTest, TheEnableFutureIsReadyOnceTheNewFileExists) {
+    McapRecorder recorder("toggle_enable_future_test", dir_);
+    paths_.push_back(recorder.file_path());
+    ASSERT_TRUE(recorder.set_enabled(false));
+    std::future<void> opened;
+    ASSERT_TRUE(recorder.set_enabled(true, &opened));
+    paths_.push_back(recorder.file_path());
+    opened.wait();
+    EXPECT_TRUE(std::filesystem::exists(recorder.file_path()));
+}
+
+TEST_F(McapRecorderToggleTest, ChannelOpenedWhileOffRecordsInTheNextFile) {
+    McapRecorder recorder("toggle_late_test", dir_);
+    ASSERT_TRUE(recorder.set_enabled(false));
+    paths_.push_back(recorder.file_path());
+    const auto late = recorder.open_channel("/late", "json", empty_json_schema());
+    EXPECT_NE(late, 0u);
+    ASSERT_TRUE(recorder.set_enabled(true));
+    paths_.push_back(recorder.file_path());
+    write_one(recorder, late, 1);
+    recorder.close();
+
+    EXPECT_EQ(read_file(paths_.back()).count_by_topic["/late"], 1);
+}
+
 TEST_F(McapRecorderToggleTest, TogglingWithTheMcapLogSinkDoesNotDeadlock) {
     const auto previous_logger = spdlog::default_logger();
-    auto recorder = std::make_shared<McapRecorder>("toggle_log_test");
-    setup_logging(recorder);
+    setup_logging();
+    auto recorder = std::make_shared<McapRecorder>("toggle_log_test", dir_);
+    attach_log_recorder(recorder);
     paths_.push_back(recorder->file_path());
 
-    auto done = std::make_shared<std::promise<std::filesystem::path>>();
-    auto finished = done->get_future();
-    std::thread([recorder, done] {
-        recorder->set_enabled(false);
-        recorder->set_enabled(true);
-        spdlog::info("after reopen");
-        done->set_value(recorder->file_path());
-    }).detach();
-    if (finished.wait_for(std::chrono::seconds(5)) != std::future_status::ready) {
-        ADD_FAILURE() << "set_enabled deadlocked against the MCAP log sink";
-        std::abort();  // the stuck thread holds the recorder; nothing can clean up after it
-    }
-    const std::filesystem::path second = finished.get();
+    recorder->set_enabled(false);
+    recorder->set_enabled(true);
+    spdlog::info("after reopen");
+    const std::filesystem::path second = recorder->file_path();
     paths_.push_back(second);
-    spdlog::default_logger()->flush();  // the logger is asynchronous
     recorder->close();
     spdlog::set_default_logger(previous_logger);
 
@@ -159,48 +216,34 @@ TEST_F(McapRecorderToggleTest, TogglingWithTheMcapLogSinkDoesNotDeadlock) {
     EXPECT_GE(reopened.count_by_topic["/log"], 1) << "log lines stopped reaching the MCAP";
 }
 
-// The cross-thread version, seen on the ZED Box after the same-thread one was fixed: another
-// thread logs (holding McapLogSink's lock, waiting for the recorder's) while the runner toggles
-// (holding the recorder's lock, logging "Recording to ..."). Log from one thread and toggle from
-// another until a deadlock would have shown up.
 TEST_F(McapRecorderToggleTest, LoggingFromAnotherThreadWhileTogglingDoesNotDeadlock) {
     const auto previous_logger = spdlog::default_logger();
-    auto recorder = std::make_shared<McapRecorder>("toggle_abba_test");
-    setup_logging(recorder);
-    spdlog::default_logger()->sinks().front()->set_level(spdlog::level::off);  // quiet console
+    setup_logging();
+    auto recorder = std::make_shared<McapRecorder>("toggle_abba_test", dir_);
+    attach_log_recorder(recorder);
+    spdlog::default_logger()->sinks().front()->set_level(spdlog::level::off);
 
     auto stop = std::make_shared<std::atomic<bool>>(false);
-    std::thread([stop] {
+    std::thread logger_thread([stop] {
         while (!stop->load()) spdlog::info("control loop log line");
-    }).detach();
+    });
 
-    auto done = std::make_shared<std::promise<std::vector<std::filesystem::path>>>();
-    auto finished = done->get_future();
-    std::thread([recorder, done] {
-        std::vector<std::filesystem::path> paths{recorder->file_path()};
-        for (int i = 0; i < 200; ++i) {
-            recorder->set_enabled(false);
-            recorder->set_enabled(true);
-            if (paths.back() != recorder->file_path()) paths.push_back(recorder->file_path());
-        }
-        done->set_value(paths);
-    }).detach();
-    if (finished.wait_for(std::chrono::seconds(20)) != std::future_status::ready) {
-        ADD_FAILURE() << "toggling deadlocked against a thread that was logging";
-        std::abort();
+    std::vector<std::filesystem::path> paths{recorder->file_path()};
+    for (int i = 0; i < 200; ++i) {
+        recorder->set_enabled(false);
+        recorder->set_enabled(true);
+        if (paths.back() != recorder->file_path()) paths.push_back(recorder->file_path());
     }
-    paths_ = finished.get();
+    paths_ = paths;
     stop->store(true);
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));  // let the logger loop exit
-    spdlog::set_default_logger(previous_logger);
+    logger_thread.join();
     recorder->close();
+    spdlog::set_default_logger(previous_logger);
     EXPECT_GT(paths_.size(), 1u);
 }
 
-// Two toggles inside one second both name a file before the writer thread creates either, so
-// the second cannot rely on the first existing on disk to pick a new name.
 TEST_F(McapRecorderToggleTest, QuickTogglesEachGetTheirOwnFile) {
-    McapRecorder recorder("toggle_quick_test");
+    McapRecorder recorder("toggle_quick_test", dir_);
     const auto id = recorder.open_channel("/topic", "json", empty_json_schema());
     std::vector<std::filesystem::path> paths{recorder.file_path()};
     write_one(recorder, id, 1);
@@ -222,35 +265,29 @@ TEST_F(McapRecorderToggleTest, QuickTogglesEachGetTheirOwnFile) {
     }
 }
 
-// Toggling closes and opens files on the writer thread. A writer that holds the queue while it
-// does so would make every producer wait out each close.
-TEST_F(McapRecorderToggleTest, WritesDoNotWaitForTogglesToFinish) {
-    McapRecorder recorder("toggle_nowait_test");
+TEST_F(McapRecorderToggleTest, WritesDoNotWaitForTheWriterThreadWhileTogglesAreQueued) {
+    McapRecorder recorder("toggle_nowait_test", dir_);
     const auto id = recorder.open_channel("/topic", "json", empty_json_schema());
     std::vector<std::filesystem::path> paths{recorder.file_path()};
-    // A megabyte a message, so each close has real data to write out.
-    const std::vector<std::byte> payload(1 << 20, std::byte{'x'});
-    double worst_ms = 0.0;
-    for (int i = 0; i < 20; ++i) {
+    constexpr size_t kPayloadBytes = 1 << 20;
+    const std::vector<std::byte> payload(kPayloadBytes, std::byte{'x'});
+    McapRecorderTestAccess::hold_writer(recorder, true);
+    for (int i = 0; i < 10; ++i) {
         recorder.set_enabled(false);
         recorder.set_enabled(true);
         paths.push_back(recorder.file_path());
         for (int j = 0; j < 5; ++j) {
-            const auto start = std::chrono::steady_clock::now();
             recorder.write(id, payload.data(), payload.size(), 1 + static_cast<uint64_t>(j));
-            worst_ms = std::max(worst_ms, std::chrono::duration<double, std::milli>(
-                                              std::chrono::steady_clock::now() - start)
-                                              .count());
         }
     }
+    EXPECT_EQ(recorder.dropped_messages(), 0u);
+    McapRecorderTestAccess::hold_writer(recorder, false);
     recorder.close();
     paths_ = paths;
-    // A memcpy of 1 MB is well under a millisecond; a write that waited on a close is not.
-    EXPECT_LT(worst_ms, 50.0);
 }
 
 TEST_F(McapRecorderToggleTest, FlushWaitsForQueuedWrites) {
-    McapRecorder recorder("toggle_flush_test");
+    McapRecorder recorder("toggle_flush_test", dir_);
     const auto id = recorder.open_channel("/topic", "json", empty_json_schema());
     const std::filesystem::path path = recorder.file_path();
     paths_.push_back(path);
@@ -263,9 +300,8 @@ TEST_F(McapRecorderToggleTest, FlushWaitsForQueuedWrites) {
     recorder.close();
 }
 
-// The web page's recording timer shows this, so it counts from the current file's start.
 TEST_F(McapRecorderToggleTest, FileAgeRestartsWithEachFile) {
-    McapRecorder recorder("toggle_test");
+    McapRecorder recorder("toggle_test", dir_);
     paths_.push_back(recorder.file_path());
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     ASSERT_TRUE(recorder.file_age_s().has_value());
@@ -281,22 +317,19 @@ TEST_F(McapRecorderToggleTest, FileAgeRestartsWithEachFile) {
 }
 
 TEST_F(McapRecorderToggleTest, CloseIsFinal) {
-    McapRecorder recorder("toggle_test");
+    McapRecorder recorder("toggle_test", dir_);
     paths_.push_back(recorder.file_path());
     recorder.close();
     EXPECT_FALSE(recorder.set_enabled(true));
     EXPECT_EQ(recorder.file_path(), paths_.front());
 }
 
-// A disk that falls behind fills the queue. Video (over kLargeMessageBytes) stops at its lower cap
-// and is dropped; status and log messages still fit under the higher one and all arrive.
 TEST_F(McapRecorderToggleTest, FullQueueDropsVideoAndKeepsStatus) {
-    McapRecorder recorder("toggle_cap_test");
+    McapRecorder recorder("toggle_cap_test", dir_);
     const auto video = recorder.open_channel("/camera/video", "json", empty_json_schema());
     const auto status = recorder.open_channel("/status/system", "json", empty_json_schema());
     const std::filesystem::path path = recorder.file_path();
     paths_.push_back(path);
-    recorder.flush();  // The file is open before the writer is held.
 
     McapRecorderTestAccess::hold_writer(recorder, true);
     const std::vector<std::byte> frame(1 << 20, std::byte{0x11});
@@ -310,17 +343,242 @@ TEST_F(McapRecorderToggleTest, FullQueueDropsVideoAndKeepsStatus) {
                            1 + i);
         }
     }
-    // The cap counts every queued byte, the status messages too, so one frame fewer than
-    // kMaxQueuedLargeBytes / 1 MiB fits.
-    const uint64_t frames_that_fit = McapRecorder::kMaxQueuedLargeBytes / frame.size() - 1;
-    EXPECT_EQ(recorder.dropped_messages(), kFrames - frames_that_fit);
+    const uint64_t kFramesThatFitBesideStatus =
+        McapRecorder::kMaxQueuedLargeBytes / frame.size() - 1;
+    EXPECT_EQ(recorder.dropped_messages(), kFrames - kFramesThatFitBesideStatus);
 
     McapRecorderTestAccess::hold_writer(recorder, false);
     recorder.set_enabled(false);
     recorder.flush();
     FileContents contents = read_file(path);
-    EXPECT_EQ(contents.count_by_topic["/camera/video"], static_cast<int>(frames_that_fit));
+    EXPECT_EQ(contents.count_by_topic["/camera/video"],
+              static_cast<int>(kFramesThatFitBesideStatus));
     EXPECT_EQ(contents.count_by_topic["/status/system"], kFrames * kStatusPerFrame);
+    recorder.close();
+}
+
+TEST_F(McapRecorderToggleTest, PastSizeLimitIsFalseWhileTheNewFileIsNotCreatedYet) {
+    McapRecorder recorder("toggle_limit_test", dir_);
+    recorder.set_size_limits(1, std::nullopt);
+    recorder.set_enabled(false);
+    recorder.flush();
+    McapRecorderTestAccess::hold_writer(recorder, true);
+    recorder.set_enabled(true);
+    paths_.push_back(recorder.file_path());
+    EXPECT_FALSE(std::filesystem::exists(recorder.file_path()));
+    EXPECT_FALSE(recorder.past_size_limit());
+    McapRecorderTestAccess::hold_writer(recorder, false);
+    recorder.close();
+}
+
+TEST_F(McapRecorderToggleTest, DroppingAMessageNeverLogs) {
+    McapRecorder recorder("toggle_drop_log_test", dir_);
+    const auto video = recorder.open_channel("/camera/video", "json", empty_json_schema());
+    paths_.push_back(recorder.file_path());
+    recorder.flush();
+    McapRecorderTestAccess::hold_writer(recorder, true);
+    std::atomic<int> logged{0};
+    {
+        ScopedHookLogger hook([&logged](const std::string &) { ++logged; });
+        const std::vector<std::byte> frame(1 << 20, std::byte{0x11});
+        for (int i = 0; i < 200; ++i) recorder.write(video, frame.data(), frame.size(), 1 + i);
+        EXPECT_GT(recorder.dropped_messages(), 0u);
+        EXPECT_EQ(logged.load(), 0);
+    }
+    McapRecorderTestAccess::hold_writer(recorder, false);
+    recorder.close();
+}
+
+TEST_F(McapRecorderToggleTest, QueueCapCountsBytesUntilTheBatchIsWritten) {
+    McapRecorder recorder("toggle_inflight_test", dir_);
+    const auto video = recorder.open_channel("/camera/video", "json", empty_json_schema());
+    recorder.set_enabled(false);
+    recorder.flush();
+    McapRecorderTestAccess::hold_writer(recorder, true);
+    recorder.set_enabled(true);
+    paths_.push_back(recorder.file_path());
+
+    const std::vector<std::byte> frame(1 << 20, std::byte{0x11});
+    for (int i = 0; i < 100; ++i) recorder.write(video, frame.data(), frame.size(), 1 + i);
+    ASSERT_EQ(recorder.dropped_messages(), 0u);
+
+    std::promise<void> writer_inside_batch;
+    std::promise<void> release_writer;
+    std::atomic<bool> blocked{false};
+    auto release = release_writer.get_future().share();
+    {
+        ScopedHookLogger hook([&](const std::string &message) {
+            if (message.find("Recording to") == std::string::npos || blocked.exchange(true)) return;
+            writer_inside_batch.set_value();
+            release.wait();
+        });
+        auto inside = writer_inside_batch.get_future();
+        McapRecorderTestAccess::hold_writer(recorder, false);
+        ASSERT_EQ(inside.wait_for(std::chrono::seconds(10)), std::future_status::ready);
+        for (int i = 0; i < 100; ++i) recorder.write(video, frame.data(), frame.size(), 200 + i);
+        EXPECT_GT(recorder.dropped_messages(), 0u);
+        release_writer.set_value();
+        recorder.flush();
+    }
+    recorder.close();
+}
+
+TEST_F(McapRecorderToggleTest, AFailedOpenOfAnOlderFileLeavesTheNewerRecordingOn) {
+    McapRecorder recorder("toggle_late_failure_test", dir_);
+    recorder.set_enabled(false);
+    recorder.flush();
+    McapRecorderTestAccess::hold_writer(recorder, true);
+    recorder.set_enabled(true);
+    const std::filesystem::path doomed = recorder.file_path();
+    std::filesystem::create_directories(doomed);
+    paths_.push_back(doomed);
+    recorder.set_enabled(false);
+    recorder.set_enabled(true);
+    ASSERT_NE(recorder.file_path(), doomed);
+    paths_.push_back(recorder.file_path());
+    McapRecorderTestAccess::hold_writer(recorder, false);
+    recorder.flush();
+    EXPECT_TRUE(recorder.is_enabled());
+    recorder.close();
+}
+
+TEST_F(McapRecorderToggleTest, EvictsOnlyFromItsOwnDirectoryAndNeverFromAnother) {
+    const std::filesystem::path other = make_scratch_recordings_dir("toggle_other");
+    const std::filesystem::path sentinel = other / "sentinel.mcap";
+    const std::filesystem::path stale = dir_ / "stale.mcap";
+    constexpr uintmax_t kOverOneGb = 1100ULL * 1024 * 1024;
+    for (const auto &path : {sentinel, stale}) {
+        std::ofstream(path).close();
+        std::filesystem::resize_file(path, kOverOneGb);
+        std::filesystem::last_write_time(
+            path, std::filesystem::file_time_type::clock::now() - std::chrono::hours(24 * 365));
+    }
+    McapRecorder recorder("toggle_evict_test", dir_);
+    EXPECT_EQ(recorder.file_path().parent_path(), dir_);
+    paths_.push_back(recorder.file_path());
+    recorder.set_size_limits(std::nullopt, 1);
+    recorder.set_enabled(false);
+    recorder.set_enabled(true);
+    paths_.push_back(recorder.file_path());
+    recorder.flush();
+    recorder.close();
+    EXPECT_FALSE(std::filesystem::exists(stale)) << "the oldest file in the recorder's directory";
+    EXPECT_TRUE(std::filesystem::exists(sentinel)) << "a file outside the recorder's directory";
+    std::error_code ec;
+    std::filesystem::remove_all(other, ec);
+}
+
+TEST_F(McapRecorderToggleTest, HoldingDirectoryScanSurvivesAnUnreadableEntry) {
+    McapRecorder recorder("toggle_scan_test", dir_);
+    const std::filesystem::path loop = recorder.file_path().parent_path() / "zz_symlink_loop.mcap";
+    std::error_code ec;
+    std::filesystem::create_symlink(loop.filename(), loop, ec);
+    ASSERT_FALSE(ec);
+    paths_.push_back(loop);
+    recorder.set_size_limits(std::nullopt, 1);
+    recorder.set_enabled(false);
+    recorder.set_enabled(true);
+    paths_.push_back(recorder.file_path());
+    recorder.flush();
+    EXPECT_TRUE(recorder.is_enabled());
+    recorder.close();
+}
+
+TEST_F(McapRecorderToggleTest, SetEnabledRefusesAPathACameraIsReplaying) {
+    McapRecorder recorder("toggle_replay_test", dir_);
+    paths_.push_back(recorder.file_path());
+    ASSERT_TRUE(recorder.set_enabled(false));
+    recorder.flush();
+    bool refused = false;
+    for (int attempt = 0; attempt < 3 && !refused; ++attempt) {
+        for (int part = 0; part < 10; ++part) {
+            McapRecorder::reserve_input_path(
+                McapRecorderTestAccess::make_file_path(dir_, "toggle_replay_test", part));
+        }
+        refused = !recorder.set_enabled(true);
+        if (!refused) {
+            paths_.push_back(recorder.file_path());
+            ASSERT_TRUE(recorder.set_enabled(false));
+        }
+    }
+    EXPECT_TRUE(refused) << "recording opened a file a camera is replaying from";
+    EXPECT_FALSE(recorder.is_enabled());
+}
+
+TEST_F(McapRecorderToggleTest, PartSuffixSkipsPathsTheWriterHasNotCreatedYet) {
+    McapRecorder recorder("toggle_part_test", dir_);
+    paths_.push_back(recorder.file_path());
+    recorder.flush();
+    McapRecorderTestAccess::hold_writer(recorder, true);
+    std::set<std::filesystem::path> unique{recorder.file_path()};
+    for (int i = 0; i < 3; ++i) {
+        ASSERT_TRUE(recorder.set_enabled(false));
+        ASSERT_TRUE(recorder.set_enabled(true));
+        EXPECT_TRUE(unique.insert(recorder.file_path()).second)
+            << "a path was handed out twice before the writer created the first";
+    }
+    McapRecorderTestAccess::hold_writer(recorder, false);
+    recorder.close();
+    paths_.insert(paths_.end(), unique.begin(), unique.end());
+}
+
+TEST_F(McapRecorderToggleTest, MetadataAddedAfterToggleIsWrittenOnce) {
+    McapRecorder recorder("toggle_metadata_test", dir_);
+    paths_.push_back(recorder.file_path());
+    recorder.flush();
+    ASSERT_TRUE(recorder.set_enabled(false));
+    recorder.write_metadata("before_toggle", "a");
+    McapRecorderTestAccess::hold_writer(recorder, true);
+    ASSERT_TRUE(recorder.set_enabled(true));
+    const std::filesystem::path second = recorder.file_path();
+    paths_.push_back(second);
+    recorder.write_metadata("after_toggle", "b");
+    McapRecorderTestAccess::hold_writer(recorder, false);
+    recorder.close();
+
+    FileContents contents = read_file(second);
+    EXPECT_EQ(contents.metadata_count["before_toggle"], 1);
+    EXPECT_EQ(contents.metadata_count["after_toggle"], 1);
+}
+
+TEST_F(McapRecorderToggleTest, FailedChannelLogsOncePerFile) {
+    McapRecorder recorder("toggle_bad_channel_test", dir_);
+    paths_.push_back(recorder.file_path());
+    const auto bad = recorder.open_channel("/bad\xff", "json", empty_json_schema());
+    recorder.flush();
+    std::atomic<int> logged{0};
+    {
+        ScopedHookLogger hook([&logged](const std::string &message) {
+            if (message.find("Failed to open channel") != std::string::npos) ++logged;
+        });
+        for (uint64_t i = 1; i <= 20; ++i) write_one(recorder, bad, i);
+        recorder.flush();
+    }
+    EXPECT_EQ(logged.load(), 1) << "a channel that cannot be created logged once per message";
+    recorder.close();
+}
+
+TEST_F(McapRecorderToggleTest, WriteFailureLogsOncePerFile) {
+    McapRecorder recorder("toggle_write_failure_test", dir_);
+    paths_.push_back(recorder.file_path());
+    const auto channel = recorder.open_channel("/failing", "json", empty_json_schema());
+    recorder.flush();
+    McapRecorderTestAccess::fail_channel_writes(recorder, foxglove::FoxgloveError::IoError);
+    std::atomic<int> logged{0};
+    ScopedHookLogger hook([&logged](const std::string &message) {
+        if (message.find("Write to") != std::string::npos) ++logged;
+    });
+
+    for (uint64_t i = 1; i <= 20; ++i) write_one(recorder, channel, i);
+    recorder.flush();
+    EXPECT_EQ(logged.load(), 1) << "a disk error logged once per message";
+
+    ASSERT_TRUE(recorder.set_enabled(false));
+    ASSERT_TRUE(recorder.set_enabled(true));
+    paths_.push_back(recorder.file_path());
+    for (uint64_t i = 21; i <= 40; ++i) write_one(recorder, channel, i);
+    recorder.flush();
+    EXPECT_EQ(logged.load(), 2) << "the second file did not log its own first failure";
     recorder.close();
 }
 

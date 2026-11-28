@@ -1,0 +1,12 @@
+calibration_id = "synthetic_cage_lens_118deg"
+width = 1920
+height = 1080
+fx = 1097.0
+fy = 1097.0
+cx = 960.0
+cy = 540.0
+k1 = -0.24271
+k2 = 0.02949
+p1 = 0.0
+p2 = 0.0
+k3 = 0.0

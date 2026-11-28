@@ -1,19 +1,11 @@
-"""Write recordings in the layout of ``docs/foxglove_recording_format.md`` from Python.
-
-A thin wrapper over the Foxglove SDK writer. ``McapWriter`` opens one file in its own logging
-context (so the same topic can be written to several files in one process), writes the
-``auto_battlebot`` metadata record, and hands out channels by topic. Every ``log_*`` method takes
-an explicit ``log_time_ns``; nothing here reads the wall clock.
-
-The JSON schemas below are the canonical texts. ``include/foxglove_adapters/json_schemas.hpp``
-holds the same bytes for the C++ writer.
-"""
+"""Write recordings in the layout of ``docs/reference/recording/foxglove_recording_format.md``."""
 
 from __future__ import annotations
 
 import json
 import math
 import struct
+from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
@@ -40,18 +32,16 @@ DETECTIONS_JSON_SCHEMA = """{"type":"object","title":"auto_battlebot.Detections"
 
 DIAGNOSTICS_JSON_SCHEMA = """{"type":"object","title":"auto_battlebot.Diagnostics","description":"One key per subsection of a diagnostics module; the empty subsection is keyed by the module name","additionalProperties":{"type":"object","properties":{"level":{"type":"integer","description":"0 OK, 1 WARN, 2 ERROR, 3 STALE"},"message":{"type":"string"},"age_ms":{"type":"number","description":"Milliseconds since the subsection was last logged"},"held":{"type":"boolean","description":"Not logged since the previous message for this module; the values repeat it"},"values":{"type":"object","additionalProperties":{"type":["number","string","null"]}}},"required":["level","message","values"]}}"""  # noqa: E501
 
-ESP32_DIAGNOSTICS_JSON_SCHEMA = """{"type":"object","title":"auto_battlebot.Esp32Diagnostics","description":"One Mr Stabs Mk2 firmware diagnostics event","properties":{"host_receive_ns":{"type":"integer","description":"Host wall clock when the line arrived, ns; also the MCAP log time"},"timestamp_ms":{"type":"integer","description":"Robot clock, ms"},"radio_connected":{"type":"boolean"},"armed":{"type":"boolean"},"a_percent":{"type":"number"},"b_percent":{"type":"number"},"button_state":{"type":"boolean"},"flip_switch":{"type":"integer"},"left_cmd":{"type":"number","description":"Left motor command after PID and mixer, percent"},"right_cmd":{"type":"number","description":"Right motor command after PID and mixer, percent"},"accel_x":{"type":"number"},"accel_y":{"type":"number"},"accel_z":{"type":"number"},"is_upside_down":{"type":"boolean"},"loop_us":{"type":"integer"},"wifi_clients":{"type":"integer"},"orientation_x":{"type":"number","description":"BNO055 Euler angle, degrees"},"orientation_y":{"type":"number","description":"BNO055 Euler angle, degrees"},"orientation_z":{"type":"number","description":"BNO055 Euler angle, degrees"},"pid_setpoint":{"type":"number"},"pid_output":{"type":"number"},"vbat":{"type":["number","null"],"description":"Pack voltage, V; null when the firmware sends none"},"ibat":{"type":["number","null"],"description":"Pack current, A, positive discharging; null when the firmware sends none"},"yaw_rate":{"type":["number","null"],"description":"deg/s clockwise; null when the firmware sends none"},"yaw_rate_cmd":{"type":["number","null"],"description":"deg/s clockwise; null when the yaw loop is not running or the firmware sends none"},"motor_rise_left":{"type":["number","null"],"description":"Left winding temperature rise above ambient from the guard thermal model, C; null when the firmware sends none"},"motor_rise_right":{"type":["number","null"],"description":"Right winding temperature rise above ambient from the guard thermal model, C; null when the firmware sends none"},"motor_speed_left":{"type":["number","null"],"description":"Left motor shaft speed, rad/s, signed; null when the firmware sends none"},"motor_speed_right":{"type":["number","null"],"description":"Right motor shaft speed, rad/s, signed; null when the firmware sends none"},"motor_amps_left":{"type":["number","null"],"description":"Left estimated winding current, A; null when the firmware sends none"},"motor_amps_right":{"type":["number","null"],"description":"Right estimated winding current, A; null when the firmware sends none"},"guard_scale":{"type":["number","null"],"description":"Stall guard command scale; 1 passes commands through, below 1 is limiting; null when the firmware sends none"},"guard_gain":{"type":["number","null"],"description":"Stall guard shunt correction gain on the model current; null when the firmware sends none"},"guard_state":{"type":["integer","null"],"description":"Stall guard state: 0 OFF, 1 NOMINAL, 2 HOT, 3 LIMITING; null when the firmware sends none"},"guard_sensors":{"type":["integer","null"],"description":"Stall guard current sources: 0 FUSED, 1 SHUNT_ONLY, 2 ERPM_ONLY, 3 NONE; null when the firmware sends none"},"stall_flags":{"type":["integer","null"],"description":"Bit 0 left motor stalled, bit 1 right; null when the firmware sends none"},"erpm_crc_errors":{"type":["integer","null"],"description":"eRPM telemetry CRC errors, both ESCs summed since boot; null when the firmware sends none"},"seq":{"type":["integer","null"],"description":"Firmware row counter, +1 per row sent; a gap means dropped rows; null when the firmware sends none"},"backfill":{"type":["boolean","null"],"description":"Row from the telemetry ring that waited for a poll or for the link; its host_receive_ns is late, so clock fits skip it; null on event-stream rows"}},"required":["host_receive_ns","timestamp_ms","radio_connected","armed","a_percent","b_percent","button_state","flip_switch","left_cmd","right_cmd","accel_x","accel_y","accel_z","is_upside_down","loop_us","wifi_clients","orientation_x","orientation_y","orientation_z","pid_setpoint","pid_output","vbat","ibat","yaw_rate","yaw_rate_cmd","motor_rise_left","motor_rise_right","motor_speed_left","motor_speed_right","motor_amps_left","motor_amps_right","guard_scale","guard_gain","guard_state","guard_sensors","stall_flags","erpm_crc_errors","seq","backfill"]}"""  # noqa: E501
+ESP32_DIAGNOSTICS_JSON_SCHEMA = """{"type":"object","title":"auto_battlebot.Esp32Diagnostics","description":"One Mr Stabs Mk2 firmware diagnostics event","properties":{"host_receive_ns":{"type":"integer","description":"Host wall clock when the line arrived, ns; also the MCAP log time"},"timestamp_ms":{"type":"integer","description":"Robot clock, ms"},"radio_connected":{"type":"boolean"},"armed":{"type":"boolean"},"a_percent":{"type":"number"},"b_percent":{"type":"number"},"button_state":{"type":"boolean"},"flip_switch":{"type":"integer"},"left_cmd":{"type":"number","description":"Left motor command after PID and mixer, percent"},"right_cmd":{"type":"number","description":"Right motor command after PID and mixer, percent"},"accel_x":{"type":"number"},"accel_y":{"type":"number"},"accel_z":{"type":"number"},"is_upside_down":{"type":"boolean"},"loop_us":{"type":"integer"},"wifi_clients":{"type":"integer"},"orientation_x":{"type":"number","description":"BNO055 Euler angle, degrees"},"orientation_y":{"type":"number","description":"BNO055 Euler angle, degrees"},"orientation_z":{"type":"number","description":"BNO055 Euler angle, degrees"},"pid_setpoint":{"type":"number"},"pid_output":{"type":"number"},"vbat":{"type":["number","null"],"description":"Pack voltage, V; null when the firmware sends none"},"ibat":{"type":["number","null"],"description":"Pack current, A, positive discharging; null when the firmware sends none"},"yaw_rate":{"type":["number","null"],"description":"deg/s clockwise; null when the firmware sends none"},"yaw_rate_cmd":{"type":["number","null"],"description":"deg/s clockwise; null when the yaw loop is not running or the firmware sends none"},"motor_rise_left":{"type":["number","null"],"description":"Left winding temperature rise above ambient from the guard thermal model, C; null when the firmware sends none"},"motor_rise_right":{"type":["number","null"],"description":"Right winding temperature rise above ambient from the guard thermal model, C; null when the firmware sends none"},"motor_speed_left":{"type":["number","null"],"description":"Left motor shaft speed, rad/s, signed; null when the firmware sends none"},"motor_speed_right":{"type":["number","null"],"description":"Right motor shaft speed, rad/s, signed; null when the firmware sends none"},"motor_amps_left":{"type":["number","null"],"description":"Left estimated winding current, A; null when the firmware sends none"},"motor_amps_right":{"type":["number","null"],"description":"Right estimated winding current, A; null when the firmware sends none"},"guard_scale":{"type":["number","null"],"description":"Stall guard command scale; 1 passes commands through, below 1 is limiting; null when the firmware sends none"},"guard_gain":{"type":["number","null"],"description":"Stall guard shunt correction gain on the model current; null when the firmware sends none"},"guard_state":{"type":["integer","null"],"description":"Stall guard state: 0 OFF, 1 NOMINAL, 2 HOT, 3 LIMITING, 4 TRIPPED; null when the firmware sends none"},"guard_sensors":{"type":["integer","null"],"description":"Stall guard current sources: 0 FUSED, 1 SHUNT_ONLY, 2 ERPM_ONLY, 3 NONE; null when the firmware sends none"},"stall_flags":{"type":["integer","null"],"description":"Bit 0 left motor stalled, bit 1 right; null when the firmware sends none"},"erpm_crc_errors":{"type":["integer","null"],"description":"eRPM telemetry CRC errors, both ESCs summed since boot; null when the firmware sends none"},"seq":{"type":["integer","null"],"description":"Firmware row counter, +1 per row sent; a gap means dropped rows; null when the firmware sends none"},"backfill":{"type":["boolean","null"],"description":"Row from the telemetry ring that waited for a poll or for the link; its host_receive_ns is late, so clock fits skip it; null on event-stream rows"}},"required":["host_receive_ns","timestamp_ms","radio_connected","armed","a_percent","b_percent","button_state","flip_switch","left_cmd","right_cmd","accel_x","accel_y","accel_z","is_upside_down","loop_us","wifi_clients","orientation_x","orientation_y","orientation_z","pid_setpoint","pid_output","vbat","ibat","yaw_rate","yaw_rate_cmd","motor_rise_left","motor_rise_right","motor_speed_left","motor_speed_right","motor_amps_left","motor_amps_right","guard_scale","guard_gain","guard_state","guard_sensors","stall_flags","erpm_crc_errors","seq","backfill"]}"""  # noqa: E501
 
-ESPNOW_TELEMETRY_JSON_SCHEMA = """{"type":"object","title":"auto_battlebot.EspNowTelemetry","description":"One Mr Stabs Mk2 telemetry frame received over the ESP-NOW dongle","properties":{"host_receive_ns":{"type":"integer","description":"Host wall clock when the frame arrived, ns; also the MCAP log time"},"timestamp_ms":{"type":"integer","description":"Robot clock, ms"},"loop_us":{"type":"integer"},"a_percent":{"type":["number","null"],"description":"Arbitrated drive command after the flip"},"b_percent":{"type":["number","null"]},"left_cmd":{"type":["number","null"]},"right_cmd":{"type":["number","null"]},"accel_x":{"type":["number","null"]},"accel_y":{"type":["number","null"]},"accel_z":{"type":["number","null"]},"orientation_x":{"type":["number","null"],"description":"BNO055 Euler angle, degrees"},"orientation_y":{"type":["number","null"],"description":"BNO055 Euler angle, degrees"},"orientation_z":{"type":["number","null"],"description":"BNO055 Euler angle, degrees"},"pid_setpoint":{"type":["number","null"]},"pid_output":{"type":["number","null"]},"vbat":{"type":["number","null"],"description":"Pack voltage, V; null without the INA228"},"ibat":{"type":["number","null"],"description":"Pack current, A, positive discharging; null without the INA228"},"yaw_rate":{"type":["number","null"],"description":"deg/s clockwise"},"yaw_rate_cmd":{"type":["number","null"],"description":"deg/s clockwise; null when the yaw loop is not running"},"linear_accel_x":{"type":["number","null"],"description":"BNO055 fused acceleration with gravity removed, m/s^2, chip frame"},"linear_accel_y":{"type":["number","null"],"description":"BNO055 fused acceleration with gravity removed, m/s^2, chip frame"},"linear_accel_z":{"type":["number","null"],"description":"BNO055 fused acceleration with gravity removed, m/s^2, chip frame"},"gyro_x":{"type":["number","null"],"description":"Gyro rate about the chip axis, deg/s, right-handed"},"gyro_y":{"type":["number","null"],"description":"Gyro rate about the chip axis, deg/s, right-handed"},"imu_calib_sys":{"type":"integer","description":"BNO055 CALIB_STAT level, 0 uncalibrated to 3 fully calibrated; IMUPLUS mode reaches 3 without the magnetometer"},"imu_calib_gyro":{"type":"integer","description":"BNO055 CALIB_STAT level, 0 uncalibrated to 3 fully calibrated"},"imu_calib_accel":{"type":"integer","description":"BNO055 CALIB_STAT level, 0 uncalibrated to 3 fully calibrated"},"imu_calib_mag":{"type":"integer","description":"BNO055 CALIB_STAT level, 0 uncalibrated to 3 fully calibrated; stays 0 in IMUPLUS mode, which leaves the magnetometer out"},"radio_connected":{"type":"boolean"},"armed":{"type":"boolean"},"autonomy_enabled":{"type":"boolean","description":"ch5 (SA) as the robot saw it; gates espnow_active"},"button_state":{"type":"boolean"},"flip_switch":{"type":"integer"},"is_upside_down":{"type":"boolean"},"espnow_active":{"type":"boolean","description":"ESP-NOW supplied this tick's drive command"},"espnow_channel":{"type":"integer","description":"Channel the robot listens on; 0 while sweeping"},"espnow_age_ms":{"type":["integer","null"],"description":"Since the robot last accepted an ESP-NOW command frame; null before the first"},"espnow_seq":{"type":"integer","description":"Last accepted command sequence number"},"jetson_tx_us":{"type":"integer","description":"Host monotonic send time of that command, echoed"},"espnow_lq":{"type":"integer","description":"Robot telemetry send ACK success, percent over the last 32 frames"},"telemetry_seq":{"type":"integer","description":"Robot telemetry frame counter, +1 per frame sent; a gap means dropped frames"},"motor_rise_left":{"type":["number","null"],"description":"Left winding temperature rise above ambient from the guard thermal model, C"},"motor_rise_right":{"type":["number","null"],"description":"Right winding temperature rise above ambient from the guard thermal model, C"},"motor_speed_left":{"type":["number","null"],"description":"Left motor shaft speed, rad/s, signed"},"motor_speed_right":{"type":["number","null"],"description":"Right motor shaft speed, rad/s, signed"},"motor_amps_left":{"type":["number","null"],"description":"Left estimated winding current, A"},"motor_amps_right":{"type":["number","null"],"description":"Right estimated winding current, A"},"guard_scale":{"type":["number","null"],"description":"Stall guard command scale; 1 passes commands through, below 1 is limiting"},"guard_gain":{"type":["number","null"],"description":"Stall guard shunt correction gain on the model current"},"guard_state":{"type":"integer","description":"Stall guard state: 0 OFF, 1 NOMINAL, 2 HOT, 3 LIMITING"},"guard_sensors":{"type":"integer","description":"Stall guard current sources: 0 FUSED, 1 SHUNT_ONLY, 2 ERPM_ONLY, 3 NONE"},"stall_flags":{"type":"integer","description":"Bit 0 left motor stalled, bit 1 right"},"erpm_crc_errors":{"type":"integer","description":"eRPM telemetry CRC errors, both ESCs summed since boot"},"round_trip_us":{"type":["integer","null"],"description":"Host monotonic arrival minus jetson_tx_us; null before the first accepted command"}},"required":["host_receive_ns","timestamp_ms","loop_us","a_percent","b_percent","left_cmd","right_cmd","accel_x","accel_y","accel_z","orientation_x","orientation_y","orientation_z","pid_setpoint","pid_output","vbat","ibat","yaw_rate","yaw_rate_cmd","linear_accel_x","linear_accel_y","linear_accel_z","gyro_x","gyro_y","imu_calib_sys","imu_calib_gyro","imu_calib_accel","imu_calib_mag","radio_connected","armed","autonomy_enabled","button_state","flip_switch","is_upside_down","espnow_active","espnow_channel","espnow_age_ms","espnow_seq","jetson_tx_us","espnow_lq","telemetry_seq","motor_rise_left","motor_rise_right","motor_speed_left","motor_speed_right","motor_amps_left","motor_amps_right","guard_scale","guard_gain","guard_state","guard_sensors","stall_flags","erpm_crc_errors","round_trip_us"]}"""  # noqa: E501
+ESPNOW_TELEMETRY_JSON_SCHEMA = """{"type":"object","title":"auto_battlebot.EspNowTelemetry","description":"One Mr Stabs Mk2 telemetry frame received over the ESP-NOW dongle","properties":{"host_receive_ns":{"type":"integer","description":"Host wall clock when the frame arrived, ns; also the MCAP log time"},"timestamp_ms":{"type":"integer","description":"Robot clock, ms"},"loop_us":{"type":"integer"},"a_percent":{"type":["number","null"],"description":"Arbitrated drive command after the flip"},"b_percent":{"type":["number","null"]},"left_cmd":{"type":["number","null"]},"right_cmd":{"type":["number","null"]},"accel_x":{"type":["number","null"]},"accel_y":{"type":["number","null"]},"accel_z":{"type":["number","null"]},"orientation_x":{"type":["number","null"],"description":"BNO055 Euler angle, degrees"},"orientation_y":{"type":["number","null"],"description":"BNO055 Euler angle, degrees"},"orientation_z":{"type":["number","null"],"description":"BNO055 Euler angle, degrees"},"pid_setpoint":{"type":["number","null"]},"pid_output":{"type":["number","null"]},"vbat":{"type":["number","null"],"description":"Pack voltage, V; null without the INA228"},"ibat":{"type":["number","null"],"description":"Pack current, A, positive discharging; null without the INA228"},"yaw_rate":{"type":["number","null"],"description":"deg/s clockwise"},"yaw_rate_cmd":{"type":["number","null"],"description":"deg/s clockwise; null when the yaw loop is not running"},"linear_accel_x":{"type":["number","null"],"description":"BNO055 fused acceleration with gravity removed, m/s^2, chip frame"},"linear_accel_y":{"type":["number","null"],"description":"BNO055 fused acceleration with gravity removed, m/s^2, chip frame"},"linear_accel_z":{"type":["number","null"],"description":"BNO055 fused acceleration with gravity removed, m/s^2, chip frame"},"gyro_x":{"type":["number","null"],"description":"Gyro rate about the chip axis, deg/s, right-handed"},"gyro_y":{"type":["number","null"],"description":"Gyro rate about the chip axis, deg/s, right-handed"},"imu_calib_sys":{"type":"integer","description":"BNO055 CALIB_STAT level, 0 uncalibrated to 3 fully calibrated; IMUPLUS mode reaches 3 without the magnetometer"},"imu_calib_gyro":{"type":"integer","description":"BNO055 CALIB_STAT level, 0 uncalibrated to 3 fully calibrated"},"imu_calib_accel":{"type":"integer","description":"BNO055 CALIB_STAT level, 0 uncalibrated to 3 fully calibrated"},"imu_calib_mag":{"type":"integer","description":"BNO055 CALIB_STAT level, 0 uncalibrated to 3 fully calibrated; stays 0 in IMUPLUS mode, which leaves the magnetometer out"},"radio_connected":{"type":"boolean"},"armed":{"type":"boolean"},"autonomy_enabled":{"type":"boolean","description":"ch5 (SA) as the robot saw it; gates espnow_active"},"button_state":{"type":"boolean"},"flip_switch":{"type":"integer"},"is_upside_down":{"type":"boolean"},"espnow_active":{"type":"boolean","description":"ESP-NOW supplied this tick's drive command"},"espnow_channel":{"type":"integer","description":"Channel the robot listens on; 0 while sweeping"},"espnow_age_ms":{"type":["integer","null"],"description":"Since the robot last accepted an ESP-NOW command frame; null before the first"},"espnow_seq":{"type":"integer","description":"Last accepted command sequence number"},"jetson_tx_us":{"type":"integer","description":"Host monotonic send time of that command, echoed"},"espnow_lq":{"type":"integer","description":"Robot telemetry send ACK success, percent over the last 32 frames"},"telemetry_seq":{"type":"integer","description":"Robot telemetry frame counter, +1 per frame sent; a gap means dropped frames"},"motor_rise_left":{"type":["number","null"],"description":"Left winding temperature rise above ambient from the guard thermal model, C"},"motor_rise_right":{"type":["number","null"],"description":"Right winding temperature rise above ambient from the guard thermal model, C"},"motor_speed_left":{"type":["number","null"],"description":"Left motor shaft speed, rad/s, signed"},"motor_speed_right":{"type":["number","null"],"description":"Right motor shaft speed, rad/s, signed"},"motor_amps_left":{"type":["number","null"],"description":"Left estimated winding current, A"},"motor_amps_right":{"type":["number","null"],"description":"Right estimated winding current, A"},"guard_scale":{"type":["number","null"],"description":"Stall guard command scale; 1 passes commands through, below 1 is limiting"},"guard_gain":{"type":["number","null"],"description":"Stall guard shunt correction gain on the model current"},"guard_state":{"type":"integer","description":"Stall guard state: 0 OFF, 1 NOMINAL, 2 HOT, 3 LIMITING, 4 TRIPPED"},"guard_sensors":{"type":"integer","description":"Stall guard current sources: 0 FUSED, 1 SHUNT_ONLY, 2 ERPM_ONLY, 3 NONE"},"stall_flags":{"type":"integer","description":"Bit 0 left motor stalled, bit 1 right"},"erpm_crc_errors":{"type":"integer","description":"eRPM telemetry CRC errors, both ESCs summed since boot"},"round_trip_us":{"type":["integer","null"],"description":"Host monotonic arrival minus jetson_tx_us; null before the first accepted command"}},"required":["host_receive_ns","timestamp_ms","loop_us","a_percent","b_percent","left_cmd","right_cmd","accel_x","accel_y","accel_z","orientation_x","orientation_y","orientation_z","pid_setpoint","pid_output","vbat","ibat","yaw_rate","yaw_rate_cmd","linear_accel_x","linear_accel_y","linear_accel_z","gyro_x","gyro_y","imu_calib_sys","imu_calib_gyro","imu_calib_accel","imu_calib_mag","radio_connected","armed","autonomy_enabled","button_state","flip_switch","is_upside_down","espnow_active","espnow_channel","espnow_age_ms","espnow_seq","jetson_tx_us","espnow_lq","telemetry_seq","motor_rise_left","motor_rise_right","motor_speed_left","motor_speed_right","motor_amps_left","motor_amps_right","guard_scale","guard_gain","guard_state","guard_sensors","stall_flags","erpm_crc_errors","round_trip_us"]}"""  # noqa: E501
 
 APRILTAG_ROBOT_TAGS_JSON_SCHEMA = """{"type":"object","title":"auto_battlebot.AprilTagRobotTags","description":"Robot AprilTag detections for one frame, with both IPPE PnP solutions","properties":{"image_stamp_ns":{"type":"integer","description":"Frame image stamp, ns"},"frame_id":{"type":"string"},"camera":{"type":"object","properties":{"fx":{"type":"number"},"fy":{"type":"number"},"cx":{"type":"number"},"cy":{"type":"number"},"width":{"type":"integer"},"height":{"type":"integer"}},"required":["fx","fy","cx","cy","width","height"]},"tag_size_m":{"type":"number"},"roi":{"type":["array","null"],"description":"[x, y, w, h] searched, null when the full frame was searched","items":{"type":"integer"}},"detections":{"type":"array","items":{"type":"object","properties":{"id":{"type":"integer"},"corners":{"type":"array","description":"[u, v] pixels, OpenCV aruco order: clockwise from the marker's top-left","items":{"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2},"minItems":4,"maxItems":4},"decision_margin":{"type":["number","null"]},"solutions":{"type":"array","description":"solvePnPGeneric IPPE_SQUARE, sorted by reprojection error ascending; rvec/tvec map tag to camera","items":{"type":"object","properties":{"rvec":{"type":"array","items":{"type":"number"}},"tvec":{"type":"array","items":{"type":"number"}},"reprojection_error_px":{"type":"number"}},"required":["rvec","tvec","reprojection_error_px"]}}},"required":["id","corners","decision_margin","solutions"]}}},"required":["image_stamp_ns","frame_id","camera","tag_size_m","roi","detections"]}"""  # noqa: E501
 
-# Topics whose payloads are JSON, with their schema. Everything else is a Foxglove protobuf.
 JSON_TOPIC_SCHEMAS: dict[str, tuple[str, str]] = {
     mcap_io.FRAME_META_TOPIC: (FRAME_META_SCHEMA_NAME, FRAME_META_JSON_SCHEMA),
     mcap_io.BLOB_DETECTIONS_TOPIC: (DETECTIONS_SCHEMA_NAME, DETECTIONS_JSON_SCHEMA),
     mcap_io.KEYPOINT_DETECTIONS_TOPIC: (DETECTIONS_SCHEMA_NAME, DETECTIONS_JSON_SCHEMA),
-    # Topic names match auto_battlebot.recording.sysid_io, which reads them.
     "/robot/esp32_diagnostics": (ESP32_DIAGNOSTICS_SCHEMA_NAME, ESP32_DIAGNOSTICS_JSON_SCHEMA),
     "/robot/espnow_telemetry": (ESPNOW_TELEMETRY_SCHEMA_NAME, ESPNOW_TELEMETRY_JSON_SCHEMA),
     "/apriltag/robot_tags": (APRILTAG_ROBOT_TAGS_SCHEMA_NAME, APRILTAG_ROBOT_TAGS_JSON_SCHEMA),
@@ -70,32 +60,33 @@ LATCHED_TOPICS = frozenset(
 )
 
 
-# Chunk compression names as they appear in an MCAP summary's chunk indexes.
-_COMPRESSION = {"": None, "none": None, "zstd": MCAPCompression.Zstd, "lz4": MCAPCompression.Lz4}
+class Compression(str, Enum):
+    NONE = "none"
+    ZSTD = "zstd"
+    LZ4 = "lz4"
 
 
-def chunk_compression(name: str | None) -> Any:
-    """Writer option for a chunk compression name (``none``, ``zstd``, ``lz4``)."""
-    key = (name or "").lower()
-    if key not in _COMPRESSION:
-        raise ValueError(f"unknown chunk compression {name!r}")
-    return _COMPRESSION[key]
+_COMPRESSION = {
+    Compression.NONE: None,
+    Compression.ZSTD: MCAPCompression.Zstd,
+    Compression.LZ4: MCAPCompression.Lz4,
+}
 
 
-def read_chunk_compression(path: Path | str) -> str:
-    """The chunk compression a file was written with (``""`` for none), from its summary."""
+def chunk_compression(compression: Compression) -> Any:
+    """Writer option for a chunk compression."""
+    return _COMPRESSION[compression]
+
+
+def read_chunk_compression(path: Path | str) -> Compression:
+    """The chunk compression a file was written with from its summary."""
     from mcap.reader import make_reader
 
     with open(path, "rb") as handle:
         summary = make_reader(handle).get_summary()
     if summary is None or not summary.chunk_indexes:
-        return ""
-    return str(summary.chunk_indexes[0].compression or "")
-
-
-# ---------------------------------------------------------------------------
-# Value conversions
-# ---------------------------------------------------------------------------
+        return Compression.NONE
+    return Compression(str(summary.chunk_indexes[0].compression or "none"))
 
 
 def timestamp_from_ns(stamp_ns: int) -> fg.Timestamp:
@@ -129,7 +120,7 @@ def quaternion(q: Sequence[float]) -> fg.Quaternion:
 
 
 def pose(p: mcap_io.Pose) -> fg.Pose:
-    return fg.Pose(position=vector3(p.position), orientation=quaternion(p.orientation))
+    return fg.Pose(position=vector3(p.position), orientation=quaternion(p.orientation_xyzw))
 
 
 def identity_pose() -> fg.Pose:
@@ -280,19 +271,18 @@ def point_cloud_xyz(stamp_ns: int, frame_id: str, points: np.ndarray) -> fg.Poin
 
 
 _LINE_TYPES = {
-    "LINE_STRIP": fg.LinePrimitiveLineType.LineStrip,
-    "LINE_LOOP": fg.LinePrimitiveLineType.LineLoop,
-    "LINE_LIST": fg.LinePrimitiveLineType.LineList,
+    mcap_io.LineType.LINE_STRIP: fg.LinePrimitiveLineType.LineStrip,
+    mcap_io.LineType.LINE_LOOP: fg.LinePrimitiveLineType.LineLoop,
+    mcap_io.LineType.LINE_LIST: fg.LinePrimitiveLineType.LineList,
 }
 
 _LOG_LEVELS = {
-    "UNKNOWN": fg.LogLevel.Unknown,
-    "DEBUG": fg.LogLevel.Debug,
-    "INFO": fg.LogLevel.Info,
-    "WARN": fg.LogLevel.Warning,
-    "WARNING": fg.LogLevel.Warning,
-    "ERROR": fg.LogLevel.Error,
-    "FATAL": fg.LogLevel.Fatal,
+    mcap_io.LogLevel.UNKNOWN: fg.LogLevel.Unknown,
+    mcap_io.LogLevel.DEBUG: fg.LogLevel.Debug,
+    mcap_io.LogLevel.INFO: fg.LogLevel.Info,
+    mcap_io.LogLevel.WARN: fg.LogLevel.Warning,
+    mcap_io.LogLevel.ERROR: fg.LogLevel.Error,
+    mcap_io.LogLevel.FATAL: fg.LogLevel.Fatal,
 }
 
 
@@ -352,7 +342,7 @@ def scene_entity_deletion(deletion: mcap_io.SceneEntityDeletion) -> fg.SceneEnti
         timestamp=timestamp_from_ns(deletion.stamp_ns),
         type=(
             fg.SceneEntityDeletionType.All
-            if deletion.type == "ALL"
+            if deletion.type == mcap_io.DeletionType.ALL
             else fg.SceneEntityDeletionType.MatchingId
         ),
         id=deletion.id,
@@ -386,10 +376,6 @@ def json_number(value: Any) -> Any:
         return None if math.isnan(f) or math.isinf(f) else f
     return value
 
-
-# ---------------------------------------------------------------------------
-# Writer
-# ---------------------------------------------------------------------------
 
 _PROTOBUF_CHANNEL_CLASSES: dict[str, Callable[..., Any]] = {
     "foxglove.CompressedImage": fg_channels.CompressedImageChannel,
@@ -425,11 +411,9 @@ class McapWriter:
         active_profile: str | None = None,
         *,
         allow_overwrite: bool = False,
-        compression: str | None = None,
+        compression: Compression = Compression.NONE,
         metadata: dict[str, dict[str, str]] | None = None,
     ) -> None:
-        """``compression`` is the chunk compression: ``None``/``"none"``, ``"zstd"`` or ``"lz4"``.
-        The C++ recorder writes none (the contract default); JPEG-heavy derived files use zstd."""
         self.path = Path(path)
         self._context = foxglove.Context()
         options = MCAPWriteOptions(compression=chunk_compression(compression), profile="")

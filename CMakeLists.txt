@@ -1,17 +1,13 @@
 cmake_minimum_required(VERSION 3.14)
 project(auto_battlebot)
 
-# Set C++ standard
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# Generate compile_commands.json for IDE support
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-# Option to enable testing
 option(BUILD_TESTING "Build tests" OFF)
 
-# Option to enable debug build
 option(BUILD_DEBUG "Build with debug flags" OFF)
 
 if(BUILD_TESTING)
@@ -21,8 +17,29 @@ endif()
 if(BUILD_DEBUG)
     message("Building with debug flags")
 endif()
+set(AUTO_BATTLEBOT_SANITIZER "none" CACHE STRING "Sanitizer for every target: none, address or thread")
+set_property(CACHE AUTO_BATTLEBOT_SANITIZER PROPERTY STRINGS none address thread)
+if(NOT AUTO_BATTLEBOT_SANITIZER MATCHES "^(none|address|thread)$")
+    message(FATAL_ERROR
+        "AUTO_BATTLEBOT_SANITIZER='${AUTO_BATTLEBOT_SANITIZER}' is invalid. Valid values: none, address, thread")
+endif()
+if(NOT AUTO_BATTLEBOT_SANITIZER STREQUAL "none")
+    message("Building with -fsanitize=${AUTO_BATTLEBOT_SANITIZER}")
+    add_compile_options(
+        "$<$<COMPILE_LANGUAGE:CXX>:-fsanitize=${AUTO_BATTLEBOT_SANITIZER}>"
+        "$<$<COMPILE_LANGUAGE:CXX>:-fno-omit-frame-pointer>"
+        "$<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:GNU>>:-Wno-error=maybe-uninitialized>"
+        "$<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-fsanitize=${AUTO_BATTLEBOT_SANITIZER}>"
+        "$<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-fno-omit-frame-pointer>"
+    )
+    add_compile_definitions(AUTO_BATTLEBOT_SANITIZED)
+    if(AUTO_BATTLEBOT_SANITIZER STREQUAL "thread")
+        add_compile_definitions(AUTO_BATTLEBOT_THREAD_SANITIZED)
+    endif()
+    add_link_options(-fsanitize=${AUTO_BATTLEBOT_SANITIZER} -fno-omit-frame-pointer)
+endif()
 
-# Fetch external dependencies from git
+
 include(FetchContent)
 
 FetchContent_Declare(
@@ -30,7 +47,7 @@ FetchContent_Declare(
     GIT_REPOSITORY https://github.com/marzer/tomlplusplus.git
     GIT_TAG v3.4.0
     GIT_SHALLOW TRUE
-    UPDATE_DISCONNECTED TRUE # Don't try to update if already fetched
+    UPDATE_DISCONNECTED TRUE
 )
 
 FetchContent_Declare(
@@ -38,7 +55,7 @@ FetchContent_Declare(
     GIT_REPOSITORY https://github.com/CLIUtils/CLI11.git
     GIT_TAG v2.4.1
     GIT_SHALLOW TRUE
-    UPDATE_DISCONNECTED TRUE # Don't try to update if already fetched
+    UPDATE_DISCONNECTED TRUE
 )
 
 FetchContent_Declare(
@@ -46,12 +63,9 @@ FetchContent_Declare(
     GIT_REPOSITORY https://github.com/Neargye/magic_enum.git
     GIT_TAG v0.9.6
     GIT_SHALLOW TRUE
-    UPDATE_DISCONNECTED TRUE # Don't try to update if already fetched
+    UPDATE_DISCONNECTED TRUE
 )
 
-# HTTP server for the web dashboard, linked to viz_relay only. Both are header-only; populating
-# them without their own CMake (SOURCE_SUBDIR has no CMakeLists.txt) avoids Crow's find_package
-# for Asio, and the viz_relay target below wires the include paths itself.
 FetchContent_Declare(
     crow
     GIT_REPOSITORY https://github.com/CrowCpp/Crow.git
@@ -69,8 +83,6 @@ FetchContent_Declare(
     SOURCE_SUBDIR asio/include
 )
 
-# MCAP reader. The Foxglove SDK writes but does not read, and VideoPlaybackCamera has to read
-# /camera/video back out of a recording.
 FetchContent_Declare(
     mcap
     GIT_REPOSITORY https://github.com/foxglove/mcap.git
@@ -79,10 +91,6 @@ FetchContent_Declare(
     UPDATE_DISCONNECTED TRUE
 )
 
-# JSON for the remote protocol (include/remote/). The URL tarball is the release's single-header
-# CMake package, which is far smaller than the repository.
-# DOWNLOAD_EXTRACT_TIMESTAMP is CMake 3.24+. JetPack 6 ships 3.22, which reads the unknown keyword
-# as more URL entries and fails with "At least one entry of URL is a path".
 set(NLOHMANN_JSON_URL_OPTS)
 if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.24)
     set(NLOHMANN_JSON_URL_OPTS DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
@@ -102,25 +110,20 @@ FetchContent_Declare(
 )
 set(SPDLOG_BUILD_PIC ON CACHE BOOL "" FORCE)
 
-# Fetch googletest only if testing is enabled
 if(BUILD_TESTING)
     FetchContent_Declare(
         googletest
         GIT_REPOSITORY https://github.com/google/googletest.git
         GIT_TAG v1.14.0
         GIT_SHALLOW TRUE
-        UPDATE_DISCONNECTED TRUE # Don't try to update if already fetched
+        UPDATE_DISCONNECTED TRUE
     )
-
-    # For Windows: Prevent overriding the parent project's compiler/linker settings
-    set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
 
     FetchContent_MakeAvailable(tomlplusplus cli11 magic_enum spdlog nlohmann_json googletest)
 else()
     FetchContent_MakeAvailable(tomlplusplus cli11 magic_enum spdlog nlohmann_json)
 endif()
 
-# mcap ships no CMake target, just headers plus a single-TU implementation define.
 FetchContent_MakeAvailable(mcap)
 FetchContent_MakeAvailable(crow asio)
 add_library(mcap_reader STATIC "${CMAKE_CURRENT_SOURCE_DIR}/src/rgbd_camera/mcap_impl.cpp")
@@ -132,24 +135,11 @@ pkg_check_modules(LZ4 REQUIRED IMPORTED_TARGET liblz4)
 pkg_check_modules(ZSTD REQUIRED IMPORTED_TARGET libzstd)
 target_link_libraries(mcap_reader PUBLIC PkgConfig::LZ4 PkgConfig::ZSTD)
 
-# Find required packages
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 find_package(Threads REQUIRED)
-# 4.10 asserted, not preferred: cv::aruco moved from contrib into core opencv_objdetect at 4.7
-# and the API changed with it, so FiducialFieldFilter needs 4.7+ everywhere or it needs version
-# guards it would never shed. apt ships 4.5.4 on jammy and 4.6.0 on noble, both too old;
-# install/install_opencv.sh builds 4.10.0 into /usr/local on every platform, which is what the
-# Jetson already ran. If this fails after that install, build/CMakeCache.txt still pins the old
-# OpenCV_DIR: run ./scripts/clean_build.sh.
 find_package(OpenCV 4.10 REQUIRED COMPONENTS core imgproc highgui dnn objdetect calib3d)
 find_package(Eigen3 REQUIRED)
 
-# RTNeural runs RlPolicyNavigation's network. Only src/rl_policy/runtimes/rtneural_runtime.cpp
-# includes it. Used header-only with the Eigen backend against the system Eigen 3, so its own
-# CMakeLists is never added: that one puts its bundled Eigen copy on the include path.
-# SOURCE_SUBDIR names a directory with no CMakeLists.txt, which makes MakeAvailable populate
-# without add_subdirectory. No submodules: xsimd is for the backend this build does not use.
-# SYSTEM keeps its headers out of -Werror.
 FetchContent_Declare(
     rtneural
     GIT_REPOSITORY https://github.com/jatinchowdhury18/RTNeural.git
@@ -167,44 +157,22 @@ target_compile_definitions(rtneural INTERFACE
     RTNEURAL_NAMESPACE=RTNeural
 )
 target_link_libraries(rtneural INTERFACE Eigen3::Eigen)
-# PCL is only reachable from PointCloudFieldFilter and data_structures/point_cloud.hpp. It stays
-# unconditional while FieldDescriptionWithInlierPoints carries a cloud; it goes when the depth
-# field filter does.
 find_package(PCL REQUIRED COMPONENTS common sample_consensus)
 
-# H.264 for /camera/video: encode on the RGB camera, decode on playback. FFmpeg covers h264_nvenc
-# on the desktop, libx264 as the x86 fallback, and the decoder everywhere.
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET libavcodec libavutil libswscale)
-# GStreamer reaches the Jetson's hardware encoder (nvv4l2h264enc), which stock L4T FFmpeg cannot:
-# its h264_nvenc needs libnvidia-encode, which no Jetson has. Optional, so the desktop builds
-# without the dev packages; a Jetson recording video needs it (install/jetson_packages.txt).
 pkg_check_modules(GST IMPORTED_TARGET gstreamer-1.0 gstreamer-app-1.0)
 
-# ZED SDK. The default follows whether the SDK is actually installed: on everywhere it is,
-# because every SVO in data/svo/, the keypoint corpora, and the eval ground truth are tied to
-# this path; off on the Jetson, which runs the RGB camera and has no SDK. Defaulting to ON
-# unconditionally aborted configure on the Jetson before the option could ever be read.
-find_package(ZED 5 QUIET)
-option(BUILD_WITH_ZED "Build the ZED camera and SVO playback backends" ${ZED_FOUND})
-if(BUILD_WITH_ZED AND NOT ZED_FOUND)
-    # Asked for explicitly but missing: re-run so the error names the missing SDK.
-    find_package(ZED 5 REQUIRED)
-endif()
+include(cmake/ZedProbe.cmake)
 message(STATUS "BUILD_WITH_ZED: ${BUILD_WITH_ZED}")
+set(CUDA_USE_STATIC_CUDA_RUNTIME ON CACHE BOOL "Link the static CUDA runtime" FORCE)
 find_package(CUDA REQUIRED)
 find_package(TensorRT REQUIRED)
 
-# CUDA sources (the GPU preprocess kernels). nvcc is taken from the toolkit FindCUDA picked, since
-# /usr/local/cuda/bin is not on PATH on the Jetsons, and the kernels have to be built by the same
-# toolkit whose static runtime FindCUDA links (CUDA_USE_STATIC_CUDA_RUNTIME): one runtime per
-# process, shared by TensorRT's stream and the kernels.
 if(NOT CMAKE_CUDA_COMPILER)
     set(CMAKE_CUDA_COMPILER "${CUDA_TOOLKIT_ROOT_DIR}/bin/nvcc")
 endif()
 set(CMAKE_CUDA_RUNTIME_LIBRARY Static)
-# Set before enable_language, which otherwise probes a default that CUDA 13 no longer supports.
-# Orin is sm87; the dev laptop is sm89 and megamind's A6000s are sm86.
 if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
     if(CMAKE_SYSTEM_PROCESSOR STREQUAL "aarch64")
         set(CMAKE_CUDA_ARCHITECTURES 87)
@@ -216,7 +184,6 @@ enable_language(CUDA)
 set(CMAKE_CUDA_STANDARD 17)
 set(CMAKE_CUDA_STANDARD_REQUIRED ON)
 
-# Mark SDK headers as system headers to suppress their warnings
 if(BUILD_WITH_ZED)
     include_directories(SYSTEM ${ZED_INCLUDE_DIRS})
 endif()
@@ -226,10 +193,6 @@ include_directories(SYSTEM ${PCL_INCLUDE_DIRS})
 include_directories(SYSTEM ${OpenCV_INCLUDE_DIRS})
 include_directories(SYSTEM ${EIGEN3_INCLUDE_DIRS})
 
-# Foxglove SDK: C++ wrapper sources compiled here on top of the prebuilt Rust static
-# library. install/install_foxglove_sdk.sh unpacks the release for this architecture into
-# third_party/foxglove. The SDK's own headers trip -Wdeprecated-declarations under C++20, so
-# they are system headers and the wrapper compiles with warnings off; nothing of ours is in it.
 set(FOXGLOVE_SDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/foxglove")
 if(NOT EXISTS "${FOXGLOVE_SDK_DIR}/include/foxglove/schemas.hpp")
     message(FATAL_ERROR
@@ -250,17 +213,13 @@ target_link_libraries(foxglove_sdk PUBLIC
     m
 )
 
-# Include directories
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/include)
-# Note: tomlplusplus include directories are handled automatically by FetchContent
 
-# Link directories
 if(BUILD_WITH_ZED)
     link_directories(${ZED_LIBRARY_DIR})
 endif()
 link_directories(${CUDA_LIBRARY_DIRS})
 
-# Create shared library with core auto_battlebot functionality
 file(GLOB_RECURSE AUTO_BATTLEBOT_SOURCES CONFIGURE_DEPENDS
     "src/*.cpp"
     "src/**/*.cpp"
@@ -269,19 +228,12 @@ file(GLOB_RECURSE AUTO_BATTLEBOT_SOURCES CONFIGURE_DEPENDS
 )
 list(FILTER AUTO_BATTLEBOT_SOURCES EXCLUDE REGEX ".*main\\.cpp$")
 list(FILTER AUTO_BATTLEBOT_SOURCES EXCLUDE REGEX ".*/rgbd_camera/mcap_impl\\.cpp$")
-# The glob is recursive, so dropping the ZED backends means filtering them out here rather than
-# wrapping an explicit list. PointCloudFieldFilter goes with them: it needs a depth image, and
-# outside simulation the ZED is the only camera that produces one.
 if(NOT BUILD_WITH_ZED)
     list(FILTER AUTO_BATTLEBOT_SOURCES EXCLUDE REGEX ".*/rgbd_camera/zed_.*\\.cpp$")
     list(FILTER AUTO_BATTLEBOT_SOURCES EXCLUDE REGEX ".*/rgbd_camera/svo_recorder\\.cpp$")
     list(FILTER AUTO_BATTLEBOT_SOURCES EXCLUDE REGEX ".*/field_filter/point_cloud_.*\\.cpp$")
 endif()
 
-# NVJPG, the Jetson's JPEG engine, through NvJPEGEncoder in the Jetson Multimedia API. Compiled
-# in when the API headers and L4T's libnvjpeg are both present, the way BUILD_WITH_ZED follows the
-# SDK. That libnvjpeg is NVIDIA's libjpeg with the NVJPG extensions, not the CUDA toolkit's nvJPEG,
-# so it is linked by full path and the toolkit one never reaches the link line.
 set(JETSON_MMAPI_DIR "/usr/src/jetson_multimedia_api" CACHE PATH "Jetson Multimedia API root")
 find_path(JETSON_MMAPI_INCLUDE_DIR NvJpegEncoder.h
     PATHS "${JETSON_MMAPI_DIR}/include" NO_DEFAULT_PATH)
@@ -289,7 +241,6 @@ find_library(L4T_NVJPEG_LIBRARY nvjpeg
     PATHS /usr/lib/aarch64-linux-gnu/nvidia /usr/lib/aarch64-linux-gnu/tegra NO_DEFAULT_PATH)
 find_library(L4T_NVBUFSURFACE_LIBRARY nvbufsurface
     PATHS /usr/lib/aarch64-linux-gnu/nvidia /usr/lib/aarch64-linux-gnu/tegra NO_DEFAULT_PATH)
-# The plugin is its own library, built below when HAVE_NVJPG.
 list(FILTER AUTO_BATTLEBOT_SOURCES EXCLUDE REGEX ".*/viz/nvjpg_plugin/.*")
 if(JETSON_MMAPI_INCLUDE_DIR AND L4T_NVJPEG_LIBRARY)
     set(HAVE_NVJPG ON)
@@ -304,8 +255,6 @@ if(NOT GST_FOUND)
 endif()
 message(STATUS "GStreamer H.264 encoder (nvv4l2h264enc): ${GST_FOUND}")
 
-# The ESP-NOW wire format, compiled by the robot firmware, the dongle firmware, and this library
-# from one source so the three ends cannot drift (docs/plans/espnow_link_plan.md).
 set(ESPNOW_PROTOCOL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/firmware/shared/espnow_protocol/src")
 list(APPEND AUTO_BATTLEBOT_SOURCES "${ESPNOW_PROTOCOL_DIR}/espnow_protocol.cpp")
 
@@ -318,10 +267,6 @@ if(GST_FOUND)
 endif()
 
 if(HAVE_NVJPG)
-    # libnvjpeg exports libjpeg's API unversioned, and anything that links it puts those symbols
-    # in the global scope, where they take over OpenCV's libjpeg calls. So NvJPEGEncoder and
-    # libnvjpeg live in a plugin that only NvjpgJpegEncoder loads (see its header), and
-    # auto_battlebot_lib never links libnvjpeg.
     set(JETSON_MMAPI_CLASSES "${JETSON_MMAPI_DIR}/samples/common/classes")
     add_library(auto_battlebot_nvjpg MODULE
         src/viz/nvjpg_plugin/nvjpg_plugin.cpp
@@ -334,7 +279,6 @@ if(HAVE_NVJPG)
     set_target_properties(auto_battlebot_nvjpg PROPERTIES
         CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
     target_include_directories(auto_battlebot_nvjpg PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
-    # NVIDIA's sample classes, not ours: system headers and no warnings.
     target_include_directories(auto_battlebot_nvjpg SYSTEM PRIVATE
         "${JETSON_MMAPI_INCLUDE_DIR}" "${JETSON_MMAPI_INCLUDE_DIR}/libjpeg-8b")
     set_source_files_properties(
@@ -353,9 +297,6 @@ if(HAVE_NVJPG)
         AUTO_BATTLEBOT_NVJPG_PLUGIN="$<TARGET_FILE_NAME:auto_battlebot_nvjpg>")
 endif()
 
-# Git version stamp, regenerated every build so the -dirty flag stays accurate.
-# Written next to the binary and read at startup (read_build_version in src/main.cpp), which
-# puts it on /status/app for the web System tab. A new commit never recompiles or relinks.
 add_custom_target(generate_git_version
     COMMAND ${CMAKE_COMMAND}
         -DGIT_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
@@ -364,19 +305,16 @@ add_custom_target(generate_git_version
     BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/git_version.txt
     COMMENT "Generating git version stamp"
 )
-# Set library properties
 set_target_properties(auto_battlebot_lib PROPERTIES
     OUTPUT_NAME auto_battlebot
     VERSION 1.0.0
     SOVERSION 1
 )
 
-# Include directories for the library
 target_include_directories(auto_battlebot_lib PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${ESPNOW_PROTOCOL_DIR}
 )
-# Link libraries to shared library
 target_link_libraries(auto_battlebot_lib PUBLIC
     foxglove_sdk
     tomlplusplus::tomlplusplus
@@ -395,7 +333,6 @@ target_link_libraries(auto_battlebot_lib PUBLIC
 )
 target_link_libraries(auto_battlebot_lib PRIVATE rtneural)
 
-# Common compiler flags
 set(COMMON_COMPILE_FLAGS
     -Wall
     -Wextra
@@ -403,8 +340,6 @@ set(COMMON_COMPILE_FLAGS
     -O2
 )
 
-# No -DDEBUG: nothing in the tree tests it, and the macro collides with
-# foxglove::schemas::Log::LogLevel::DEBUG in the SDK headers.
 set(DEBUG_COMPILE_FLAGS
     -g
 )
@@ -417,15 +352,11 @@ if(BUILD_WITH_ZED)
     target_compile_definitions(auto_battlebot_lib PUBLIC BUILD_WITH_ZED)
 endif()
 
-# nvcc rejects the GCC warning flags, so .cu files pass them through to the host compiler and
-# promote nvcc's own warnings separately. No -O here: CMAKE_BUILD_TYPE already passes one, and
-# nvcc warns on a second. Device code is optimized by ptxas regardless of the host -O level.
 set(CUDA_COMPILE_FLAGS
     -Xcompiler=-Wall,-Wextra,-Werror
     --Werror=all-warnings
 )
 
-# Compiler flags for the library
 if(BUILD_DEBUG)
     target_compile_options(auto_battlebot_lib PRIVATE
         "$<$<COMPILE_LANGUAGE:CXX>:${COMMON_COMPILE_FLAGS};${DEBUG_COMPILE_FLAGS}>"
@@ -438,9 +369,8 @@ else()
     )
 endif()
 
-# ZED SDK doesn't support debug builds - override flags for ZED-related source files
 if(BUILD_DEBUG AND BUILD_WITH_ZED)
-    set_source_files_properties(
+    set(ZED_SOURCES_COMPILED_WITHOUT_DEBUG_MACRO
         src/rgbd_camera/zed_rgbd_camera.hpp
         src/rgbd_camera/zed_rgbd_camera.cpp
         src/rgbd_camera/zed_device.cpp
@@ -448,11 +378,11 @@ if(BUILD_DEBUG AND BUILD_WITH_ZED)
         src/rgbd_camera/zed_one_rgb_camera.cpp
         src/rgbd_camera/svo_recorder.cpp
         src/rgbd_camera/config.cpp
-        PROPERTIES COMPILE_FLAGS "-Wall -Wno-extra -Wno-error -O2 -DNDEBUG"
     )
+    set_source_files_properties(${ZED_SOURCES_COMPILED_WITHOUT_DEBUG_MACRO}
+        PROPERTIES COMPILE_FLAGS "-U_DEBUG")
 endif()
 
-# Create main executable
 add_executable(auto_battlebot
     src/main.cpp
 )
@@ -463,10 +393,9 @@ target_link_libraries(auto_battlebot
 )
 add_dependencies(auto_battlebot generate_git_version)
 
-# Foxglove relay: owns the WebSocket server so Foxglove stays connected across app restarts.
-# Links only the SDK and CLI11, never auto_battlebot_lib, so it starts without the ZED SDK.
 add_executable(viz_relay
     src/viz_relay/main.cpp
+    src/viz/relay_app_link.cpp
 )
 target_include_directories(viz_relay PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_include_directories(viz_relay SYSTEM PRIVATE
@@ -481,15 +410,18 @@ target_link_libraries(viz_relay
     Threads::Threads
 )
 
-# Prints every remote status topic and command with its JSON Schema. web/scripts/gen-protocol.mjs
-# turns the output into web/src/generated/protocol.ts.
 add_executable(remote_protocol_dump
     tools/remote_protocol_dump.cpp
 )
 target_link_libraries(remote_protocol_dump auto_battlebot_lib)
 target_compile_options(remote_protocol_dump PRIVATE ${COMMON_COMPILE_FLAGS})
 
-# Compiler flags for executable
+add_executable(verify_mcap
+    tools/verify_mcap.cpp
+)
+target_link_libraries(verify_mcap auto_battlebot_lib CLI11::CLI11)
+target_compile_options(verify_mcap PRIVATE ${COMMON_COMPILE_FLAGS})
+
 if(BUILD_DEBUG)
     target_compile_options(auto_battlebot PRIVATE
         ${COMMON_COMPILE_FLAGS}
@@ -510,22 +442,21 @@ else()
     )
 endif()
 
-# Copy config directory to build directory.
-# Runs every build (custom targets are always out of date). Do not add a
-# file(GLOB) + DEPENDS here: the glob is captured at configure time, so renaming
-# or deleting a config leaves a stale path in the dependency list and the build
-# fails with "No rule to make target 'config/<old_name>.toml'". Removing the
-# destination first also drops orphaned copies of renamed/deleted configs.
-add_custom_target(copy_config_files ALL
+add_custom_target(link_config_files ALL
     COMMAND ${CMAKE_COMMAND} -E rm -rf ${CMAKE_BINARY_DIR}/config
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
+    COMMAND ${CMAKE_COMMAND} -E create_symlink
     ${CMAKE_SOURCE_DIR}/config
     ${CMAKE_BINARY_DIR}/config
-    COMMENT "Copying config directory to build directory"
+    COMMENT "Linking config directory into build directory"
 )
-add_dependencies(auto_battlebot copy_config_files)
+add_dependencies(auto_battlebot link_config_files)
+foreach(nvjpeg_checked_target auto_battlebot viz_relay)
+    add_custom_command(TARGET ${nvjpeg_checked_target} POST_BUILD
+        COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_no_nvjpeg_link.sh
+            $<TARGET_FILE:${nvjpeg_checked_target}>
+        COMMENT "Checking ${nvjpeg_checked_target} does not link libnvjpeg")
+endforeach()
 
-# Create symlink to data directory in build directory
 add_custom_command(TARGET auto_battlebot POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E create_symlink
     ${CMAKE_SOURCE_DIR}/data
@@ -533,35 +464,25 @@ add_custom_command(TARGET auto_battlebot POST_BUILD
     COMMENT "Creating symlink to data directory"
 )
 
-# So the installed executable finds libauto_battlebot.so in PREFIX/lib when run from PREFIX/bin
-# $ORIGIN = directory of the executable; escape $ so CMake passes it to the linker
 set(CMAKE_INSTALL_RPATH "\$ORIGIN/../lib;\$ORIGIN/../lib64")
 set(CMAKE_INSTALL_RPATH_USE_LINK_PATH FALSE)
 set_target_properties(auto_battlebot PROPERTIES INSTALL_RPATH "\$ORIGIN/../lib;\$ORIGIN/../lib64")
 
-# Install targets
 install(TARGETS auto_battlebot auto_battlebot_lib viz_relay
     RUNTIME DESTINATION bin
     LIBRARY DESTINATION lib
 )
-# NvjpgJpegEncoder loads the plugin from the directory auto_battlebot_lib is in.
 if(HAVE_NVJPG)
     install(TARGETS auto_battlebot_nvjpg LIBRARY DESTINATION lib)
 endif()
-# The binary reads this at startup from its own directory (see read_build_version
-# in src/main.cpp), so it must land next to the installed executable.
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/git_version.txt DESTINATION bin)
-# Install config (used when running from system-wide install)
 install(DIRECTORY config/ DESTINATION share/auto_battlebot/config
     USE_SOURCE_PERMISSIONS
     FILES_MATCHING PATTERN "*.toml"
 )
 
-# The built web dashboard, next to viz_relay, which serves <exe_dir>/web. OPTIONAL: a machine
-# without Node still installs, and the relay answers 503 with a note.
 install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/web/dist/ DESTINATION bin/web OPTIONAL)
 
-# Conditionally enable testing
 if(BUILD_TESTING)
     enable_testing()
 
@@ -570,7 +491,6 @@ if(BUILD_TESTING)
         "tests/**/*.cpp"
     )
 
-    # Test executable for data structures
     add_executable(auto_battlebot_test
         ${AUTO_BATTLEBOT_TEST_SOURCES}
     )
@@ -580,13 +500,51 @@ if(BUILD_TESTING)
         auto_battlebot_lib
     )
 
-    # So shared test helpers can be included by module path, e.g.
-    # "engine_selector/make_test_selector.hpp".
+    string(REPLACE "." ";" EIGEN3_VERSION_PARTS "${Eigen3_VERSION}")
+    list(GET EIGEN3_VERSION_PARTS 0 EIGEN3_WORLD)
+    list(GET EIGEN3_VERSION_PARTS 1 EIGEN3_MAJOR)
+    list(GET EIGEN3_VERSION_PARTS 2 EIGEN3_MINOR)
+    target_link_libraries(auto_battlebot_test rtneural)
+    add_dependencies(auto_battlebot_test link_config_files)
+    target_compile_definitions(auto_battlebot_test PRIVATE
+        SYSTEM_EIGEN_WORLD_VERSION=${EIGEN3_WORLD}
+        SYSTEM_EIGEN_MAJOR_VERSION=${EIGEN3_MAJOR}
+        SYSTEM_EIGEN_MINOR_VERSION=${EIGEN3_MINOR}
+    )
+
     target_include_directories(auto_battlebot_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/tests
     )
 
     include(GoogleTest)
-    gtest_discover_tests(auto_battlebot_test)
+    if(AUTO_BATTLEBOT_SANITIZER STREQUAL "thread")
+        gtest_discover_tests(auto_battlebot_test DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 300)
+    else()
+        gtest_discover_tests(auto_battlebot_test PROPERTIES TIMEOUT 300)
+    endif()
+
+    add_test(NAME ZedForcedWithoutSdkFailsAtConfigure
+        COMMAND ${CMAKE_COMMAND}
+            -S ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake_fixtures/zed_forced_without_sdk
+            -B ${CMAKE_CURRENT_BINARY_DIR}/zed_forced_without_sdk
+            -DBUILD_WITH_ZED=ON
+            -DCMAKE_IGNORE_PATH=/usr/local/zed
+            -DCMAKE_IGNORE_PREFIX_PATH=/usr/local/zed
+            -DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF
+            -DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=OFF)
+    set_tests_properties(ZedForcedWithoutSdkFailsAtConfigure PROPERTIES
+        PASS_REGULAR_EXPRESSION "Could not find a package configuration file provided by \"ZED\""
+        FAIL_REGULAR_EXPRESSION "Configuring done")
+
+    add_test(NAME CudaCompileFlagsAcceptedByNvcc
+        COMMAND ${CMAKE_CUDA_COMPILER} ${CUDA_COMPILE_FLAGS} -O3 -c
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake_fixtures/cuda_flags/k.cu
+            -o ${CMAKE_CURRENT_BINARY_DIR}/cuda_flags_k.o)
+    set_tests_properties(CudaCompileFlagsAcceptedByNvcc PROPERTIES
+        FAIL_REGULAR_EXPRESSION "nvcc fatal;nvcc warning")
+
+    add_test(NAME NoNvjpegLink
+        COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_no_nvjpeg_link.sh
+            $<TARGET_FILE:auto_battlebot_lib> $<TARGET_FILE:auto_battlebot_test>)
 endif()
 

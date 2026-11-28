@@ -17,10 +17,18 @@
 #include "spdlog/spdlog.h"
 
 namespace auto_battlebot {
+
+std::optional<std::string> parse_nvpmodel_mode(const std::string& output) {
+    const std::regex mode_regex(R"(NV Power Mode:\s*(\S+))");
+    std::smatch match;
+    if (std::regex_search(output, match, mode_regex) && match.size() >= 2) {
+        return match[1].str();
+    }
+    return std::nullopt;
+}
+
 namespace {
 constexpr double kTegrastatsCollectWarnMs = 200.0;
-// MCAPs and SVOs both stop opening new files once the disk is full, so warn well before that.
-constexpr double kDiskUsedWarnPercent = 90.0;
 constexpr double kBytesPerGb = 1024.0 * 1024.0 * 1024.0;
 
 bool is_regular_executable(const std::filesystem::path& path) {
@@ -109,7 +117,6 @@ void HealthLogger::perform_sampling() {
         any_logged = collect_x86_health() || any_logged;
     }
 
-    // Self-detects availability (Jetson-only hwmon nodes); no-op on x86.
     any_logged = collect_jetson_power() || any_logged;
     any_logged = collect_disk_usage() || any_logged;
 
@@ -443,7 +450,7 @@ bool HealthLogger::collect_tegrastats() {
     if (temp_count > 0) {
         data["max_temp_c"] = max_temp_c;
         data["temp_sensor_count"] = temp_count;
-        last_temp_c_ = max_temp_c;
+        soc_temperature_c_ = max_temp_c;
     }
 
     const std::regex rail_regex(
@@ -518,8 +525,6 @@ void HealthLogger::scan_power_hwmon() {
             continue;
         }
         if (name == "ina3221") {
-            // Find the channel labeled VDD_IN (module input rail); the channel number is
-            // board-specific.
             for (int channel = 1; channel <= 7; ++channel) {
                 const std::string prefix = "in" + std::to_string(channel);
                 std::string label;
@@ -571,10 +576,6 @@ bool HealthLogger::collect_jetson_power() {
     }
 
     if (!soctherm_oc_dir_.empty()) {
-        // OC1 = under-voltage, OC2 = VDD_IN average power over limit, OC3 = VDD_IN instant
-        // power over peak. Each event throttles clocks, so a nonzero delta means the supply
-        // hit a hardware limit since the last sample. The INA3221 samples too slowly to see
-        // these transients; the latched counters are the only reliable signal.
         bool have_all_counts = true;
         long long counts[3] = {0, 0, 0};
         for (int i = 0; i < 3; ++i) {
@@ -613,14 +614,8 @@ void HealthLogger::collect_compute_mode() {
     if (!command_exists("nvpmodel")) return;
     std::string output;
     if (!run_command("nvpmodel -q 2>/dev/null", output)) return;
-    // Output is typically:
-    //   NV Power Mode: MAXN
-    //   0: MAXN
-    // Extract the mode name from the first "NV Power Mode: <NAME>" line.
-    const std::regex mode_regex(R"(NV Power Mode:\s*(\S+))");
-    std::smatch match;
-    if (std::regex_search(output, match, mode_regex) && match.size() >= 2) {
-        last_compute_mode_ = match[1].str();
+    if (const auto mode = parse_nvpmodel_mode(output)) {
+        last_compute_mode_ = *mode;
     }
 }
 
@@ -749,7 +744,6 @@ bool HealthLogger::collect_cpu_temp_sysfs_or_sensors() {
 }
 
 bool HealthLogger::collect_disk_usage() {
-    // The filesystem that data/recordings and data/temp_svo write to.
     const std::filesystem::path path = get_project_path("data");
     std::error_code ec;
     const std::filesystem::space_info space = std::filesystem::space(path, ec);
@@ -761,17 +755,16 @@ bool HealthLogger::collect_disk_usage() {
         return false;
     }
 
-    // `available` is what this process may write; `free` also counts root-reserved blocks.
     const double total_gb = static_cast<double>(space.capacity) / kBytesPerGb;
-    const double free_gb = static_cast<double>(space.available) / kBytesPerGb;
+    const double writable_gb = static_cast<double>(space.available) / kBytesPerGb;
     const double used_gb = static_cast<double>(space.capacity - space.free) / kBytesPerGb;
-    const double used_percent = 100.0 * used_gb / (used_gb + free_gb);
+    const double used_percent = 100.0 * used_gb / (used_gb + writable_gb);
     data["available"] = 1;
     data["total_gb"] = total_gb;
     data["used_gb"] = used_gb;
-    data["free_gb"] = free_gb;
+    data["free_gb"] = writable_gb;
     data["used_percent"] = used_percent;
-    if (used_percent >= kDiskUsedWarnPercent) {
+    if (used_percent >= config_.disk_used_warn_percent) {
         logger_->warning("disk", data, fmt::format("disk {:.0f}% full", used_percent));
     } else {
         logger_->debug("disk", data);

@@ -5,12 +5,14 @@ from pathlib import Path
 import cv2
 import numpy as np
 import pytest
+from synthgen.constants import View
 from synthgen.lens import (
     build_lens_view,
     render_normalized_to_output,
     render_points_to_output,
     warp_image,
     warp_label,
+    wide_render_camera,
 )
 
 from auto_battlebot.perception.camera_calibration import (
@@ -19,37 +21,39 @@ from auto_battlebot.perception.camera_calibration import (
     rectify_maps,
 )
 
-ECAM25 = Path(__file__).resolve().parents[3] / "config" / "cameras" / "ecam25_h01r1_estimated.toml"
+LENS_PATH = (
+    Path(__file__).resolve().parents[3] / "config" / "cameras" / "synthetic_cage_lens_118deg.toml"
+)
 SIZE = (320, 180)
 
 
 @pytest.fixture(scope="module")
-def ecam25() -> CameraCalibration:
-    return load_camera_calibration(ECAM25)
+def cage_lens() -> CameraCalibration:
+    return load_camera_calibration(LENS_PATH)
 
 
 @pytest.fixture(scope="module")
-def distorted(ecam25):
-    return build_lens_view(ecam25, SIZE, "distorted")
+def distorted(cage_lens):
+    return build_lens_view(cage_lens, SIZE, "distorted")
 
 
 @pytest.fixture(scope="module")
-def rectified(ecam25):
-    return build_lens_view(ecam25, SIZE, "rectified", alpha=1.0)
+def rectified(cage_lens):
+    return build_lens_view(cage_lens, SIZE, "rectified", alpha=1.0)
 
 
-def test_pinhole_renders_at_the_rectified_matrix_without_a_warp(ecam25):
-    lens = build_lens_view(ecam25, SIZE, "pinhole")
+def test_pinhole_renders_at_the_rectified_matrix_without_a_warp(cage_lens):
+    lens = build_lens_view(cage_lens, SIZE, "pinhole")
     assert not lens.warps
     assert lens.render_size == SIZE
-    assert np.allclose(lens.render_k, rectify_maps(ecam25, SIZE, 1.0)[2])
+    assert np.allclose(lens.render_k, rectify_maps(cage_lens, SIZE, 1.0)[2])
     image = np.arange(SIZE[0] * SIZE[1], dtype=np.float32).reshape(SIZE[1], SIZE[0])
     assert warp_image(lens, image) is image
 
 
-def test_unknown_view_is_an_error(ecam25):
+def test_unknown_view_is_an_error(cage_lens):
     with pytest.raises(ValueError, match="valid views"):
-        build_lens_view(ecam25, SIZE, "fisheye")
+        build_lens_view(cage_lens, SIZE, "fisheye")
 
 
 def test_wide_render_holds_every_sensor_ray(distorted):
@@ -60,13 +64,12 @@ def test_wide_render_holds_every_sensor_ray(distorted):
     assert map_y.min() >= 0 and map_y.max() <= render_h - 1
 
 
-def test_render_centre_keeps_sensor_resolution(ecam25, distorted):
-    scaled = ecam25.scaled(*SIZE)
+def test_render_centre_keeps_sensor_resolution(cage_lens, distorted):
+    scaled = cage_lens.scaled(*SIZE)
     assert distorted.render_k[0, 0] == pytest.approx(scaled.fx)
 
 
 def test_pixels_and_points_follow_one_model(distorted):
-    # A render pixel the map samples for sensor pixel p must project back onto p.
     map_x, map_y = distorted.distortion_map
     ys, xs = np.mgrid[0 : SIZE[1] : 7, 0 : SIZE[0] : 11]
     render_uv = np.column_stack((map_x[ys, xs].ravel(), map_y[ys, xs].ravel()))
@@ -76,23 +79,19 @@ def test_pixels_and_points_follow_one_model(distorted):
 
 
 def test_rectified_points_land_on_the_rectified_matrix(rectified):
-    # The centre of the render is the optical axis, which the rectified matrix puts at its centre.
     k = rectified.render_k
     out, in_view = render_points_to_output(rectified, np.array([[k[0, 2], k[1, 2]]]))
     assert in_view[0]
     assert out[0] == pytest.approx((rectified.rect_k[0, 2], rectified.rect_k[1, 2]), abs=1e-6)
 
 
-def test_rectified_border_matches_the_rectifier(ecam25, rectified):
-    # 36 percent of an alpha 1.0 frame from this lens is black; alpha 0.0 has no border.
+def test_rectified_border_matches_the_rectifier(cage_lens, rectified):
     assert 1.0 - rectified.valid.mean() == pytest.approx(0.363, abs=0.02)
-    cropped = build_lens_view(ecam25, SIZE, "rectified", alpha=0.0)
+    cropped = build_lens_view(cage_lens, SIZE, "rectified", alpha=0.0)
     assert cropped.valid.mean() > 0.99
 
 
 def test_points_in_the_black_border_are_unseen(rectified):
-    # A barrel lens at alpha 1.0 keeps its corners and loses the middle of each edge, so take a
-    # border pixel from the mask rather than assuming where one is.
     py, px = np.argwhere(~rectified.valid)[0]
     border = np.array([[float(px), float(py)]])
     k, r = rectified.render_k, rectified.rect_k
@@ -145,3 +144,18 @@ def test_colour_warp_is_the_distortion_remap(distorted):
     image = cv2.merge([gradient, gradient, gradient]).astype(np.uint8)
     warped = warp_image(distorted, image)
     assert warped.shape == (SIZE[1], SIZE[0], 3) and warped.dtype == np.uint8
+
+
+def test_wide_render_camera_rejects_an_unscaled_calibration(cage_lens) -> None:
+    with pytest.raises(ValueError, match="not scaled"):
+        wide_render_camera(cage_lens, SIZE)
+    wide_render_camera(cage_lens.scaled(*SIZE), SIZE)
+
+
+def test_unknown_view_is_rejected(cage_lens) -> None:
+    with pytest.raises(ValueError, match="unknown view"):
+        build_lens_view(cage_lens, SIZE, "fisheye")
+
+
+def test_view_is_the_enum_whichever_way_it_is_asked_for(cage_lens) -> None:
+    assert build_lens_view(cage_lens, SIZE, "pinhole").view is View.PINHOLE

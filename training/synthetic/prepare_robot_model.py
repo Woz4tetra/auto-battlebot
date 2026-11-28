@@ -1,4 +1,4 @@
-import blenderproc as bproc  # isort: skip  # must be first import for blenderproc run
+import blenderproc as bproc
 
 import argparse
 import math
@@ -6,14 +6,14 @@ import os
 import sys
 import tomllib
 from pathlib import Path
+from typing import NamedTuple
 
 import bpy
 import cv2
 import mathutils
 import numpy as np
 
-# BlenderProc changes CWD to a temp directory, so capture it now.
-_LAUNCH_CWD = Path(os.environ.get("BLENDERPROC_CWD", os.getcwd()))
+_LAUNCH_CWD = Path(os.getcwd())
 
 
 def resolve_path(path: Path) -> Path:
@@ -56,10 +56,7 @@ def _color_from_node(node: bpy.types.ShaderNode) -> tuple[int, int, int] | None:
 
 
 def _color_from_material_name(name: str) -> tuple[int, int, int] | None:
-    """Parse RGB from material names like '0.501961_0.501961_0.501961_...'
-
-    Common in CAD-exported GLTFs where names are auto-generated from RGBA.
-    """
+    """Parse RGB from CAD-exported material names like 0.501961_0.501961_0.501961_."""
     parts = name.split("_")
     if len(parts) >= 3:
         try:
@@ -72,12 +69,7 @@ def _color_from_material_name(name: str) -> tuple[int, int, int] | None:
 
 
 def get_material_base_color(mat: bpy.types.Material) -> tuple[int, int, int] | None:
-    """Extract the base color RGB (0-255) from a Blender material.
-
-    Tries, in order: the Principled BSDF default value (when no texture is
-    linked), the connected source node's color output, and finally the
-    material name (for CAD-exported GLTFs that encode color in the name).
-    """
+    """Extract the base color RGB (0-255) from a Blender material."""
     if not mat.use_nodes:
         return _color_from_material_name(mat.name)
     bsdf = None
@@ -98,8 +90,6 @@ def get_material_base_color(mat: bpy.types.Material) -> tuple[int, int, int] | N
     if source_color is not None:
         return source_color
 
-    # Non-constant source (image texture, procedural, etc.) — the material has
-    # intentional visual content that shouldn't be remapped.
     return None
 
 
@@ -154,6 +144,7 @@ def _ansi_fg_xterm256(idx: int) -> str:
     return f"\033[38;5;{idx}m"
 
 
+CAD_COLOR_FALLBACK_MAX_DIST = 45.0
 _ANSI_RESET = "\033[0m"
 
 
@@ -213,20 +204,14 @@ def color_distance(c1: tuple[int, int, int], c2: list[int]) -> float:
     return float(np.sqrt(sum((a - b) ** 2 for a, b in zip(c1, c2))))
 
 
-def match_material_type(
-    color: tuple[int, int, int],
-    color_mapping: list[dict],
-) -> tuple[str | None, float, bool]:
-    """Find the best material type for an RGB color.
+class MaterialMatch(NamedTuple):
+    name: str | None
+    distance: float
+    used_fallback: bool
 
-    Matching strategy:
-    1) Use explicit color_mapping entries within their configured tolerance.
-    2) If no explicit entry matches, allow a nearest-color fallback when the
-       closest mapped color is still reasonably close.
 
-    Returns:
-        (material_name, distance, used_fallback)
-    """
+def match_material_type(color: tuple[int, int, int], color_mapping: list[dict]) -> MaterialMatch:
+    """Match an RGB color to a material within tolerance, else the nearest one when close enough."""
     best_match = None
     best_dist = float("inf")
     nearest_match = None
@@ -241,16 +226,12 @@ def match_material_type(
             best_match = entry["material"]
 
     if best_match is not None:
-        return best_match, best_dist, False
+        return MaterialMatch(best_match, best_dist, False)
 
-    # CAD exports sometimes introduce tiny color variants for what is
-    # semantically the same material.  Keep this conservative to avoid
-    # accidentally remapping unrelated colors.
-    fallback_max_dist = 45.0
-    if nearest_match is not None and nearest_dist <= fallback_max_dist:
-        return nearest_match, nearest_dist, True
+    if nearest_match is not None and nearest_dist <= CAD_COLOR_FALLBACK_MAX_DIST:
+        return MaterialMatch(nearest_match, nearest_dist, True)
 
-    return None, nearest_dist, False
+    return MaterialMatch(None, nearest_dist, False)
 
 
 _PBR_SUFFIXES = [
@@ -343,12 +324,7 @@ def _wire_displacement_channel(tree: bpy.types.NodeTree, texture_dir: Path) -> b
 
 
 def _apply_pbr_textures(bpy_mat: bpy.types.Material, texture_dir: Path) -> None:
-    """Load PBR image textures from *texture_dir* and wire them into the material.
-
-    Scans for files containing standard PBR suffixes (Color, Roughness,
-    Metalness, NormalGL, Displacement) and connects them to the corresponding
-    Principled BSDF inputs.  Uses the model's existing UV mapping.
-    """
+    """Load PBR image textures from texture_dir and wire them into the material."""
     if not bpy_mat.use_nodes:
         bpy_mat.use_nodes = True
     tree = bpy_mat.node_tree
@@ -388,17 +364,9 @@ def _load_cc_materials(
     if not needed:
         return cc_materials
 
-    loaded = bproc.loader.load_ccmaterials(str(cc_path), used_assets=list(needed))
+    missing = sorted(name for name in needed if bpy.data.materials.get(name) is None)
+    loaded = bproc.loader.load_ccmaterials(str(cc_path), used_assets=missing) if missing else []
     cc_materials = {mat.get_name(): mat for mat in loaded}
-
-    # BlenderProc may return only newly loaded assets; include already-loaded
-    # materials from bpy as a fallback so multi-robot runs can reuse them.
-    for name in needed:
-        if name in cc_materials:
-            continue
-        existing = bpy.data.materials.get(name)
-        if existing is not None:
-            cc_materials[name] = bproc.types.Material(existing)
     return cc_materials
 
 
@@ -464,22 +432,9 @@ def _apply_cc_material_to_slot(
         print(f"  {bpy_mat.name} -> CC texture '{cc_name}'")
         return
 
-    # Some loaded CC entries can still be effectively flat in
-    # specific Blender/asset combinations. Fall back to wiring
-    # maps directly from the texture directory on the current
-    # slot material.
-    cc_dir = resolve_path(Path(cc_textures_dir)) / cc_name if cc_textures_dir else None
-    if cc_dir and cc_dir.is_dir():
-        _apply_pbr_textures(bpy_mat, cc_dir)
-        print(
-            f"  {bpy_mat.name} -> CC fallback maps from '{cc_dir.name}/' "
-            "(assigned CC material had no image nodes)"
-        )
-    else:
-        print(
-            f"  Warning: CC material '{cc_name}' on {bpy_mat.name} "
-            "has no image texture nodes and no fallback directory was found."
-        )
+    raise ValueError(
+        f"CC material '{cc_name}' for {bpy_mat.name} loaded without image texture nodes"
+    )
 
 
 def _apply_material_to_slot(
@@ -547,8 +502,6 @@ def apply_pbr_materials(
     cc_materials_cache: dict[str, bproc.types.Material],
 ) -> None:
     """Replace GLTF placeholder materials with PBR textures based on color mapping."""
-    # Keep prior behavior (load during apply) while preserving materials across
-    # multiple robots in one run.
     loaded_this_pass = _load_cc_materials(materials_config, cc_textures_dir)
     if loaded_this_pass:
         cc_materials_cache.update(loaded_this_pass)
@@ -576,6 +529,12 @@ def cleanup_meshes(meshes: list[bpy.types.Object]) -> None:
             bpy.data.meshes.remove(mesh_data)
 
 
+class ViewAngle(NamedTuple):
+    azimuth_deg: float
+    elevation_deg: float
+    label: str
+
+
 def render_preview(
     meshes: list[bpy.types.Object],
     output_path: Path,
@@ -599,14 +558,13 @@ def render_preview(
     extent = max(max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs), 1e-6)
     radius = extent * 2.0
 
-    # (azimuth_deg, elevation_deg, label) — 6 cardinal directions
     view_angles = [
-        (0, 15, "Front"),
-        (180, 15, "Back"),
-        (90, 15, "Left"),
-        (270, 15, "Right"),
-        (0, 89, "Top"),
-        (0, -89, "Bottom"),
+        ViewAngle(0, 15, "Front"),
+        ViewAngle(180, 15, "Back"),
+        ViewAngle(90, 15, "Left"),
+        ViewAngle(270, 15, "Right"),
+        ViewAngle(0, 89, "Top"),
+        ViewAngle(0, -89, "Bottom"),
     ]
 
     bproc.camera.set_resolution(img_w, img_h)
@@ -685,12 +643,7 @@ def _slugify(name: str) -> str:
 
 
 def _resolve_output_path(user_path: Path, robot_name: str, default_ext: str, multi: bool) -> Path:
-    """Turn a user-supplied path into a concrete file path.
-
-    If *user_path* looks like a directory (no image extension or ends with /),
-    the output file is placed inside it.  When *multi* is true, the robot name
-    is always embedded in the filename.
-    """
+    """Turn a user-supplied path into a concrete output file path."""
     is_dir = not user_path.suffix or user_path.suffix.lower() not in _KNOWN_OUTPUT_EXTENSIONS
     slug = _slugify(robot_name)
     if is_dir:
@@ -719,9 +672,7 @@ def main() -> None:
         "--preview-output",
         type=Path,
         default=Path("../data/previews"),
-        help="Output path for preview image(s) (default: previews/ directory); "
-        "render 3 off-axis views and save concatenated image "
-        "(with multiple robots, the robot name is appended)",
+        help="Output path for the 3-view preview image (robot name appended per robot)",
     )
     parser.add_argument(
         "--skip-preview",
@@ -802,7 +753,6 @@ def main() -> None:
             out = _resolve_output_path(args.export_gltf, rname, ".glb", multi)
             out = resolve_path(out)
             out.parent.mkdir(parents=True, exist_ok=True)
-            # Select only this robot's meshes for export
             bpy.ops.object.select_all(action="DESELECT")
             for obj in meshes:
                 obj.select_set(True)

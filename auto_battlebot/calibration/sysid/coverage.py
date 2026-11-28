@@ -1,45 +1,12 @@
-"""The live coverage session: telemetry and tags in, labeled motions and plant coverage out.
-
-``CoverageSession`` is pure and deterministic: a source feeds it decoded messages in log order
-(``feed_telemetry``, ``feed_tags``, ``feed_field``), ``advance`` processes everything older than
-``LAG_S``, and ``snapshot`` returns the page's JSON. It does no IO; the refit runs through a
-``RefitEngine`` (``worker.py``), inline for tests and replay or in a process when live.
-
-Pipeline per 10 ms grid sample, once the tags around it have arrived:
-
-1. Telemetry is put on the host clock (``telemetry.LiveClock``). Commands are held to the grid;
-   the gyro is interpolated. The clock map rests on the fastest deliveries, so the minimum
-   radio latency stays in it and every telemetry stamp reads that much late. The fit's delay
-   absorbs it for the commands; for the gyro it is a millisecond or two against the tags.
-2. ``maneuvers.ManeuverSegmenter`` labels the sticks.
-3. Every ``model.WINDOW_S`` the window closes: gates, three sub-windows from the tag poses,
-   Fisher information at the current estimate, and a status.
-4. A refit runs every ``REFIT_S`` of driving when new windows closed.
-
-Gates, first match wins:
-
-- jetson: ``espnow_active`` or ``autonomy_enabled`` anywhere in the window. The sysid profile
-  never commands, so this is a banner as well as a gate.
-- link: telemetry missing for over ``GAP_S``, counted from ``telemetry_seq`` (frames lost) or
-  from ``timestamp_ms`` (frames late). A frame or two lost is held over and costs nothing.
-- tags: accepted tag fixes cover under ``TAG_COVERAGE_MIN`` of the camera frames.
-- flip: the robot is upside down, or the running median of ``PITCH_MEDIAN_N`` tag poses is
-  pitched more than ``PITCH_LIMIT_DEG`` off the rest pose.
-- wall: the axle center within ``ROBOT_LENGTH_M`` of a rail (``sysid_windows.near_rail``), or,
-  once the fit has settled, a tag residual over ``CONTACT_SIGMA`` (marked by the refit).
-- disarmed: ``armed`` false.
-- idle: no motor command over ``IDLE_CMD`` and no tag speed.
-
-Every fifth usable window is held out: it scores the closed-loop prediction and never enters
-the fit.
-"""
+"""The live coverage session: telemetry and tags in, labeled motions and plant coverage out."""
 
 from __future__ import annotations
 
 import math
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any
+from enum import Enum
+from typing import Any, NamedTuple
 
 import numpy as np
 
@@ -55,19 +22,17 @@ from auto_battlebot.calibration.sysid.maneuvers import (
 from auto_battlebot.calibration.sysid.pose_stream import PoseStream, TagPose, state_at
 from auto_battlebot.calibration.sysid.profile import SysidProfile
 from auto_battlebot.calibration.sysid.telemetry import FLIP_SWITCH_DOWN, LiveClock, sticks
-from auto_battlebot.calibration.sysid.worker import RefitEngine, RefitJob, RefitReply
+from auto_battlebot.calibration.sysid.worker import RefitAdd, RefitEngine, RefitJob, RefitReply
 from auto_battlebot.control.firmware_mixer import motor_to_plant
 from auto_battlebot.control.plant import MODEL_LADDER
 from auto_battlebot.recording.sysid_io import RobotTagsFrame
 
 _NS = 1_000_000_000
-DT_NS = int(round(model.DT * _NS))
+DT_NS = int(round(model.DT_S * _NS))
 LAG_S = 0.5
 GAP_S = 0.05
 TAG_COVERAGE_MIN = 0.7
 PITCH_LIMIT_DEG = 4.0
-# Poses in the running median the pitch gate tests. Single-frame tag pitch spikes reach 8 deg on
-# a flat spin (frame-to-frame sd 1.7 deg); a real nose lift lasts far longer than 7 frames.
 PITCH_MEDIAN_N = 7
 ROBOT_LENGTH_M = 0.15
 IDLE_CMD = 0.02
@@ -77,7 +42,33 @@ REFIT_S = 4.0
 GHOST_EVERY_S = 0.24
 GHOST_KEEP_S = 6.0
 KEEP_S = 12.0
-DROP_REASONS = ("jetson", "link", "tags", "flip", "wall", "disarmed")
+TELEMETRY_PERIOD_MS = 10
+
+
+class WindowStatus(str, Enum):
+    USED = "used"
+    HOLDOUT = "holdout"
+    IDLE = "idle"
+    JETSON = "jetson"
+    LINK = "link"
+    TAGS = "tags"
+    FLIP = "flip"
+    WALL = "wall"
+    DISARMED = "disarmed"
+
+
+FIT_STATUSES = (WindowStatus.USED, WindowStatus.HOLDOUT)
+
+
+class SeqGap(NamedTuple):
+    robot_ms_before: int
+    robot_ms_after: int
+
+
+class RateMark(NamedTuple):
+    host_ns: int
+    telemetry_count: int
+    frame_count: int
 
 
 @dataclass
@@ -91,7 +82,7 @@ class GridRow:
     upside_down: bool
     left: float
     right: float
-    gyro_dps: float  # clockwise
+    gyro_cw_dps: float
     heading_deg: float
     pid_setpoint: float
     pid_output: float
@@ -103,9 +94,9 @@ class GridRow:
 @dataclass
 class WindowRecord:
     id: int
-    t0: float  # session seconds
-    t1: float
-    status: str  # used | holdout | idle | jetson | link | tags | flip | wall | disarmed
+    t0_session_s: float
+    t1_session_s: float
+    status: WindowStatus
     reason: str = ""
     subs: list[model.SubWindow] = field(default_factory=list)
 
@@ -123,7 +114,7 @@ def _f(value: Any) -> float:
 
 def _pitched(poses: list[TagPose]) -> bool:
     """Whether the running median of pitch leaves ``PITCH_LIMIT_DEG`` anywhere in ``poses``."""
-    pitch = np.abs([p.pitch for p in poses])
+    pitch = np.abs([p.pitch_from_rest_rad for p in poses])
     if len(pitch) == 0:
         return False
     if len(pitch) < PITCH_MEDIAN_N:
@@ -132,38 +123,42 @@ def _pitched(poses: list[TagPose]) -> bool:
     return bool(np.median(runs, axis=1).max() > math.radians(PITCH_LIMIT_DEG))
 
 
+def straight_run_room_m(diag: float) -> float:
+    """Room for a straight run: the diagonal less a robot length and a stop at each end."""
+    return max(diag - 0.6, 0.0)
+
+
 class CoverageSession:
     def __init__(self, profile: SysidProfile, engine: RefitEngine) -> None:
         self.profile = profile
         self.engine = engine
         self.clock = LiveClock()
         self.poses = PoseStream(profile.mounts, profile.rest_pitch_rad)
-        self.segmenter = ManeuverSegmenter(model.DT)
+        self.segmenter = ManeuverSegmenter(model.DT_S)
         self.half_extent = profile.half_extent_m
         diag = math.hypot(profile.field_size_x_m, profile.field_size_y_m)
-        # Room for a straight run: the diagonal less a robot length and a stop at each end.
-        self.floor_run_m = max(diag - 0.6, 0.0)
+        self.floor_run_m = straight_run_room_m(diag)
 
         self._tele: deque[_Telemetry] = deque()
         self._tele_ptr = 0
         self._last_seq: int | None = None
-        self._seq_gaps: deque[tuple[int, int]] = deque()  # (robot_ms before, robot_ms after)
+        self._seq_gaps: deque[SeqGap] = deque()
         self.seq_drops = 0
         self.grid: deque[GridRow] = deque()
         self.t_origin_ns: int | None = None
         self._next_grid_ns: int | None = None
         self._window_start_ns: int | None = None
-        self.window_rows = int(round(model.WINDOW_S / model.DT))
+        self.window_rows = int(round(model.WINDOW_S / model.DT_S))
 
         self.windows: list[WindowRecord] = []
         self.usable_count = 0
         self.theta = model.PRIOR_VECTOR.copy()
         self.ladder = {s.name: model.PRIOR_VECTOR.copy() for s in MODEL_LADDER}
-        self.fisher_fit = np.zeros((model.NP, model.NP))  # at the last refit
-        self.fisher_new = np.zeros((model.NP, model.NP))  # windows since
+        self.fisher_at_last_refit = np.zeros((model.NP, model.NP))
+        self.fisher_since_refit = np.zeros((model.NP, model.NP))
         self.scale = 1.0
         self.refits = 0
-        self._refit_upto = -1  # last window id in the newest applied refit
+        self._last_refit_window_id = -1
         self._sent_upto = -1
         self._last_refit_t = 0.0
         self._pending_refit = False
@@ -184,34 +179,28 @@ class CoverageSession:
         self.jetson_seen = False
         self._frames_seen = 0
         self._tele_seen = 0
-        self._rate_marks: deque[tuple[int, int, int]] = deque()  # (host ns, tele, frames)
+        self._rate_marks: deque[RateMark] = deque()
         self._push_history(0.0, math.nan, {})
-
-    # -- inputs ------------------------------------------------------------------------
 
     def feed_telemetry(self, row: dict[str, Any], log_time_ns: int) -> None:
         robot_ms = int(row["timestamp_ms"])
         host_ns = int(row.get("host_receive_ns") or log_time_ns)
         if self._tele and robot_ms <= self._tele[-1].robot_ms:
             if robot_ms < self._tele[-1].robot_ms - 1000:
-                self._tele.clear()  # reboot: the clock map starts over
+                self._tele.clear()
                 self._tele_ptr = 0
                 self._last_seq = None
             else:
-                return  # duplicate or reordered frame
+                return
         seq = row.get("telemetry_seq")
         if seq is not None and self._last_seq is not None and int(seq) != self._last_seq + 1:
             lost = max(int(seq) - self._last_seq - 1, 0)
             self.seq_drops += lost
-            # A frame or two held over is harmless; a run of them is a gap.
-            if lost * 10 > GAP_S * 1000:
+            if lost * TELEMETRY_PERIOD_MS > GAP_S * 1000:
                 prev = self._tele[-1].robot_ms if self._tele else robot_ms
-                self._seq_gaps.append((prev, robot_ms))
+                self._seq_gaps.append(SeqGap(prev, robot_ms))
         if seq is not None:
             self._last_seq = int(seq)
-        # A backfilled row waited in the robot's ring for a poll, so its arrival time says when
-        # the poll ran. The newest row of each poll still feeds the clock's lower envelope. The
-        # clock still takes one when it has nothing to map with, or to see a reboot.
         if not row.get("backfill") or self.clock.empty or self.clock.rebooted(robot_ms):
             self.clock.push(robot_ms, host_ns)
         self._tele.append(_Telemetry(robot_ms, host_ns, row))
@@ -224,8 +213,6 @@ class CoverageSession:
         self.poses.push_frame(frame)
         self._frames_seen += 1
 
-    # -- time ----------------------------------------------------------------------------
-
     def _session_s(self, t_ns: int) -> float:
         return 0.0 if self.t_origin_ns is None else (t_ns - self.t_origin_ns) / _NS
 
@@ -236,8 +223,6 @@ class CoverageSession:
         if self.poses.has_field and self.poses.newest_frame_ns:
             newest = min(newest, self.poses.newest_frame_ns)
         return newest - int(LAG_S * _NS)
-
-    # -- main step ---------------------------------------------------------------------
 
     def advance(self) -> None:
         """Process every grid sample older than ``LAG_S``, close windows, start refits."""
@@ -278,7 +263,7 @@ class CoverageSession:
             return None
         cur = tele[self._tele_ptr]
         cur_ns = int(self.clock.to_host_ns(cur.robot_ms))
-        gap = cur_ns > t_ns  # before the stream starts
+        gap = cur_ns > t_ns
         if self._tele_ptr + 1 < len(tele):
             nxt = tele[self._tele_ptr + 1]
             gap = gap or (nxt.robot_ms - cur.robot_ms) / 1000.0 > GAP_S
@@ -286,8 +271,6 @@ class CoverageSession:
         else:
             gap = True
         r = cur.row
-        # Commands hold from the frame that set them. Measurements interpolate between the
-        # frames either side, or a held gyro would read up to one frame late against the tags.
         gyro = _f(r.get("yaw_rate"))
         if not gap and cur_ns <= t_ns:
             nxt = tele[self._tele_ptr + 1]
@@ -304,7 +287,7 @@ class CoverageSession:
             upside_down=bool(r.get("is_upside_down")),
             left=_f(r.get("left_cmd")),
             right=_f(r.get("right_cmd")),
-            gyro_dps=gyro,
+            gyro_cw_dps=gyro,
             heading_deg=_f(r.get("orientation_x")),
             pid_setpoint=_f(r.get("pid_setpoint")),
             pid_output=_f(r.get("pid_output")),
@@ -318,13 +301,11 @@ class CoverageSession:
         thr, st = sticks(np.nan_to_num(row.a), np.nan_to_num(row.b))
         moving = row.armed and (abs(float(thr)) > IDLE_CMD or abs(float(st)) > IDLE_CMD)
         if moving:
-            self.driving_s += model.DT
+            self.driving_s += model.DT_S
         if row.jetson:
             self.jetson_seen = True
         for ev in self.segmenter.push(float(thr), float(st), row.auto):
             self._pending_events.append(ev)
-
-    # -- windows -------------------------------------------------------------------------
 
     def _rows_between(self, t0_ns: int, t1_ns: int) -> list[GridRow]:
         return [r for r in self.grid if t0_ns <= r.t_ns < t1_ns]
@@ -332,22 +313,24 @@ class CoverageSession:
     def _poses_between(self, t0_ns: int, t1_ns: int) -> list[TagPose]:
         return [p for p in self.poses.poses if t0_ns <= p.stamp_ns <= t1_ns]
 
-    def _gate(self, rows: list[GridRow], poses: list[TagPose], t0_ns: int, t1_ns: int) -> str:
+    def _gate(
+        self, rows: list[GridRow], poses: list[TagPose], t0_ns: int, t1_ns: int
+    ) -> WindowStatus | None:
         if any(r.jetson for r in rows):
-            return "jetson"
+            return WindowStatus.JETSON
         if any(r.gap for r in rows):
-            return "link"
+            return WindowStatus.LINK
         frames = sum(1 for s in self.poses.frame_stamps if t0_ns <= s < t1_ns)
         if frames == 0 or len(poses) / frames < TAG_COVERAGE_MIN:
-            return "tags"
+            return WindowStatus.TAGS
         if any(r.upside_down for r in rows) or any(p.upside_down for p in poses) or _pitched(poses):
-            return "flip"
+            return WindowStatus.FLIP
         limit = self.half_extent - ROBOT_LENGTH_M
         if any(max(abs(p.x), abs(p.y)) > limit for p in poses):
-            return "wall"
+            return WindowStatus.WALL
         if not all(r.armed for r in rows):
-            return "disarmed"
-        return ""
+            return WindowStatus.DISARMED
+        return None
 
     def _subwindow(self, start_ns: int) -> model.SubWindow | None:
         hist0 = start_ns - model.HIST_N * DT_NS
@@ -359,9 +342,9 @@ class CoverageSession:
         if est is None:
             return None
         cur = rows[model.HIST_N]
-        if not math.isfinite(cur.gyro_dps):
+        if not math.isfinite(cur.gyro_cw_dps):
             return None
-        w0 = -math.radians(cur.gyro_dps)
+        w0 = -math.radians(cur.gyro_cw_dps)
         left = np.nan_to_num(np.array([r.left for r in rows]))
         right = np.nan_to_num(np.array([r.right for r in rows]))
         lin, ang = motor_to_plant(left, right)
@@ -369,30 +352,30 @@ class CoverageSession:
         inside = [p for p in poses if start_ns < p.stamp_ns <= end_ns]
         if len(inside) < 4:
             return None
-        if len(inside) > model.MAX_TAGS:
-            pick = np.linspace(0, len(inside) - 1, model.MAX_TAGS).round().astype(int)
+        if len(inside) > model.MAX_TAG_FIXES_PER_SUB:
+            pick = np.linspace(0, len(inside) - 1, model.MAX_TAG_FIXES_PER_SUB).round().astype(int)
             inside = [inside[i] for i in pick]
         tau = np.array([(p.stamp_ns - start_ns) / _NS for p in inside])
         yaw_meas = np.array([p.yaw for p in inside])
-        # Unwrap the measured headings onto the start heading so a residual never jumps by 2 pi.
         yaw_meas = est.theta + np.unwrap(np.concatenate([[0.0], yaw_meas - est.theta]))[1:]
         body = rows[model.HIST_N :]
-        gyro = np.array([r.gyro_dps for r in body])[
-            model.GYRO_EVERY : model.GYRO_EVERY * (model.GYRO_N + 1) : model.GYRO_EVERY
+        gyro = np.array([r.gyro_cw_dps for r in body])[
+            model.GYRO_STRIDE_SAMPLES : model.GYRO_STRIDE_SAMPLES
+            * (model.GYRO_N + 1) : model.GYRO_STRIDE_SAMPLES
         ]
         end = state_at(poses, end_ns)
         return model.SubWindow(
             state0=np.array([est.x, est.y, est.theta, est.v, w0]),
             cmd_lin=lin,
             cmd_ang=ang,
-            tag_tau=tau,
+            tag_tau_s=tau,
             tag_x=np.array([p.x for p in inside]),
             tag_y=np.array([p.y for p in inside]),
             tag_yaw=yaw_meas,
-            tag_sa=np.array([p.sigma_along for p in inside]),
-            tag_sc=np.array([p.sigma_across for p in inside]),
-            tag_sy=np.array([p.sigma_yaw for p in inside]),
-            gyro=-np.radians(gyro),
+            tag_sigma_along_m=np.array([p.sigma_along for p in inside]),
+            tag_sigma_across_m=np.array([p.sigma_across for p in inside]),
+            tag_sigma_yaw_rad=np.array([p.sigma_yaw for p in inside]),
+            gyro_ccw_radps=-np.radians(gyro),
             gyro_ok=np.isfinite(gyro),
             a_percent=np.nan_to_num(np.array([r.a for r in body])),
             b_percent=np.nan_to_num(np.array([r.b for r in body])),
@@ -402,7 +385,7 @@ class CoverageSession:
                 "pid_setpoint": cur.pid_setpoint,
                 "pid_output": cur.pid_output,
                 "yaw_rate_cmd": cur.yaw_rate_cmd,
-                "yaw_rate": cur.gyro_dps,
+                "yaw_rate": cur.gyro_cw_dps,
             },
             end_xy=None if end is None else np.array([end.x, end.y]),
         )
@@ -412,12 +395,12 @@ class CoverageSession:
         poses = self._poses_between(t0_ns, t1_ns)
         rec = WindowRecord(
             id=len(self.windows),
-            t0=self._session_s(t0_ns),
-            t1=self._session_s(t1_ns),
-            status="",
+            t0_session_s=self._session_s(t0_ns),
+            t1_session_s=self._session_s(t1_ns),
+            status=WindowStatus.IDLE,
         )
-        reason = self._gate(rows, poses, t0_ns, t1_ns)
-        if not reason:
+        dropped = self._gate(rows, poses, t0_ns, t1_ns)
+        if dropped is None:
             subs = [self._subwindow(t0_ns + j * model.SUB_N * DT_NS) for j in range(model.SUBS)]
             rec.subs = [s for s in subs if s is not None]
             cmd = max(
@@ -429,21 +412,25 @@ class CoverageSession:
             )
             speed = max((abs(s.state0[3]) for s in rec.subs), default=0.0)
             if cmd < IDLE_CMD and speed < 0.05:
-                reason = "idle"
+                dropped = WindowStatus.IDLE
             elif len(rec.subs) < 2:
-                reason = "tags"
-        if reason:
-            rec.status = reason
+                dropped = WindowStatus.TAGS
+        if dropped is not None:
+            rec.status = dropped
             rec.subs = []
         else:
             self.usable_count += 1
-            rec.status = "holdout" if self.usable_count % HOLDOUT_EVERY == 0 else "used"
-            if rec.status == "used":
+            rec.status = (
+                WindowStatus.HOLDOUT
+                if self.usable_count % HOLDOUT_EVERY == 0
+                else WindowStatus.USED
+            )
+            if rec.status == WindowStatus.USED:
                 batch = model.stack(
                     rec.subs, [rec.id] * len(rec.subs), self.poses.noise.view_azimuth_rad
                 )
                 _r, jac = model.jacobian(self.theta, batch)
-                self.fisher_new += model.information(jac)
+                self.fisher_since_refit += model.information(jac)
             self._add_coverage(rows, poses)
         self.windows.append(rec)
         self._resolve_events()
@@ -477,7 +464,7 @@ class CoverageSession:
                 continue
             first = self._window_at(ev.t0)
             statuses = {w.status} | ({first.status} if first is not None else set())
-            clean = statuses <= {"used", "holdout"}
+            clean = statuses <= set(FIT_STATUSES)
             if ev.kind == "plateau":
                 if clean and ev.hold_cell is not None:
                     self.coverage_held[bin_of(ev.hold_cell[0]), bin_of(ev.hold_cell[1])] += (
@@ -486,7 +473,7 @@ class CoverageSession:
                 continue
             if ev.kind == "edge" and clean and ev.edge_cell is not None:
                 self.edges[ev.edge_cell] += 1
-            if w.status in ("idle", "disarmed"):
+            if w.status in (WindowStatus.IDLE, WindowStatus.DISARMED):
                 continue
             entry = ev.as_dict()
             if ev.kind == "slew":
@@ -494,16 +481,14 @@ class CoverageSession:
             elif clean:
                 entry["status"] = "ok"
             else:
-                bad = next(s for s in statuses if s not in ("used", "holdout"))
+                bad = next(s for s in statuses if s not in FIT_STATUSES)
                 entry["status"] = "bad"
-                entry["text"] = f"{ev.text}, dropped: {DROP_TEXT.get(bad, bad)}"
+                entry["text"] = f"{ev.text}, dropped: {DROP_TEXT[bad]}"
                 entry["informs"] = []
             self.events.append(entry)
         self._pending_events = still
         if len(self.events) > 80:
             del self.events[: len(self.events) - 80]
-
-    # -- refit -----------------------------------------------------------------------------
 
     def _poll_refit(self) -> None:
         reply = self.engine.poll()
@@ -512,9 +497,7 @@ class CoverageSession:
         if self.engine.busy:
             return
         t = self.driving_s
-        new = [
-            w for w in self.windows if w.id > self._sent_upto and w.status in ("used", "holdout")
-        ]
+        new = [w for w in self.windows if w.id > self._sent_upto and w.status in FIT_STATUSES]
         if not new:
             return
         if self.refits and t - self._last_refit_t < REFIT_S:
@@ -526,7 +509,7 @@ class CoverageSession:
                 theta=self.theta.copy(),
                 ladder={k: v.copy() for k, v in self.ladder.items()},
                 refit_index=self.refits,
-                add=[(w.id, w.status, w.subs) for w in new],
+                add=[RefitAdd(w.id, w.status, w.subs) for w in new],
                 upto=upto,
                 loop_on=bool(self.grid and self.grid[-1].auto),
                 floor_run_m=self.floor_run_m,
@@ -545,14 +528,13 @@ class CoverageSession:
         self.refits += 1
         for wid in reply.contact:
             w = self.windows[wid]
-            if w.status == "used":
-                w.status = "wall"
+            if w.status == WindowStatus.USED:
+                w.status = WindowStatus.WALL
                 w.reason = "contact"
-        self._refit_upto = reply.upto
-        self.fisher_fit = reply.fisher
-        # Windows that closed while the refit ran, at the new estimate.
-        self.fisher_new = np.zeros((model.NP, model.NP))
-        late = [w for w in self.windows if w.id > reply.upto and w.status == "used"]
+        self._last_refit_window_id = reply.upto
+        self.fisher_at_last_refit = reply.fisher
+        self.fisher_since_refit = np.zeros((model.NP, model.NP))
+        late = [w for w in self.windows if w.id > reply.upto and w.status == WindowStatus.USED]
         if late:
             subs, owners = [], []
             for w in late:
@@ -560,14 +542,14 @@ class CoverageSession:
                 owners += [w.id] * len(w.subs)
             batch = model.stack(subs, owners, self.poses.noise.view_azimuth_rad)
             _r, jac = model.jacobian(self.theta, batch)
-            self.fisher_new = model.information(jac)
+            self.fisher_since_refit = model.information(jac)
         self.candidates = reply.candidates
         self.floor_limited = np.asarray(reply.floor_limited, dtype=bool)
         self.ladder_holdout = reply.ladder_holdout
         self._push_history(reply.driving_s, reply.holdout, reply.ladder_holdout)
 
     def _covariance(self) -> np.ndarray:
-        return model.covariance(self.fisher_fit + self.fisher_new, self.scale)
+        return model.covariance(self.fisher_at_last_refit + self.fisher_since_refit, self.scale)
 
     def _push_history(self, t: float, hold: float, ladder: dict[str, float]) -> None:
         cov = self._covariance()
@@ -582,11 +564,9 @@ class CoverageSession:
                 "hold": None if not math.isfinite(hold) else hold,
                 "ladder": ladder,
                 "residual": None if not math.isfinite(self.residual) else self.residual,
-                "used": sum(1 for w in self.windows if w.status == "used"),
+                "used": sum(1 for w in self.windows if w.status == WindowStatus.USED),
             }
         )
-
-    # -- ghosts ----------------------------------------------------------------------------
 
     def _make_ghosts(self) -> None:
         if self._ghost_next_ns is None or not self.grid:
@@ -629,15 +609,13 @@ class CoverageSession:
             while self._seq_gaps and self._seq_gaps[0][1] < horizon_ms:
                 self._seq_gaps.popleft()
 
-    # -- snapshot --------------------------------------------------------------------------
-
     def snapshot(self) -> dict[str, Any]:
         cov = self._covariance()
         std = np.sqrt(np.diag(cov))
         fills = model.fills_of(std)
-        counts = {s: 0 for s in ("used", "holdout", "idle", *DROP_REASONS)}
+        counts = {s.value: 0 for s in WindowStatus}
         for w in self.windows:
-            counts[w.status] = counts.get(w.status, 0) + 1
+            counts[w.status.value] += 1
         now = self.grid[-1].t_ns if self.grid else 0
         tape_rows = [r for r in self.grid if r.t_ns >= now - 8 * _NS][::4]
         tthr, tst = sticks(
@@ -660,9 +638,14 @@ class CoverageSession:
             "floor_limited": self.floor_limited.tolist(),
             "windows": counts,
             "window_spans": [
-                {"t0": w.t0, "t1": w.t1, "status": w.status, "reason": w.reason}
+                {
+                    "t0": w.t0_session_s,
+                    "t1": w.t1_session_s,
+                    "status": w.status.value,
+                    "reason": w.reason,
+                }
                 for w in self.windows
-                if w.t1 >= self._session_s(now) - 8.0
+                if w.t1_session_s >= self._session_s(now) - 8.0
             ],
             "coverage": {
                 "bins": list(BINS),
@@ -701,7 +684,7 @@ class CoverageSession:
 
     def _link(self) -> dict[str, Any]:
         now = self.grid[-1].t_ns if self.grid else 0
-        self._rate_marks.append((now, self._tele_seen, self._frames_seen))
+        self._rate_marks.append(RateMark(now, self._tele_seen, self._frames_seen))
         while self._rate_marks and self._rate_marks[0][0] < now - 3 * _NS:
             self._rate_marks.popleft()
         t0, tele0, frames0 = self._rate_marks[0]
@@ -727,11 +710,11 @@ class CoverageSession:
 
 HIST_NS = model.HIST_N * DT_NS
 DROP_TEXT = {
-    "wall": "wall contact",
-    "flip": "flipped or nose lifted",
-    "tags": "tag coverage",
-    "link": "telemetry gap",
-    "jetson": "Jetson could command",
-    "disarmed": "disarmed",
-    "idle": "idle",
+    WindowStatus.WALL: "wall contact",
+    WindowStatus.FLIP: "flipped or nose lifted",
+    WindowStatus.TAGS: "tag coverage",
+    WindowStatus.LINK: "telemetry gap",
+    WindowStatus.JETSON: "Jetson could command",
+    WindowStatus.DISARMED: "disarmed",
+    WindowStatus.IDLE: "idle",
 }

@@ -13,6 +13,8 @@
 #include "diagnostics_logger/diagnostics_logger.hpp"
 #include "directories.hpp"
 #include "hazards/hazard_geometry.hpp"
+#include "health/command_chain.hpp"
+#include "plant/plant_params.hpp"
 #include "transform_utils.hpp"
 
 namespace auto_battlebot {
@@ -40,12 +42,19 @@ struct SpeedAndYawRate {
     double yaw_rate;
 };
 
-/** Our forward speed along our heading and yaw rate, from the filter's field-frame velocity. */
+VelocityCommand policy_action_to_body_velocity(const rl_policy::ActionCommand &action,
+                                               const JigPlantParams &plant) {
+    const double top_speed = action.linear >= 0.0 ? plant.k_fwd : plant.k_rev;
+    return {.forward_mps = action.linear * top_speed,
+            .lateral_mps = 0.0,
+            .yaw_rate_radps = action.angular * plant.k_ang};
+}
+
 SpeedAndYawRate measured_speed_and_yaw_rate(const RobotDescription &our_robot) {
     const double yaw = pose_to_pose2d(our_robot.pose).yaw;
     const double speed =
-        our_robot.velocity.vx * std::cos(yaw) + our_robot.velocity.vy * std::sin(yaw);
-    return {speed, our_robot.velocity.omega};
+        our_robot.velocity.vx_mps * std::cos(yaw) + our_robot.velocity.vy_mps * std::sin(yaw);
+    return {speed, our_robot.velocity.omega_radps};
 }
 
 }  // namespace
@@ -55,17 +64,15 @@ RlPolicyNavigation::RlPolicyNavigation(const RlPolicyNavigationConfiguration &co
     : config_(config),
       clock_(std::move(clock)),
       logger_(DiagnosticsLogger::get_logger("rl_policy_nav")) {
-    if (config_.hazard_barrier_enable && config_.plant.has_value()) {
-        // The same envelope MotionProfileNavigation builds from the fit. Only the barrier: the
-        // tangent layer steers a goal and the policy has none.
+    if (config_.hazard_barrier_enable) {
         HazardAvoidanceSettings settings;
         settings.tangent_enable = false;
         settings.reverse_distance = 0.0;
         settings.prediction_horizon_s = config_.hazard_prediction_horizon_s;
-        settings.max_linear_speed_fwd = config_.plant->k_fwd;
-        settings.max_linear_speed_rev = config_.plant->k_rev;
-        settings.barrier_horizon_s = config_.plant->tau_lin_d + config_.plant->delay_s;
-        settings.barrier_delay_s = config_.plant->delay_s;
+        settings.max_linear_speed_fwd = config_.plant.k_fwd;
+        settings.max_linear_speed_rev = config_.plant.k_rev;
+        settings.barrier_horizon_s = config_.plant.tau_lin_d + config_.plant.delay_s;
+        settings.barrier_delay_s = config_.plant.delay_s;
         if (settings.barrier_horizon_s <= 0.0) {
             spdlog::warn(
                 "RlPolicyNavigation hazard barrier is off: [plant] tau_lin_d + delay_s is 0, so "
@@ -76,18 +83,16 @@ RlPolicyNavigation::RlPolicyNavigation(const RlPolicyNavigationConfiguration &co
 }
 
 void RlPolicyNavigation::load() {
-    if (config_.opponent_mode != OpponentMode::KALMAN) {
-        const std::string found = config_.opponent_mode.has_value()
-                                      ? std::string(magic_enum::enum_name(*config_.opponent_mode))
-                                      : std::string("not set");
+    if (!config_.has_opponent_filter) {
         throw ConfigValidationError(
-            "RlPolicyNavigation needs [robot_filter.motion_estimator] opponent_mode = 'KALMAN': "
-            "the policy is trained against the 6-state opponent filter. Found opponent_mode " +
-            found + " from " + config_.opponent_mode_source);
+            "RlPolicyNavigation needs [robot_filter.motion_estimator] type = "
+            "'KalmanMotionEstimator' (6-state opponent filter); found " +
+            config_.opponent_filter_source);
     }
 
     const rl_policy::PolicyBundle bundle =
         rl_policy::load_policy_bundle(resolve_bundle(config_.policy.bundle));
+    check_command_chain(bundle);
 
     auto builder = rl_policy::make_observation_builder(bundle.obs_spec_version);
     if (!builder) {
@@ -122,11 +127,11 @@ void RlPolicyNavigation::load() {
     }
 
     observation_ = rl_policy::TensorSet(made);
-    history_.emplace(builder->history_length());
+    history_.emplace(builder->history_policy_steps());
     builder_ = std::move(builder);
     policy_ = std::move(policy);
     run_id_ = bundle.run_id;
-    policy_period_ticks_ = bundle.policy_period_ticks;
+    policy_period_ticks_ = bundle.policy_period_control_ticks;
     const auto selftest = policy_->selftest_result();
     selftest_summary_ = selftest ? "passed: " + selftest->summary() : "none";
     loaded_ = true;
@@ -137,12 +142,53 @@ void RlPolicyNavigation::load() {
         policy_period_ticks_, selftest_summary_);
 }
 
+void RlPolicyNavigation::check_command_chain(const rl_policy::PolicyBundle &bundle) {
+    command_chain_values_.clear();
+    if (!config_.profile_command_chain) {
+        command_chain_level_ = DiagnosticLevel::OK;
+        command_chain_message_ = "not checked: " + config_.transmitter_type + " drives no robot";
+        return;
+    }
+    const CommandChain &profile = *config_.profile_command_chain;
+    command_chain_values_["profile_hash"] = command_chain_hash(profile);
+    if (!bundle.command_chain) {
+        command_chain_level_ = DiagnosticLevel::WARN;
+        command_chain_message_ =
+            "bundle has no [command_chain]; the profile's command chain is unchecked";
+        spdlog::warn("RlPolicyNavigation: policy bundle {} has no [command_chain]; profile is {}",
+                     bundle.directory.string(), format_command_chain(profile));
+        return;
+    }
+    command_chain_values_["bundle_hash"] = command_chain_hash(*bundle.command_chain);
+    const std::vector<std::string> differences =
+        command_chain_differences(*bundle.command_chain, profile);
+    if (!differences.empty()) {
+        std::string listed;
+        for (const std::string &difference : differences) {
+            if (!listed.empty()) listed += "; ";
+            listed += difference;
+        }
+        throw rl_policy::PolicyBundleError(
+            "policy bundle " + bundle.directory.string() +
+            ": the profile's command chain differs from the one the policy was exported for, "
+            "so it is not loaded: " +
+            listed);
+    }
+    command_chain_level_ = DiagnosticLevel::OK;
+    command_chain_message_ = "matches the bundle";
+}
+
+void RlPolicyNavigation::log_command_chain() {
+    logger_->log(command_chain_level_, "command_chain", command_chain_values_,
+                 command_chain_message_);
+}
+
 bool RlPolicyNavigation::initialize() {
     if (!loaded_) load();
     policy_->reset();
     history_->clear();
     action_ = rl_policy::ActionCommand{};
-    ticks_until_step_ = 0;
+    ticks_until_policy_step_ = 0;
     target_frame_id_ = FrameId::EMPTY;
     last_visualization_ = NavigationVisualization{};
     return true;
@@ -180,23 +226,15 @@ VelocityCommand RlPolicyNavigation::update(RobotDescriptionsStamped robots, Fiel
     for (const auto &robot : robots.descriptions) {
         if (robot.frame_id == FrameId::OUR_ROBOT_1) our_robot = &robot;
     }
-    // Measured on the control clock as well as the track's own age, because a snapshot the
-    // RobotDescriptionsCache substitutes carries the age frozen at the moment it was cached.
-    const double our_unmeasured_s =
-        our_robot == nullptr
-            ? 0.0
-            : std::max(0.0, clock_->now() - robots.header.stamp) + our_robot->measurement_age_s;
-    const bool our_robot_lost = our_unmeasured_s > config_.max_our_unmeasured_s;
-    if (!loaded_ || our_robot == nullptr || our_robot_lost) {
+    const double snapshot_age_s = std::max(0.0, clock_->now() - robots.header.stamp);
+    if (loaded_) log_command_chain();
+    if (!loaded_ || our_robot == nullptr) {
         if (!loaded_) {
             logger_->debug("not_initialized", "No bundle loaded; command zero");
-        } else if (our_robot == nullptr) {
-            logger_->debug("no_robot", "Our robot not found; command zero");
         } else {
-            logger_->debug("our_robot_unmeasured", {{"unmeasured_s", our_unmeasured_s}});
+            logger_->debug("no_robot", "Our robot not found; command zero");
         }
-        // Step as soon as the robot is back rather than waiting out the period.
-        ticks_until_step_ = 0;
+        ticks_until_policy_step_ = 0;
         last_visualization_.robots = std::move(robots);
         return VelocityCommand{0.0, 0.0, 0.0};
     }
@@ -208,7 +246,7 @@ VelocityCommand RlPolicyNavigation::update(RobotDescriptionsStamped robots, Fiel
         target_frame_id_ = target_frame_id;
     }
 
-    if (ticks_until_step_ <= 0) {
+    if (ticks_until_policy_step_ <= 0) {
         const rl_policy::ObservationContext context{*our_robot, opponent, field, target, *history_};
         builder_->build(context, observation_);
         const auto start = std::chrono::steady_clock::now();
@@ -223,12 +261,12 @@ VelocityCommand RlPolicyNavigation::update(RobotDescriptionsStamped robots, Fiel
         }
         const auto [speed, yaw_rate] = measured_speed_and_yaw_rate(*our_robot);
         history_->push(rl_policy::HistoryEntry{action_.linear, action_.angular, speed, yaw_rate});
-        ticks_until_step_ = policy_period_ticks_;
-        log_step(robots, *our_robot, opponent, field, inference_us);
+        ticks_until_policy_step_ = policy_period_ticks_;
+        log_step(snapshot_age_s, *our_robot, opponent, field, inference_us);
     }
-    --ticks_until_step_;
+    --ticks_until_policy_step_;
 
-    VelocityCommand command{action_.linear, 0.0, action_.angular};
+    VelocityCommand command = policy_action_to_body_velocity(action_, config_.plant);
     const Pose2D our_pose = pose_to_pose2d(our_robot->pose);
     if (hazards_) {
         const double v_actual = measured_speed_and_yaw_rate(*our_robot).speed;
@@ -236,42 +274,37 @@ VelocityCommand RlPolicyNavigation::update(RobotDescriptionsStamped robots, Fiel
             hazards_->limit_command(footprint_center(our_pose, our_robot->footprint_center_offset),
                                     field, v_actual, command);
         if (barrier.engaged) {
-            logger_->debug("hazard_barrier", {{"policy_linear", action_.linear},
-                                              {"linear", command.linear_x},
-                                              {"v_actual", v_actual},
-                                              {"braking", barrier.braking ? 1 : 0},
-                                              {"bound", std::min(barrier.bound_mps, 99.0)}});
+            logger_->debug("hazard_barrier",
+                           {{"policy_linear", action_.linear},
+                            {"linear", command.forward_mps},
+                            {"v_actual", v_actual},
+                            {"braking", barrier.braking ? 1 : 0},
+                            {"bound", std::min(barrier.approach_speed_bound_mps, 99.0)}});
         }
     }
     last_visualization_.path =
         NavigationPathSegment{our_pose.x, our_pose.y, target.pose.x, target.pose.y};
     last_visualization_.command = command;
-    // Last use of our_robot and opponent, which point into robots.
     last_visualization_.robots = std::move(robots);
     return command;
 }
 
-void RlPolicyNavigation::log_step(const RobotDescriptionsStamped &robots,
-                                  const RobotDescription &our_robot,
+void RlPolicyNavigation::log_step(double observation_age_s, const RobotDescription &our_robot,
                                   const RobotDescription *opponent, const FieldDescription &field,
                                   double inference_us) {
-    // Our state as the observation builder read it, so a sim run can score the estimate
-    // against truth (playground/rl/fit_provisional_ekf_error.py --lockstep).
     const Pose2D our_pose = pose_to_pose2d(our_robot.pose);
     DiagnosticsData values{
         {"linear", action_.linear},
         {"angular", action_.angular},
         {"inference_us", inference_us},
-        {"observation_age_s", clock_->now() - robots.header.stamp},
-        {"our_measurement_age_s", our_robot.measurement_age_s},
+        {"observation_age_s", observation_age_s},
         {"our_x", our_pose.x},
         {"our_y", our_pose.y},
         {"our_yaw", our_pose.yaw},
-        {"our_speed", our_robot.velocity.vx * std::cos(our_pose.yaw) +
-                          our_robot.velocity.vy * std::sin(our_pose.yaw)},
-        {"our_yaw_rate", our_robot.velocity.omega},
+        {"our_speed", our_robot.velocity.vx_mps * std::cos(our_pose.yaw) +
+                          our_robot.velocity.vy_mps * std::sin(our_pose.yaw)},
+        {"our_yaw_rate", our_robot.velocity.omega_radps},
         {"target_present", opponent != nullptr ? 1 : 0},
-        {"target_stale", opponent == nullptr || opponent->is_stale ? 1 : 0},
         {"run_id", run_id_},
         {"selftest", selftest_summary_},
     };

@@ -11,11 +11,6 @@
 #include "field_filter/field_pose.hpp"
 
 namespace auto_battlebot {
-/** Detector tuned for small, distant 36h11 tags. The hard limit is pixels on target: face on,
- *  36h11 decodes reliably only above about 18 px of edge and no parameter recovers a marker below
- *  about 15 px. Within that budget these settings buy margin. The adaptive-threshold window range
- *  is deliberately tight: windows above 21 px cost 33 ms per 1080p frame against 11 ms and added
- *  no detections once auto_gamma normalized brightness. */
 cv::aruco::DetectorParameters small_apriltag_detector_parameters() {
     cv::aruco::DetectorParameters parameters;
     parameters.adaptiveThreshWinSizeMin = 5;
@@ -31,12 +26,6 @@ cv::aruco::DetectorParameters small_apriltag_detector_parameters() {
 }
 
 namespace {
-/** The board is close and bright, and its white bleeds into each marker's black border. SUBPIX
- *  then lands every corner about 1.9 px inside the true square (markers detect 3.6% small), and
- *  the 65 mm board at 0.9 m reprojects at 2.5 px mean, 8 px max, against the 3 px gate. The
- *  AprilTag edge fit takes it to 0.55 px mean, 1.2 px max. OpenCV swaps in AprilTag's whole
- *  quad search for it, about 530 ms per 1920x1200 frame on the ZED Box against 56 ms, so it
- *  suits a detector that runs only for a field lock, not one that runs every frame. */
 cv::aruco::DetectorParameters board_detector_parameters() {
     cv::aruco::DetectorParameters parameters = small_apriltag_detector_parameters();
     parameters.cornerRefinementMethod = cv::aruco::CORNER_REFINE_APRILTAG;
@@ -60,6 +49,12 @@ Eigen::Matrix3d rotation_x(double radians) {
     rotation(2, 2) = std::cos(radians);
     return rotation;
 }
+
+Eigen::Matrix4d tf_zup_fieldcenter_from_layout() {
+    Eigen::Matrix4d transform = Eigen::Matrix4d::Identity();
+    transform.block<3, 3>(0, 0) = rotation_x(CV_PI);
+    return transform;
+}
 }  // namespace
 
 std::vector<int> floor_board_ids(int cols, int rows, int first_id) {
@@ -67,8 +62,6 @@ std::vector<int> floor_board_ids(int cols, int rows, int first_id) {
     ids.reserve(static_cast<size_t>(cols) * static_cast<size_t>(rows));
     for (int row = 0; row < rows; ++row) {
         for (int col = 0; col < cols; ++col) {
-            // Reverse within the row: the printed board numbers right to left, GridBoard fills
-            // left to right.
             ids.push_back(first_id + row * cols + (cols - 1 - col));
         }
     }
@@ -124,10 +117,6 @@ Eigen::Matrix4d FiducialFieldFilter::tf_fieldcenter_from_board() const {
             : 1.0;
 
     Eigen::Matrix4d transform = Eigen::Matrix4d::Identity();
-    // This is the board layout frame: the printed board's x and y, with z into the floor. A board
-    // lying flat therefore shares its axes outright, and
-    // pitch is negated so that +90 stands the board up with its printed y axis pointing away
-    // from the floor rather than into it.
     transform.block<3, 3>(0, 0) = rotation_z(config_.board_yaw_deg * CV_PI / 180.0) *
                                   rotation_x(-config_.board_pitch_deg * CV_PI / 180.0);
     transform(0, 3) = sign_x * config_.field_size_x / 2.0 + config_.board_offset_x;
@@ -189,8 +178,6 @@ std::shared_ptr<FieldDescriptionWithInlierPoints> FiducialFieldFilter::compute_f
         return failed;
     }
 
-    // The recording carries raw frames, so distortion has already been removed upstream by the
-    // camera's rectification and D is zero here.
     const cv::Mat distortion = camera_data.camera_info.distortion.empty()
                                    ? cv::Mat::zeros(1, 5, CV_64F)
                                    : camera_data.camera_info.distortion;
@@ -205,9 +192,6 @@ std::shared_ptr<FieldDescriptionWithInlierPoints> FiducialFieldFilter::compute_f
         return failed;
     }
 
-    // 15 markers give 60 correspondences against 6 unknowns, so this residual measures something,
-    // unlike the four-corner homography's. It catches a mis-measured marker_size, a board printed
-    // at "fit to page" rather than 100%, a mirrored id mapping, and a board that was not flat.
     std::vector<cv::Point2f> reprojected;
     cv::projectPoints(accumulated_object_, rotation_vector, translation_vector, intrinsics,
                       distortion, reprojected);
@@ -230,7 +214,8 @@ std::shared_ptr<FieldDescriptionWithInlierPoints> FiducialFieldFilter::compute_f
     if (error > config_.max_reprojection_error_px) {
         spdlog::warn(
             "FiducialFieldFilter: {:.1f} px reprojection error over {} correspondences (limit "
-            "{:.1f} px). Check marker_size, that the board printed at 100%, and that it was flat.",
+            "{:.1f} px); "
+            "check marker_size and that the board is flat at 100% scale",
             error, correspondences, config_.max_reprojection_error_px);
         return failed;
     }
@@ -249,15 +234,10 @@ std::shared_ptr<FieldDescriptionWithInlierPoints> FiducialFieldFilter::compute_f
     description->header.stamp = camera_data.rgb.header.stamp;
     description->header.frame_id = FrameId::CAMERA_WORLD;
     description->child_frame_id = FrameId::FIELD;
-    // The layout frame is mirrored seen from above. A half turn about x points z out of the floor,
-    // and the quarter-turn alignment then runs +x left to right in the camera view, the frame
-    // every other field filter publishes.
     const Eigen::Matrix4d tf_camera_from_layout =
         tf_camera_from_board * tf_fieldcenter_from_board().inverse();
-    Eigen::Matrix4d tf_layout_from_fieldcenter = Eigen::Matrix4d::Identity();
-    tf_layout_from_fieldcenter.block<3, 3>(0, 0) = rotation_x(CV_PI);
     description->tf_camera_from_fieldcenter.tf =
-        align_field_x_with_camera_x(tf_camera_from_layout * tf_layout_from_fieldcenter,
+        align_field_x_with_camera_x(tf_camera_from_layout * tf_zup_fieldcenter_from_layout(),
                                     config_.field_size_x, config_.field_size_y);
     description->size.header = camera_data.rgb.header;
     description->size.size = Size{config_.field_size_x, config_.field_size_y, 0.0};

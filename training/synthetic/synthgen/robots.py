@@ -1,11 +1,13 @@
 """Target robot loading, selection, and posing (requires Blender)."""
 
+import blenderproc as bproc
+
 import math
 import random
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NamedTuple
 
-import blenderproc as bproc
 import bmesh
 import bpy
 import mathutils
@@ -23,18 +25,24 @@ from synthgen.constants import ROBOT_CATEGORY_ID
 from synthgen.damage import FacePiece, assign_faces_to_pieces, model_box_to_blender_local
 from synthgen.logsetup import get_logger
 from synthgen.materials import apply_pbr_materials
+from synthgen.pass_index import assign_pass_index
 
 logger = get_logger(__name__)
 
 
+Piece = list[bpy.types.Object]
+DamagePieces = dict[str, list[Piece]]
+
+
+class ImportedRobot(NamedTuple):
+    meshes: list[bproc.types.MeshObject]
+    parent: bpy.types.Object
+    bbox_corners: list[mathutils.Vector]
+
+
 @dataclass(eq=False)
 class RobotInstance:
-    """All state for one loaded robot model.
-
-    ``eq=False`` keeps identity semantics: instances hold numpy arrays and live
-    Blender handles, and membership tests (``robot in scene_robots``) must mean
-    "the same robot object", not field equality.
-    """
+    """All state for one loaded robot model."""
 
     name: str
     instance_id: int
@@ -47,8 +55,7 @@ class RobotInstance:
     class_id: int
     config: RobotConfig
     weight: float = 1.0
-    # Named damage part -> its pieces, each the objects the load-time split cut for it.
-    damage_pieces: dict[str, list[list[bpy.types.Object]]] = field(default_factory=dict)
+    damage_pieces: DamagePieces = field(default_factory=dict)
 
 
 def hide_robot(robot: RobotInstance) -> None:
@@ -107,13 +114,8 @@ def import_gltf_as_robot(
     resolve: PathResolveFn,
     scale: float = 1.0,
     category_id: int = ROBOT_CATEGORY_ID,
-) -> tuple[list[bproc.types.MeshObject], bpy.types.Object, list[mathutils.Vector]]:
-    """Import GLTF and parent all parts under an empty for group transforms.
-
-    Returns (mesh_objects, parent_empty, bbox_corners) where bbox_corners are
-    the 8 corners of the robot's axis-aligned bounding box in parent-rest-pose
-    world space (used to compute ground clearance for arbitrary orientations).
-    """
+) -> ImportedRobot:
+    """Import GLTF and parent all parts under an empty for group transforms."""
     model_path = resolve(model_path)
     if not model_path.exists():
         raise FileNotFoundError(f"Model file not found: {model_path}")
@@ -122,8 +124,6 @@ def import_gltf_as_robot(
     if not bpy_meshes:
         raise RuntimeError(f"No meshes found in {model_path}")
 
-    # Capture world transforms before re-parenting (the GLTF hierarchy uses
-    # intermediate empties for positioning; re-parenting directly would lose them).
     bpy.context.view_layer.update()
     saved_world = {obj.name: obj.matrix_world.copy() for obj in bpy_meshes}
 
@@ -137,9 +137,6 @@ def import_gltf_as_robot(
         mat = saved_world[obj.name]
         obj.parent = parent
         obj.matrix_parent_inverse = mathutils.Matrix.Identity(4)
-        # Set the mesh pose RELATIVE to the (possibly scaled) parent, not as an absolute
-        # world matrix. Assigning matrix_world here would re-pin the mesh to its unscaled
-        # world pose and silently cancel parent.scale, so `scale` had no effect.
         obj.matrix_local = mat
 
     bpy.context.view_layer.update()
@@ -169,9 +166,10 @@ def import_gltf_as_robot(
         mesh = bproc.types.MeshObject(obj)
         mesh.set_cp("category_id", category_id)
         mesh.set_cp("is_distractor", 0)
+        assign_pass_index(mesh)
         bproc_meshes.append(mesh)
 
-    return bproc_meshes, parent, bbox_corners
+    return ImportedRobot(bproc_meshes, parent, bbox_corners)
 
 
 def _keep_faces(obj: bpy.types.Object, keep: np.ndarray) -> None:
@@ -206,10 +204,7 @@ def _damage_face_pieces(
 
 
 def _parent_face_centres(obj: bpy.types.Object) -> np.ndarray:
-    """*obj*'s face centres in its parent's frame, as an ``(n, 3)`` array.
-
-    matrix_local is relative to robot_parent, which is the frame keypoints live in.
-    """
+    """*obj*'s face centres in its parent's frame, as an ``(n, 3)`` array."""
     count = len(obj.data.polygons)
     raw = np.empty(count * 3, dtype=np.float32)
     obj.data.polygons.foreach_get("center", raw)
@@ -219,19 +214,8 @@ def _parent_face_centres(obj: bpy.types.Object) -> np.ndarray:
 
 def split_damage_parts(
     meshes: list[bproc.types.MeshObject], parts: tuple[DamagePartConfig, ...]
-) -> tuple[list[bproc.types.MeshObject], dict[str, list[list[bpy.types.Object]]]]:
-    """Cut a robot's meshes into the named pieces its ``damage_parts`` describe.
-
-    A CAD GLB grouped by material colour holds one object per colour, so the weapon disk
-    shares objects with every other part painted the same. Faces are assigned to pieces by
-    centre, and each piece's faces move into their own object, once, before materials and
-    segmentation ids go on, so the pieces render and label like any other robot mesh.
-    Battle damage then hides whole pieces and never edits mesh data mid-run.
-
-    Returns:
-        ``(meshes, pieces)``: the robot's mesh list with the pieces in it, and per part name
-        the pieces that received faces, each a list of objects.
-    """
+) -> tuple[list[bproc.types.MeshObject], DamagePieces]:
+    """Cut a robot's meshes into the named pieces its ``damage_parts`` describe."""
     if not parts:
         return meshes, {}
     keys, face_pieces = _damage_face_pieces(parts)
@@ -251,7 +235,7 @@ def split_damage_parts(
                 collection.objects.link(piece)
             _keep_faces(piece, assign == piece_index)
             found[int(piece_index)].append(piece)
-            kept.append(bproc.types.MeshObject(piece))
+            kept.append(assign_pass_index(bproc.types.MeshObject(piece)))
         if count and np.all(assign >= 0):
             bpy.data.objects.remove(obj, do_unlink=True)
             continue
@@ -282,8 +266,7 @@ def compute_ground_z(
     robot_parent: bpy.types.Object,
     rotation_euler: tuple,
 ) -> float:
-    """Place the robot at origin with the given rotation and return the z
-    offset that puts its lowest point exactly on the ground plane."""
+    """Place the robot at origin and return the z offset that grounds its lowest point."""
     robot_parent.location = mathutils.Vector((0, 0, 0))
     robot_parent.rotation_euler = mathutils.Euler(rotation_euler)
     bpy.context.view_layer.update()
@@ -317,22 +300,7 @@ def load_robots(
     seg_robot_class_ids: dict[int, int],
     resolve: PathResolveFn,
 ) -> list[RobotInstance]:
-    """Import each robot model, apply PBR materials, and build RobotInstance records.
-
-    Args:
-        robot_configs: Parsed ``[[robots]]`` entries.
-        materials_config: Parsed ``[materials.*]`` entries.
-        cc_materials: Preloaded CC materials by name.
-        is_segmentation_mode: Whether segmentation labels are being produced.
-        seg_robot_class_ids: Robot instance id -> segmentation class id.
-        resolve: Path resolver for model paths.
-
-    Returns:
-        One RobotInstance per config entry, instance ids starting at 1.
-
-    Raises:
-        ConfigError: In keypoint mode when a robot entry lacks ``class_id``.
-    """
+    """Import each robot model, apply PBR materials, and build RobotInstance records."""
     robots: list[RobotInstance] = []
     for ri, rcfg in enumerate(robot_configs, start=1):
         robot_category_id = seg_robot_class_ids[ri] if is_segmentation_mode else ROBOT_CATEGORY_ID
@@ -395,7 +363,6 @@ def pose_single_robot(
         air_range = rand_cfg.air_height_range
         robot_z = ground_z + random.uniform(air_range[0], air_range[1])
     elif rcfg.flat_ground:
-        # Z-up GLB (e.g. Meshy): sits flat at identity pitch; X-rotate pi for the 50% inverted case.
         flip = math.pi if random.random() < 0.5 else 0.0
         robot_rot = (flip, 0.0, random.uniform(0, 2 * math.pi))
         robot_z = compute_ground_z(robot.meshes, robot.parent, robot_rot)

@@ -39,23 +39,19 @@ VizSchema json_schema(const char *name, const char *text) {
 
 constexpr bool kLatched = true;
 constexpr bool kUnlatched = false;
-/** OpenCV's default, which /camera/image used before it moved to the worker. */
-constexpr int kFullImageJpegQuality = 95;
-constexpr int kPreviewVideoFps = 30;
 
-/** A worker that JPEG-encodes on its own thread with its own encoder and logs the result. */
 std::unique_ptr<ImageEncoderWorker> make_jpeg_worker(std::string name, OutputChannel &channel,
                                                      int quality) {
-    std::shared_ptr<JpegEncoderInterface> encoder;
+    std::shared_ptr<JpegEncoderInterface> worker_thread_encoder;
     return std::make_unique<ImageEncoderWorker>(
-        std::move(name), [&channel, encoder, quality](const ImageEncoderWorker::Job &job) mutable {
-            // Created on the worker thread, which is the only thread that uses it.
-            if (!encoder) encoder = make_jpeg_encoder();
+        std::move(name),
+        [&channel, worker_thread_encoder, quality](const ImageEncoderWorker::Job &job) mutable {
+            if (!worker_thread_encoder) worker_thread_encoder = make_jpeg_encoder();
             CompressedImage image;
             image.timestamp = foxglove_adapters::to_timestamp(job.header.stamp);
             image.frame_id = foxglove_adapters::frame_id_string(job.header.frame_id);
             image.format = "jpeg";
-            if (!encoder->encode(job.bgr, quality, image.data)) return;
+            if (!worker_thread_encoder->encode(job.bgr, quality, image.data)) return;
             channel.log_message(image, job.log_time_ns);
         });
 }
@@ -89,14 +85,6 @@ FoxglovePublisher::FoxglovePublisher(std::shared_ptr<VizSink> sink,
                      mcap_recorder_),
       nav_markers_("/nav_markers", "protobuf", sdk_schema<SceneUpdate>(), kLatched, sink_,
                    mcap_recorder_),
-      blob_detections_("/blob_detections", "json",
-                       json_schema(foxglove_adapters::kDetectionsSchemaName,
-                                   foxglove_adapters::kDetectionsSchema),
-                       kUnlatched, sink_, mcap_recorder_),
-      // Annotations are a rendering of the JSON channel and are live only: the recorder is
-      // handed nullptr so they can never land in a file.
-      blob_annotations_("/blob_detections/annotations", "protobuf", sdk_schema<ImageAnnotations>(),
-                        kUnlatched, sink_, nullptr),
       keypoint_detections_("/keypoint_detections", "json",
                            json_schema(foxglove_adapters::kDetectionsSchemaName,
                                        foxglove_adapters::kDetectionsSchema),
@@ -108,13 +96,13 @@ FoxglovePublisher::FoxglovePublisher(std::shared_ptr<VizSink> sink,
       config_(config),
       field_mask_encoder_(make_jpeg_encoder()),
       preview_gate_(config.preview_rate_hz),
-      preview_video_gate_(kPreviewVideoFps),
+      preview_video_gate_(config.preview_video_fps),
       diagnostics_logger_(DiagnosticsLogger::get_logger("foxglove_publisher")),
-      image_worker_(make_jpeg_worker("camera_image", rgb_image_, kFullImageJpegQuality)),
+      image_worker_(make_jpeg_worker("camera_image", rgb_image_, config.full_image_jpeg_quality)),
       preview_worker_(
           make_jpeg_worker("camera_preview", preview_image_, config_.preview_jpeg_quality)) {
     if (sink_ && config_.preview_width > 0 &&
-        (VideoEncoder::hardware_encoder_available() ||
+        (VideoEncoder::hardware_encoder_installed() ||
          VideoEncoder::software_encoder_available())) {
         preview_video_ = std::make_unique<OutputChannel>("/camera/preview_video", "protobuf",
                                                          sdk_schema<CompressedVideo>(), kUnlatched,
@@ -123,7 +111,6 @@ FoxglovePublisher::FoxglovePublisher(std::shared_ptr<VizSink> sink,
 }
 
 cv::Mat FoxglovePublisher::resize_for_preview(const cv::Mat &image) const {
-    // Even dimensions: the H.264 encoder needs them, and the JPEG preview shares the frame.
     const int width = std::min(config_.preview_width, image.cols) & ~1;
     const int height = static_cast<int>(std::lround(static_cast<double>(image.rows) * width /
                                                     static_cast<double>(image.cols))) &
@@ -139,9 +126,9 @@ void FoxglovePublisher::submit_preview_video(const cv::Mat &frame, uint64_t log_
         VideoEncoderOptions options;
         options.width = frame.cols;
         options.height = frame.rows;
-        options.fps = kPreviewVideoFps;
+        options.fps = config_.preview_video_fps;
         options.bitrate = static_cast<int64_t>(config_.preview_video_bitrate_kbps) * 1000;
-        options.keyframe_interval = kPreviewVideoFps;
+        options.keyframe_interval = config_.preview_video_fps;
         options.input_format = VideoInputFormat::BGR;
         options.software_preview = true;
         OutputChannel *channel = preview_video_.get();
@@ -173,7 +160,6 @@ void FoxglovePublisher::submit_previews(const RgbImage &rgb, uint64_t log_time) 
     bool want_video = false;
     if (preview_video_ && !preview_video_failed_) {
         const uint32_t subscribers = preview_video_->num_subscribers();
-        // A viewer that just subscribed cannot decode until the next IDR; ask for one now.
         if (subscribers > preview_video_subscribers_) preview_video_encoder_.request_keyframe();
         preview_video_subscribers_ = subscribers;
         want_video = subscribers > 0 && preview_video_gate_.admit(now);
@@ -203,11 +189,8 @@ void FoxglovePublisher::log_encoder_stats() {
 
 void FoxglovePublisher::publish_camera_data(const CameraData &data) {
     FunctionTimer timer(diagnostics_logger_, "publish_camera_data");
-    const uint64_t log_time = wall_time_ns();
+    const uint64_t log_time = mcap_log_time_ns();
 
-    // JPEG compression is ~10 ms of CPU on the Jetson, so it runs on worker threads, and only
-    // when a client subscribed or the recorder records the topic. The loop pays one copy of the
-    // frame, or one resize for the preview.
     if (rgb_image_.has_consumers() && !data.rgb.image.empty()) {
         image_worker_->submit({data.rgb.image.clone(), data.rgb.header, log_time});
     }
@@ -217,10 +200,10 @@ void FoxglovePublisher::publish_camera_data(const CameraData &data) {
     auto calibration = foxglove_adapters::to_camera_calibration(data.camera_info);
     camera_info_.log_message(calibration, log_time);
 
-    frame_meta_.log(foxglove_adapters::to_frame_meta_json(data.frame_identity), log_time);
-
-    auto tf = foxglove_adapters::to_frame_transforms(data.tf_visodom_from_camera);
-    tf_.log_message(tf, log_time);
+    if (!mcap_recorder_ ||
+        data.frame_identity.recording_generation == mcap_recorder_->generation()) {
+        frame_meta_.log(foxglove_adapters::to_frame_meta_json(data.frame_identity), log_time);
+    }
 
     if (sink_) {
         diagnostics_logger_->debug({{"viz_connected", sink_->connected() ? 1 : 0},
@@ -231,7 +214,7 @@ void FoxglovePublisher::publish_camera_data(const CameraData &data) {
 void FoxglovePublisher::publish_field_mask(const MaskStamped &field_mask, const RgbImage &image,
                                            const CameraInfo &camera_info) {
     FunctionTimer timer(diagnostics_logger_, "publish_field_mask");
-    const uint64_t log_time = wall_time_ns();
+    const uint64_t log_time = mcap_log_time_ns();
 
     cv::Mat colorized_mask = colorize_labels(field_mask.mask.mask);
     cv::Mat overlay;
@@ -242,20 +225,16 @@ void FoxglovePublisher::publish_field_mask(const MaskStamped &field_mask, const 
         overlay = colorized_mask;
     }
 
-    // The mask image is captured once at field init and stays on screen while the camera keeps
-    // moving. Stamp it and its camera info in CAMERA_WORLD (the camera pose at field init, held
-    // in the TF tree by publish_field_description) so image panels project 3D markers through
-    // that frozen pose instead of the live CAMERA frame.
     RgbImage mask_as_image;
     mask_as_image.header = field_mask.header;
     mask_as_image.header.frame_id = FrameId::CAMERA_WORLD;
     mask_as_image.image = overlay;
-    // Once per field fit, so it encodes inline, but on the same encoder the workers use.
     CompressedImage mask_message;
     mask_message.timestamp = foxglove_adapters::to_timestamp(mask_as_image.header.stamp);
     mask_message.frame_id = foxglove_adapters::frame_id_string(mask_as_image.header.frame_id);
     mask_message.format = "jpeg";
-    field_mask_encoder_->encode(mask_as_image.image, kFullImageJpegQuality, mask_message.data);
+    field_mask_encoder_->encode(mask_as_image.image, config_.full_image_jpeg_quality,
+                                mask_message.data);
     field_mask_.log_message(mask_message, log_time);
 
     CameraInfo field_mask_camera_info = camera_info;
@@ -268,7 +247,7 @@ void FoxglovePublisher::publish_field_mask(const MaskStamped &field_mask, const 
 void FoxglovePublisher::publish_initial_field_description(
     const FieldDescriptionWithInlierPoints &field_description) {
     FunctionTimer timer(diagnostics_logger_, "publish_initial_field_description");
-    const uint64_t log_time = wall_time_ns();
+    const uint64_t log_time = mcap_log_time_ns();
 
     auto border = foxglove_adapters::to_field_scene(field_description);
     field_markers_.log_message(border, log_time);
@@ -294,9 +273,6 @@ void FoxglovePublisher::publish_field_description(
     tfstamped_cameraworld_from_camera.child_frame_id = field_description.header.frame_id;
     tfstamped_cameraworld_from_camera.transform.tf = tf_cameraworld_from_camera;
 
-    // field -> camera_world does not change between field initializations, but it is republished
-    // every cycle rather than latched once: a recording that starts (or resumes) after field init
-    // would otherwise never contain the edge every camera->field lookup needs.
     TransformStamped tfstamped_cameraworld_from_fieldcenter{};
     tfstamped_cameraworld_from_fieldcenter.header.stamp = field_description.header.stamp;
     tfstamped_cameraworld_from_fieldcenter.header.frame_id =
@@ -310,26 +286,19 @@ void FoxglovePublisher::publish_field_description(
         invert_transform(tfstamped_cameraworld_from_fieldcenter)));
     tf_message.transforms.push_back(
         foxglove_adapters::to_frame_transform(tfstamped_cameraworld_from_camera));
-    tf_.log_message(tf_message, wall_time_ns());
+    tf_.log_message(tf_message, mcap_log_time_ns());
 }
 
 void FoxglovePublisher::publish_hazards(const FieldDescription &field_description) {
     FunctionTimer timer(diagnostics_logger_, "publish_hazards");
-    // Published even when there are no hazards: the update's delete-all clears last cycle's
-    // rings, and a replay has to be able to say what the controller knew.
     auto scene = foxglove_adapters::to_hazard_scene(field_description);
-    hazard_markers_.log_message(scene, wall_time_ns());
+    hazard_markers_.log_message(scene, mcap_log_time_ns());
 }
 
 void FoxglovePublisher::publish_robots(const RobotDescriptionsStamped &robots) {
     FunctionTimer timer(diagnostics_logger_, "publish_robots");
     auto scene = foxglove_adapters::to_robot_scene(robots);
-    robot_markers_.log_message(scene, wall_time_ns());
-}
-
-void FoxglovePublisher::publish_blob_detections(const DetectionsStamped &detections) {
-    FunctionTimer timer(diagnostics_logger_, "publish_blob_detections");
-    publish_detections_on(blob_detections_, blob_annotations_, detections);
+    robot_markers_.log_message(scene, mcap_log_time_ns());
 }
 
 void FoxglovePublisher::publish_keypoint_detections(const DetectionsStamped &detections) {
@@ -340,11 +309,8 @@ void FoxglovePublisher::publish_keypoint_detections(const DetectionsStamped &det
 void FoxglovePublisher::publish_detections_on(OutputChannel &json_channel,
                                               OutputChannel &annotations_channel,
                                               const DetectionsStamped &detections) {
-    // A default-constructed header means the model never populated detections
-    // (e.g. noop model); skip so recordings don't fill with stamp-zero messages.
     if (detections.header.frame_id == FrameId::EMPTY) return;
 
-    // Record with the frame stamp so runs of the same SVO align frame-exactly.
     const auto stamp_ns = static_cast<uint64_t>(detections.header.stamp * 1e9);
     json_channel.log(foxglove_adapters::to_detections_json(detections), stamp_ns);
 
@@ -357,7 +323,7 @@ void FoxglovePublisher::publish_detections_on(OutputChannel &json_channel,
 void FoxglovePublisher::publish_navigation(const NavigationVisualization &nav) {
     FunctionTimer timer(diagnostics_logger_, "publish_navigation");
     auto scene = foxglove_adapters::to_navigation_scene(nav);
-    nav_markers_.log_message(scene, wall_time_ns());
+    nav_markers_.log_message(scene, mcap_log_time_ns());
 }
 
 }  // namespace auto_battlebot

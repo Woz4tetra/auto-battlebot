@@ -18,20 +18,29 @@
 
 namespace auto_battlebot {
 
+namespace {
+void expect_config_error_mentioning(const std::string &path, const std::string &needle) {
+    try {
+        load_classes_from_config(path);
+        FAIL() << "expected ConfigValidationError";
+    } catch (const ConfigValidationError &e) {
+        EXPECT_NE(std::string(e.what()).find(needle), std::string::npos) << e.what();
+    }
+}
+}  // namespace
+
 class ConfigTest : public ::testing::Test {
    protected:
     std::filesystem::path temp_dir;
     std::filesystem::path temp_config_file;
 
     void SetUp() override {
-        // Create a temporary directory for test configs
         temp_dir = std::filesystem::temp_directory_path() / "auto_battlebot_test_configs";
         std::filesystem::create_directories(temp_dir);
         temp_config_file = temp_dir / "test_config.toml";
     }
 
     void TearDown() override {
-        // Clean up temporary directory
         if (std::filesystem::exists(temp_dir)) {
             std::filesystem::remove_all(temp_dir);
         }
@@ -43,8 +52,6 @@ class ConfigTest : public ::testing::Test {
         file.close();
     }
 
-    // Write a named config file in temp_dir and return its path. Used for inheritance tests, which
-    // pass temp_dir as the config root so `extends` targets resolve against it.
     std::filesystem::path write_named_config(const std::string &name, const std::string &content) {
         std::filesystem::path path = temp_dir / name;
         std::ofstream file(path);
@@ -54,8 +61,6 @@ class ConfigTest : public ::testing::Test {
     }
 };
 
-// Full valid config with every section set to a Noop/Zed implementation. Inheritance tests use this
-// as a base and layer small overrides on top.
 static const char *kBaseConfig = R"(
 [rgbd_camera]
 type = "ZedRgbdCamera"
@@ -64,9 +69,6 @@ camera_fps = 60
 [field_model]
 type = "NoopMaskModel"
 
-[robot_mask_model]
-type = "NoopRobotBlobModel"
-
 [field_filter]
 type = "NoopFieldFilter"
 
@@ -87,9 +89,26 @@ type = "NoopTransmitter"
 
 [publisher]
 type = "NoopPublisher"
+
+[plant]
+dz_lin_fwd = 0.0
+dz_lin_rev = 0.0
+dz_ang_l = 0.0
+dz_ang_r = 0.0
+k_fwd = 1.0
+k_rev = 1.0
+k_ang = 1.0
+tau_lin_a = 0.0
+tau_lin_d = 0.0
+tau_ang_a = 0.0
+tau_ang_d = 0.0
+delay_s = 0.0
+c_sb = 0.0
+c_ad = 0.0
+c_drift = 0.0
+c_drift_bias = 0.0
 )";
 
-// Test NoopRgbdCamera configuration
 TEST_F(ConfigTest, NoopRgbdCameraConfiguration) {
     write_config_file(R"(
 [rgbd_camera]
@@ -98,9 +117,6 @@ type = "NoopRgbdCamera"
 [field_model]
 type = "NoopMaskModel"
 
-[robot_mask_model]
-type = "NoopRobotBlobModel"
-
 [field_filter]
 type = "NoopFieldFilter"
 
@@ -121,18 +137,34 @@ type = "NoopTransmitter"
 
 [publisher]
 type = "NoopPublisher"
+
+[plant]
+dz_lin_fwd = 0.0
+dz_lin_rev = 0.0
+dz_ang_l = 0.0
+dz_ang_r = 0.0
+k_fwd = 1.0
+k_rev = 1.0
+k_ang = 1.0
+tau_lin_a = 0.0
+tau_lin_d = 0.0
+tau_ang_a = 0.0
+tau_ang_d = 0.0
+delay_s = 0.0
+c_sb = 0.0
+c_ad = 0.0
+c_drift = 0.0
+c_drift_bias = 0.0
 )");
 
     auto config = load_classes_from_config(temp_config_file.string());
     ASSERT_NE(config.camera, nullptr);
     EXPECT_EQ(config.camera->type, "NoopRgbdCamera");
 
-    // Verify it's the correct derived type
     auto *noop_config = dynamic_cast<NoopRgbdCameraConfiguration *>(config.camera.get());
     ASSERT_NE(noop_config, nullptr);
 }
 
-// Test ZedRgbdCamera configuration with default values
 TEST_F(ConfigTest, ZedRgbdCameraConfigurationDefaults) {
     write_config_file(R"(
 [rgbd_camera]
@@ -141,9 +173,6 @@ type = "ZedRgbdCamera"
 [field_model]
 type = "NoopMaskModel"
 
-[robot_mask_model]
-type = "NoopRobotBlobModel"
-
 [field_filter]
 type = "NoopFieldFilter"
 
@@ -164,6 +193,24 @@ type = "NoopTransmitter"
 
 [publisher]
 type = "NoopPublisher"
+
+[plant]
+dz_lin_fwd = 0.0
+dz_lin_rev = 0.0
+dz_ang_l = 0.0
+dz_ang_r = 0.0
+k_fwd = 1.0
+k_rev = 1.0
+k_ang = 1.0
+tau_lin_a = 0.0
+tau_lin_d = 0.0
+tau_ang_a = 0.0
+tau_ang_d = 0.0
+delay_s = 0.0
+c_sb = 0.0
+c_ad = 0.0
+c_drift = 0.0
+c_drift_bias = 0.0
 )");
 
     auto config = load_classes_from_config(temp_config_file.string());
@@ -173,13 +220,11 @@ type = "NoopPublisher"
     auto *zed_config = dynamic_cast<ZedRgbdCameraConfiguration *>(config.camera.get());
     ASSERT_NE(zed_config, nullptr);
 
-    // Check default values
     EXPECT_EQ(zed_config->camera_fps, 30);
     EXPECT_EQ(zed_config->camera_resolution, Resolution::RES_1280x720);
     EXPECT_EQ(zed_config->depth_mode, DepthMode::ZED_NEURAL_LIGHT);
 }
 
-// Test ZedRgbdCamera configuration with custom values
 TEST_F(ConfigTest, ZedRgbdCameraConfigurationCustomValues) {
     write_config_file(R"(
 [rgbd_camera]
@@ -191,9 +236,6 @@ depth_mode = "ZED_ULTRA"
 [field_model]
 type = "NoopMaskModel"
 
-[robot_mask_model]
-type = "NoopRobotBlobModel"
-
 [field_filter]
 type = "NoopFieldFilter"
 
@@ -214,6 +256,24 @@ type = "NoopTransmitter"
 
 [publisher]
 type = "NoopPublisher"
+
+[plant]
+dz_lin_fwd = 0.0
+dz_lin_rev = 0.0
+dz_ang_l = 0.0
+dz_ang_r = 0.0
+k_fwd = 1.0
+k_rev = 1.0
+k_ang = 1.0
+tau_lin_a = 0.0
+tau_lin_d = 0.0
+tau_ang_a = 0.0
+tau_ang_d = 0.0
+delay_s = 0.0
+c_sb = 0.0
+c_ad = 0.0
+c_drift = 0.0
+c_drift_bias = 0.0
 )");
 
     auto config = load_classes_from_config(temp_config_file.string());
@@ -222,13 +282,11 @@ type = "NoopPublisher"
     auto *zed_config = dynamic_cast<ZedRgbdCameraConfiguration *>(config.camera.get());
     ASSERT_NE(zed_config, nullptr);
 
-    // Check custom values
     EXPECT_EQ(zed_config->camera_fps, 60);
     EXPECT_EQ(zed_config->camera_resolution, Resolution::RES_1920x1080);
     EXPECT_EQ(zed_config->depth_mode, DepthMode::ZED_ULTRA);
 }
 
-// Test ZedRgbdCamera configuration with partial custom values
 TEST_F(ConfigTest, ZedRgbdCameraConfigurationPartialCustom) {
     write_config_file(R"(
 [rgbd_camera]
@@ -238,9 +296,6 @@ camera_fps = 90
 [field_model]
 type = "NoopMaskModel"
 
-[robot_mask_model]
-type = "NoopRobotBlobModel"
-
 [field_filter]
 type = "NoopFieldFilter"
 
@@ -261,19 +316,36 @@ type = "NoopTransmitter"
 
 [publisher]
 type = "NoopPublisher"
+
+[plant]
+dz_lin_fwd = 0.0
+dz_lin_rev = 0.0
+dz_ang_l = 0.0
+dz_ang_r = 0.0
+k_fwd = 1.0
+k_rev = 1.0
+k_ang = 1.0
+tau_lin_a = 0.0
+tau_lin_d = 0.0
+tau_ang_a = 0.0
+tau_ang_d = 0.0
+delay_s = 0.0
+c_sb = 0.0
+c_ad = 0.0
+c_drift = 0.0
+c_drift_bias = 0.0
 )");
 
     auto config = load_classes_from_config(temp_config_file.string());
     auto *zed_config = dynamic_cast<ZedRgbdCameraConfiguration *>(config.camera.get());
     ASSERT_NE(zed_config, nullptr);
 
-    // Only camera_fps should be custom, others should be defaults
     EXPECT_EQ(zed_config->camera_fps, 90);
-    EXPECT_EQ(zed_config->camera_resolution, Resolution::RES_1280x720);  // default
-    EXPECT_EQ(zed_config->depth_mode, DepthMode::ZED_NEURAL_LIGHT);      // default
+    const ZedRgbdCameraConfiguration defaults;
+    EXPECT_EQ(zed_config->camera_resolution, defaults.camera_resolution);
+    EXPECT_EQ(zed_config->depth_mode, defaults.depth_mode);
 }
 
-// The ZED X One S on the ZED Box Mini: monocular, so no depth_mode to parse
 TEST_F(ConfigTest, ZedOneRgbCameraConfiguration) {
     write_config_file(R"(
 [rgbd_camera]
@@ -285,9 +357,6 @@ video_recording = false
 [field_model]
 type = "NoopMaskModel"
 
-[robot_mask_model]
-type = "NoopRobotBlobModel"
-
 [field_filter]
 type = "NoopFieldFilter"
 
@@ -308,6 +377,24 @@ type = "NoopTransmitter"
 
 [publisher]
 type = "NoopPublisher"
+
+[plant]
+dz_lin_fwd = 0.0
+dz_lin_rev = 0.0
+dz_ang_l = 0.0
+dz_ang_r = 0.0
+k_fwd = 1.0
+k_rev = 1.0
+k_ang = 1.0
+tau_lin_a = 0.0
+tau_lin_d = 0.0
+tau_ang_a = 0.0
+tau_ang_d = 0.0
+delay_s = 0.0
+c_sb = 0.0
+c_ad = 0.0
+c_drift = 0.0
+c_drift_bias = 0.0
 )");
 
     auto config = load_classes_from_config(temp_config_file.string());
@@ -316,20 +403,18 @@ type = "NoopPublisher"
     EXPECT_EQ(zed_one_config->camera_resolution, Resolution::RES_960x600);
     EXPECT_EQ(zed_one_config->camera_fps, 120);
     EXPECT_FALSE(zed_one_config->video_recording);
-    EXPECT_EQ(zed_one_config->video_bitrate_kbps, 15000);  // default
+    EXPECT_EQ(zed_one_config->video_bitrate_kbps,
+              ZedOneRgbCameraConfiguration{}.video_bitrate_kbps);
 }
 
-// Test unknown camera type
-TEST_F(ConfigTest, UnknownCameraType) {
+TEST_F(ConfigTest, ZedOneRgbCameraRejectsDepthMode) {
     write_config_file(R"(
 [rgbd_camera]
-type = "UnknownCamera"
+type = "ZedOneRgbCamera"
+depth_mode = "ZED_ULTRA"
 
 [field_model]
 type = "NoopMaskModel"
-
-[robot_mask_model]
-type = "NoopRobotBlobModel"
 
 [field_filter]
 type = "NoopFieldFilter"
@@ -351,6 +436,75 @@ type = "NoopTransmitter"
 
 [publisher]
 type = "NoopPublisher"
+
+[plant]
+dz_lin_fwd = 0.0
+dz_lin_rev = 0.0
+dz_ang_l = 0.0
+dz_ang_r = 0.0
+k_fwd = 1.0
+k_rev = 1.0
+k_ang = 1.0
+tau_lin_a = 0.0
+tau_lin_d = 0.0
+tau_ang_a = 0.0
+tau_ang_d = 0.0
+delay_s = 0.0
+c_sb = 0.0
+c_ad = 0.0
+c_drift = 0.0
+c_drift_bias = 0.0
+)");
+
+    expect_config_error_mentioning(temp_config_file.string(), "depth_mode");
+}
+
+TEST_F(ConfigTest, UnknownCameraType) {
+    write_config_file(R"(
+[rgbd_camera]
+type = "UnknownCamera"
+
+[field_model]
+type = "NoopMaskModel"
+
+[field_filter]
+type = "NoopFieldFilter"
+
+[keypoint_model]
+type = "NoopKeypointModel"
+
+[robot_filter]
+type = "NoopRobotFilter"
+
+[target_selector]
+type = "NoopTarget"
+
+[navigation]
+type = "NoopNavigation"
+
+[transmitter]
+type = "NoopTransmitter"
+
+[publisher]
+type = "NoopPublisher"
+
+[plant]
+dz_lin_fwd = 0.0
+dz_lin_rev = 0.0
+dz_ang_l = 0.0
+dz_ang_r = 0.0
+k_fwd = 1.0
+k_rev = 1.0
+k_ang = 1.0
+tau_lin_a = 0.0
+tau_lin_d = 0.0
+tau_ang_a = 0.0
+tau_ang_d = 0.0
+delay_s = 0.0
+c_sb = 0.0
+c_ad = 0.0
+c_drift = 0.0
+c_drift_bias = 0.0
 )");
 
     EXPECT_THROW(
@@ -365,7 +519,6 @@ type = "NoopPublisher"
         std::invalid_argument);
 }
 
-// Test extra unknown field in config
 TEST_F(ConfigTest, UnknownFieldInConfig) {
     write_config_file(R"(
 [rgbd_camera]
@@ -375,9 +528,6 @@ unknown_field = "should cause error"
 
 [field_model]
 type = "NoopMaskModel"
-
-[robot_mask_model]
-type = "NoopRobotBlobModel"
 
 [field_filter]
 type = "NoopFieldFilter"
@@ -399,6 +549,24 @@ type = "NoopTransmitter"
 
 [publisher]
 type = "NoopPublisher"
+
+[plant]
+dz_lin_fwd = 0.0
+dz_lin_rev = 0.0
+dz_ang_l = 0.0
+dz_ang_r = 0.0
+k_fwd = 1.0
+k_rev = 1.0
+k_ang = 1.0
+tau_lin_a = 0.0
+tau_lin_d = 0.0
+tau_ang_a = 0.0
+tau_ang_d = 0.0
+delay_s = 0.0
+c_sb = 0.0
+c_ad = 0.0
+c_drift = 0.0
+c_drift_bias = 0.0
 )");
 
     EXPECT_THROW(
@@ -415,7 +583,6 @@ type = "NoopPublisher"
         ConfigValidationError);
 }
 
-// Test missing required section
 TEST_F(ConfigTest, MissingRequiredSection) {
     write_config_file(R"(
 [rgbd_camera]
@@ -424,12 +591,10 @@ type = "NoopRgbdCamera"
 [field_model]
 type = "NoopMaskModel"
 )");
-    // Missing other required sections
 
     EXPECT_THROW({ load_classes_from_config(temp_config_file.string()); }, ConfigValidationError);
 }
 
-// Test all interface types can be loaded
 TEST_F(ConfigTest, AllInterfacesLoaded) {
     write_config_file(R"(
 [rgbd_camera]
@@ -437,9 +602,6 @@ type = "NoopRgbdCamera"
 
 [field_model]
 type = "NoopMaskModel"
-
-[robot_mask_model]
-type = "NoopRobotBlobModel"
 
 [field_filter]
 type = "NoopFieldFilter"
@@ -461,6 +623,24 @@ type = "NoopTransmitter"
 
 [publisher]
 type = "NoopPublisher"
+
+[plant]
+dz_lin_fwd = 0.0
+dz_lin_rev = 0.0
+dz_ang_l = 0.0
+dz_ang_r = 0.0
+k_fwd = 1.0
+k_rev = 1.0
+k_ang = 1.0
+tau_lin_a = 0.0
+tau_lin_d = 0.0
+tau_ang_a = 0.0
+tau_ang_d = 0.0
+delay_s = 0.0
+c_sb = 0.0
+c_ad = 0.0
+c_drift = 0.0
+c_drift_bias = 0.0
 )");
 
     auto config = load_classes_from_config(temp_config_file.string());
@@ -470,9 +650,6 @@ type = "NoopPublisher"
 
     ASSERT_NE(config.field_model, nullptr);
     EXPECT_EQ(config.field_model->type, "NoopMaskModel");
-
-    ASSERT_NE(config.robot_mask_model, nullptr);
-    EXPECT_EQ(config.robot_mask_model->type, "NoopRobotBlobModel");
 
     ASSERT_NE(config.field_filter, nullptr);
     EXPECT_EQ(config.field_filter->type, "NoopFieldFilter");
@@ -498,9 +675,6 @@ type = "NoopRgbdCamera"
 [field_model]
 type = "NoopMaskModel"
 
-[robot_mask_model]
-type = "NoopRobotBlobModel"
-
 [field_filter]
 type = "NoopFieldFilter"
 
@@ -522,6 +696,24 @@ type = "NoopTransmitter"
 
 [publisher]
 type = "NoopPublisher"
+
+[plant]
+dz_lin_fwd = 0.0
+dz_lin_rev = 0.0
+dz_ang_l = 0.0
+dz_ang_r = 0.0
+k_fwd = 1.0
+k_rev = 1.0
+k_ang = 1.0
+tau_lin_a = 0.0
+tau_lin_d = 0.0
+tau_ang_a = 0.0
+tau_ang_d = 0.0
+delay_s = 0.0
+c_sb = 0.0
+c_ad = 0.0
+c_drift = 0.0
+c_drift_bias = 0.0
 )");
 
     auto config = load_classes_from_config(temp_config_file.string());
@@ -533,21 +725,13 @@ type = "NoopPublisher"
     EXPECT_DOUBLE_EQ(selector_config.retarget_improvement_m, 0.3);
 }
 
-TEST_F(ConfigTest, OpenTxTransmitterRejectsUnknownFields) {
-    // Regression test: when channel-control fields were renamed
-    // (left_channel/right_channel -> linear_channel/angular_channel,
-    // reverse_left_channel/reverse_right_channel -> reverse_linear_channel/reverse_angular_channel)
-    // an old config that still uses the legacy keys must fail loudly rather than silently fall back
-    // to the defaults.
+TEST_F(ConfigTest, OpenTxTransmitterRejectsLegacyLeftRightChannelKeys) {
     write_config_file(R"(
 [rgbd_camera]
 type = "NoopRgbdCamera"
 
 [field_model]
 type = "NoopMaskModel"
-
-[robot_mask_model]
-type = "NoopRobotBlobModel"
 
 [field_filter]
 type = "NoopFieldFilter"
@@ -570,6 +754,24 @@ reverse_right_channel = true
 
 [publisher]
 type = "NoopPublisher"
+
+[plant]
+dz_lin_fwd = 0.0
+dz_lin_rev = 0.0
+dz_ang_l = 0.0
+dz_ang_r = 0.0
+k_fwd = 1.0
+k_rev = 1.0
+k_ang = 1.0
+tau_lin_a = 0.0
+tau_lin_d = 0.0
+tau_ang_a = 0.0
+tau_ang_d = 0.0
+delay_s = 0.0
+c_sb = 0.0
+c_ad = 0.0
+c_drift = 0.0
+c_drift_bias = 0.0
 )");
 
     EXPECT_THROW(
@@ -593,9 +795,6 @@ type = "NoopRgbdCamera"
 [field_model]
 type = "NoopMaskModel"
 
-[robot_mask_model]
-type = "NoopRobotBlobModel"
-
 [field_filter]
 type = "NoopFieldFilter"
 
@@ -616,6 +815,24 @@ type = "NoopTransmitter"
 
 [publisher]
 type = "NoopPublisher"
+
+[plant]
+dz_lin_fwd = 0.0
+dz_lin_rev = 0.0
+dz_ang_l = 0.0
+dz_ang_r = 0.0
+k_fwd = 1.0
+k_rev = 1.0
+k_ang = 1.0
+tau_lin_a = 0.0
+tau_lin_d = 0.0
+tau_ang_a = 0.0
+tau_ang_d = 0.0
+delay_s = 0.0
+c_sb = 0.0
+c_ad = 0.0
+c_drift = 0.0
+c_drift_bias = 0.0
 )");
 
     auto config = load_classes_from_config(temp_config_file.string());
@@ -632,9 +849,6 @@ type = "NoopRgbdCamera"
 
 [field_model]
 type = "NoopMaskModel"
-
-[robot_mask_model]
-type = "NoopRobotBlobModel"
 
 [field_filter]
 type = "NoopFieldFilter"
@@ -662,6 +876,24 @@ enable = true
 tegrastats_enable = true
 x86_tools_enable = true
 sample_period_ms = 1200
+
+[plant]
+dz_lin_fwd = 0.0
+dz_lin_rev = 0.0
+dz_ang_l = 0.0
+dz_ang_r = 0.0
+k_fwd = 1.0
+k_rev = 1.0
+k_ang = 1.0
+tau_lin_a = 0.0
+tau_lin_d = 0.0
+tau_ang_a = 0.0
+tau_ang_d = 0.0
+delay_s = 0.0
+c_sb = 0.0
+c_ad = 0.0
+c_drift = 0.0
+c_drift_bias = 0.0
 )");
 
     auto config = load_classes_from_config(temp_config_file.string());
@@ -671,9 +903,6 @@ sample_period_ms = 1200
     EXPECT_EQ(config.health.sample_period_ms, 1200);
 }
 
-// A variant that `extends` a base inherits the base's sections and overrides only its own fields.
-// This also proves the synthetic `extends` key is stripped before validate_no_extra_sections runs
-// (otherwise loading would throw on an unknown [extends] section).
 TEST_F(ConfigTest, ExtendsMergesBaseAndOverrides) {
     write_named_config("base.toml", kBaseConfig);
     auto child = write_named_config("child.toml", R"(
@@ -685,20 +914,23 @@ camera_fps = 90
 
     auto config = load_classes_from_config(child.string(), temp_dir);
 
-    // Overridden scalar wins.
     auto *zed = dynamic_cast<ZedRgbdCameraConfiguration *>(config.camera.get());
     ASSERT_NE(zed, nullptr);
     EXPECT_EQ(zed->camera_fps, 90);
 
-    // Sections only present in the base are inherited.
     ASSERT_NE(config.navigation, nullptr);
     EXPECT_EQ(config.navigation->type, "NoopNavigation");
     ASSERT_NE(config.publisher, nullptr);
     EXPECT_EQ(config.publisher->type, "NoopPublisher");
 }
 
-// When a variant changes a section's `type`, the whole section is replaced: stale base-only fields
-// (here camera_fps) are dropped, so the new implementation loads without an "unknown fields" error.
+TEST_F(ConfigTest, ExtendsKeyIsStrippedBeforeSectionValidation) {
+    write_named_config("base.toml", kBaseConfig);
+    auto child = write_named_config("child.toml", "extends = \"base\"\n");
+
+    EXPECT_NO_THROW(load_classes_from_config(child.string(), temp_dir));
+}
+
 TEST_F(ConfigTest, ExtendsTypeChangeReplacesSection) {
     write_named_config("base.toml", kBaseConfig);
     auto child = write_named_config("child.toml", R"(
@@ -715,7 +947,6 @@ type = "NoopRgbdCamera"
     EXPECT_EQ(config.camera->type, "NoopRgbdCamera");
 }
 
-// Extending a base that does not exist fails with a clear error.
 TEST_F(ConfigTest, ExtendsMissingBaseThrows) {
     auto child = write_named_config("child.toml", R"(
 extends = "does_not_exist"
@@ -734,7 +965,6 @@ extends = "does_not_exist"
         ConfigValidationError);
 }
 
-// A cycle in the extends chain is detected rather than recursing forever.
 TEST_F(ConfigTest, ExtendsCycleThrows) {
     write_named_config("a.toml", "extends = \"b\"\n");
     auto b = write_named_config("b.toml", "extends = \"a\"\n");
@@ -752,30 +982,263 @@ TEST_F(ConfigTest, ExtendsCycleThrows) {
         ConfigValidationError);
 }
 
-// Inheritance chains more than one level deep resolve correctly (grandchild -> child -> base).
 TEST_F(ConfigTest, ExtendsMultiLevelChain) {
     write_named_config("base.toml", kBaseConfig);
+    constexpr int kMidFps = 45;
     write_named_config("mid.toml", R"(
 extends = "base"
 
 [rgbd_camera]
-camera_fps = 45
-)");
+camera_fps = )" + std::to_string(kMidFps) +
+                                       "\n");
     auto leaf = write_named_config("leaf.toml", R"(
 extends = "mid"
 
 [transmitter]
 type = "NoopTransmitter"
+
+[plant]
+dz_lin_fwd = 0.0
+dz_lin_rev = 0.0
+dz_ang_l = 0.0
+dz_ang_r = 0.0
+k_fwd = 1.0
+k_rev = 1.0
+k_ang = 1.0
+tau_lin_a = 0.0
+tau_lin_d = 0.0
+tau_ang_a = 0.0
+tau_ang_d = 0.0
+delay_s = 0.0
+c_sb = 0.0
+c_ad = 0.0
+c_drift = 0.0
+c_drift_bias = 0.0
 )");
 
     auto config = load_classes_from_config(leaf.string(), temp_dir);
 
     auto *zed = dynamic_cast<ZedRgbdCameraConfiguration *>(config.camera.get());
     ASSERT_NE(zed, nullptr);
-    EXPECT_EQ(zed->camera_fps, 45);  // inherited from mid, which overrode base's 60
+    EXPECT_EQ(zed->camera_fps, kMidFps);
 }
 
-// Test ConfigParser directly
+class ConfigFromTest : public ConfigTest {
+   protected:
+    std::filesystem::path write_robot_file(const std::string &content) {
+        std::filesystem::create_directories(temp_dir / "robots");
+        return write_named_config("robots/robot.toml", content);
+    }
+
+    std::string merge_error(const std::filesystem::path &path) {
+        try {
+            load_merged_config(path, temp_dir);
+        } catch (const ConfigValidationError &e) {
+            return e.what();
+        }
+        return "";
+    }
+};
+
+TEST_F(ConfigFromTest, LoadsSectionWithSubtables) {
+    write_robot_file(R"(
+[plant]
+k_fwd = 5.0
+
+[plant.process_noise]
+q_along = 1.0
+
+[navigation]
+type = "Unrelated"
+)");
+    auto child = write_named_config("child.toml", R"(
+[plant]
+from = "robots/robot"
+)");
+
+    toml::table merged = load_merged_config(child, temp_dir);
+
+    EXPECT_EQ(merged["plant"]["k_fwd"].value<double>(), 5.0);
+    EXPECT_EQ(merged["plant"]["process_noise"]["q_along"].value<double>(), 1.0);
+    EXPECT_FALSE(merged["plant"]["from"]);
+    EXPECT_FALSE(merged["navigation"]);
+}
+
+TEST_F(ConfigFromTest, ReplacesBaseSectionWholesale) {
+    write_robot_file("[plant]\nk_fwd = 5.0\n");
+    write_named_config("base.toml", R"(
+[plant]
+k_fwd = 1.0
+c_sb = 2.0
+
+[plant.process_noise]
+q_along = 3.0
+)");
+    auto child = write_named_config("child.toml", R"(
+extends = "base"
+
+[plant]
+from = "robots/robot.toml"
+)");
+
+    toml::table merged = load_merged_config(child, temp_dir);
+
+    EXPECT_EQ(merged["plant"]["k_fwd"].value<double>(), 5.0);
+    EXPECT_FALSE(merged["plant"]["c_sb"]);
+    EXPECT_FALSE(merged["plant"]["process_noise"]);
+}
+
+TEST_F(ConfigFromTest, ReplacesNestedSectionOnly) {
+    write_robot_file(R"(
+[robot_filter.motion_estimator]
+type = "KalmanMotionEstimator"
+max_coast_s = 0.2
+)");
+    write_named_config("base.toml", R"(
+[robot_filter]
+type = "RobotFrontBackFilter"
+
+[robot_filter.motion_estimator]
+type = "KalmanMotionEstimator"
+gate_nis = 9.0
+)");
+    auto child = write_named_config("child.toml", R"(
+extends = "base"
+
+[robot_filter.motion_estimator]
+from = "robots/robot"
+)");
+
+    toml::table merged = load_merged_config(child, temp_dir);
+
+    EXPECT_EQ(merged["robot_filter"]["type"].value<std::string>(), "RobotFrontBackFilter");
+    EXPECT_EQ(merged["robot_filter"]["motion_estimator"]["max_coast_s"].value<double>(), 0.2);
+    EXPECT_FALSE(merged["robot_filter"]["motion_estimator"]["gate_nis"]);
+}
+
+TEST_F(ConfigFromTest, InlineOverlayMergesOntoLoadedSection) {
+    write_robot_file("[plant]\nk_fwd = 5.0\nk_ang = 30.0\n");
+    write_named_config("base.toml", "[plant]\nfrom = \"robots/robot\"\n");
+    auto child = write_named_config("child.toml", R"(
+extends = "base"
+
+[plant]
+k_fwd = 9.0
+)");
+
+    toml::table merged = load_merged_config(child, temp_dir);
+
+    EXPECT_EQ(merged["plant"]["k_fwd"].value<double>(), 9.0);
+    EXPECT_EQ(merged["plant"]["k_ang"].value<double>(), 30.0);
+}
+
+TEST_F(ConfigFromTest, ParsesIntoClassConfiguration) {
+    write_robot_file(R"(
+[transmitter]
+type = "NoopTransmitter"
+
+[plant]
+dz_lin_fwd = 0.0
+dz_lin_rev = 0.0
+dz_ang_l = 0.0
+dz_ang_r = 0.0
+k_fwd = 1.0
+k_rev = 1.0
+k_ang = 1.0
+tau_lin_a = 0.0
+tau_lin_d = 0.0
+tau_ang_a = 0.0
+tau_ang_d = 0.0
+delay_s = 0.0
+c_sb = 0.0
+c_ad = 0.0
+c_drift = 0.0
+c_drift_bias = 0.0
+)");
+    write_named_config("base.toml", kBaseConfig);
+    auto child = write_named_config("child.toml", R"(
+extends = "base"
+
+[transmitter]
+from = "robots/robot"
+)");
+
+    auto config = load_classes_from_config(child.string(), temp_dir);
+
+    ASSERT_NE(config.transmitter, nullptr);
+    EXPECT_EQ(config.transmitter->type, "NoopTransmitter");
+}
+
+TEST_F(ConfigFromTest, OtherKeysBesideFromThrow) {
+    write_robot_file("[plant]\nk_fwd = 5.0\n");
+    auto child = write_named_config("child.toml", R"(
+[plant]
+from = "robots/robot"
+k_ang = 30.0
+)");
+
+    std::string msg = merge_error(child);
+    EXPECT_NE(msg.find("[plant]"), std::string::npos) << msg;
+    EXPECT_NE(msg.find("only key"), std::string::npos) << msg;
+}
+
+TEST_F(ConfigFromTest, SubtableBesideFromThrows) {
+    write_robot_file("[plant]\nk_fwd = 5.0\n");
+    auto child = write_named_config("child.toml", R"(
+[plant]
+from = "robots/robot"
+
+[plant.process_noise]
+q_along = 1.0
+)");
+
+    EXPECT_NE(merge_error(child).find("only key"), std::string::npos);
+}
+
+TEST_F(ConfigFromTest, MissingFileThrows) {
+    auto child = write_named_config("child.toml", "[plant]\nfrom = \"robots/absent\"\n");
+
+    std::string msg = merge_error(child);
+    EXPECT_NE(msg.find("robots/absent"), std::string::npos) << msg;
+    EXPECT_NE(msg.find("no file"), std::string::npos) << msg;
+}
+
+TEST_F(ConfigFromTest, MissingSectionInFileThrows) {
+    write_robot_file("[navigation]\ntype = \"NoopNavigation\"\n");
+    auto child = write_named_config("child.toml", "[plant]\nfrom = \"robots/robot\"\n");
+
+    std::string msg = merge_error(child);
+    EXPECT_NE(msg.find("has no [plant]"), std::string::npos) << msg;
+}
+
+TEST_F(ConfigFromTest, SectionFileWithExtendsThrows) {
+    write_named_config("base.toml", "");
+    write_robot_file("extends = \"base\"\n\n[plant]\nk_fwd = 5.0\n");
+    auto child = write_named_config("child.toml", "[plant]\nfrom = \"robots/robot\"\n");
+
+    EXPECT_NE(merge_error(child).find("`extends`"), std::string::npos);
+}
+
+TEST_F(ConfigFromTest, SectionFileWithFromThrows) {
+    write_named_config("other.toml", "[plant]\nk_fwd = 5.0\n");
+    write_robot_file("[plant]\nfrom = \"other\"\n");
+    auto child = write_named_config("child.toml", "[plant]\nfrom = \"robots/robot\"\n");
+
+    EXPECT_NE(merge_error(child).find("uses `from`"), std::string::npos);
+}
+
+TEST_F(ConfigFromTest, TopLevelFromThrows) {
+    auto child = write_named_config("child.toml", "from = \"robots/robot\"\n");
+
+    EXPECT_NE(merge_error(child).find("only valid inside a table"), std::string::npos);
+}
+
+TEST_F(ConfigFromTest, NonStringFromThrows) {
+    auto child = write_named_config("child.toml", "[plant]\nfrom = 3\n");
+
+    EXPECT_NE(merge_error(child).find("must be a string"), std::string::npos);
+}
+
 TEST(ConfigParserTest, GetRequiredString) {
     toml::table table = toml::parse(R"(
 key = "value"
@@ -881,7 +1344,6 @@ extra = "should cause error"
 
     parser.get_required_string("key1");
     parser.get_required_string("key2");
-    // extra is not accessed
 
     EXPECT_THROW(
         {
@@ -910,14 +1372,13 @@ key2 = "value2"
     EXPECT_NO_THROW(parser.validate_no_extra_fields());
 }
 
-// Test enum parsing with PARSE_ENUM macro using magic_enum
 TEST(ConfigParserTest, ParseEnumWithDefault) {
     toml::table table = toml::parse(R"(
 robot_label = "MR_STABS_MK1"
 )");
     ConfigParser parser(table, "test_section");
 
-    Label robot_label = Label::OPPONENT;  // default value
+    Label robot_label = Label::OPPONENT;
     PARSE_ENUM(robot_label, Label)
 
     EXPECT_EQ(robot_label, Label::MR_STABS_MK1);
@@ -929,10 +1390,10 @@ other_field = "value"
 )");
     ConfigParser parser(table, "test_section");
 
-    Label robot_label = Label::HOUSE_BOT;  // default value
+    Label robot_label = Label::HOUSE_BOT;
     PARSE_ENUM(robot_label, Label)
 
-    EXPECT_EQ(robot_label, Label::HOUSE_BOT);  // Should keep default
+    EXPECT_EQ(robot_label, Label::HOUSE_BOT);
 }
 
 TEST(ConfigParserTest, ParseEnumRequired) {
@@ -975,33 +1436,30 @@ robot_label = "INVALID_LABEL"
         std::invalid_argument);
 }
 
-// Test with Group enum using magic_enum
 TEST(ConfigParserTest, ParseGroupEnum) {
     toml::table table = toml::parse(R"(
 team = "THEIRS"
 )");
     ConfigParser parser(table, "test_section");
 
-    Group team = Group::OURS;  // default
+    Group team = Group::OURS;
     PARSE_ENUM(team, Group)
 
     EXPECT_EQ(team, Group::THEIRS);
 }
 
-// Test with DepthMode enum
 TEST(ConfigParserTest, ParseDepthModeEnum) {
     toml::table table = toml::parse(R"(
 depth_mode = "ZED_ULTRA"
 )");
     ConfigParser parser(table, "test_section");
 
-    DepthMode depth_mode = DepthMode::ZED_NEURAL;  // default
+    DepthMode depth_mode = DepthMode::ZED_NEURAL;
     PARSE_ENUM(depth_mode, DepthMode)
 
     EXPECT_EQ(depth_mode, DepthMode::ZED_ULTRA);
 }
 
-// Test NoopPublisher configuration
 TEST_F(ConfigTest, NoopPublisherConfiguration) {
     write_config_file(R"(
 [rgbd_camera]
@@ -1009,9 +1467,6 @@ type = "NoopRgbdCamera"
 
 [field_model]
 type = "NoopMaskModel"
-
-[robot_mask_model]
-type = "NoopRobotBlobModel"
 
 [field_filter]
 type = "NoopFieldFilter"
@@ -1033,18 +1488,34 @@ type = "NoopTransmitter"
 
 [publisher]
 type = "NoopPublisher"
+
+[plant]
+dz_lin_fwd = 0.0
+dz_lin_rev = 0.0
+dz_ang_l = 0.0
+dz_ang_r = 0.0
+k_fwd = 1.0
+k_rev = 1.0
+k_ang = 1.0
+tau_lin_a = 0.0
+tau_lin_d = 0.0
+tau_ang_a = 0.0
+tau_ang_d = 0.0
+delay_s = 0.0
+c_sb = 0.0
+c_ad = 0.0
+c_drift = 0.0
+c_drift_bias = 0.0
 )");
 
     auto config = load_classes_from_config(temp_config_file.string());
     ASSERT_NE(config.publisher, nullptr);
     EXPECT_EQ(config.publisher->type, "NoopPublisher");
 
-    // Verify it's the correct derived type
     auto *noop_config = dynamic_cast<NoopPublisherConfiguration *>(config.publisher.get());
     ASSERT_NE(noop_config, nullptr);
 }
 
-// Test unknown publisher type
 TEST_F(ConfigTest, UnknownPublisherType) {
     write_config_file(R"(
 [rgbd_camera]
@@ -1052,9 +1523,6 @@ type = "NoopRgbdCamera"
 
 [field_model]
 type = "NoopMaskModel"
-
-[robot_mask_model]
-type = "NoopRobotBlobModel"
 
 [field_filter]
 type = "NoopFieldFilter"
@@ -1076,6 +1544,24 @@ type = "NoopTransmitter"
 
 [publisher]
 type = "UnknownPublisher"
+
+[plant]
+dz_lin_fwd = 0.0
+dz_lin_rev = 0.0
+dz_ang_l = 0.0
+dz_ang_r = 0.0
+k_fwd = 1.0
+k_rev = 1.0
+k_ang = 1.0
+tau_lin_a = 0.0
+tau_lin_d = 0.0
+tau_ang_a = 0.0
+tau_ang_d = 0.0
+delay_s = 0.0
+c_sb = 0.0
+c_ad = 0.0
+c_drift = 0.0
+c_drift_bias = 0.0
 )");
 
     EXPECT_THROW(
@@ -1083,7 +1569,6 @@ type = "UnknownPublisher"
             try {
                 load_classes_from_config(temp_config_file.string());
             } catch (const std::invalid_argument &e) {
-                // The error message comes from the config parser, not the factory
                 EXPECT_TRUE(std::string(e.what()).find("UnknownPublisher") != std::string::npos);
                 throw;
             }
@@ -1091,7 +1576,6 @@ type = "UnknownPublisher"
         std::invalid_argument);
 }
 
-// Profile selection: regex filtering and selection/default resolution, all hermetic in a temp dir.
 class ProfileSelectionTest : public ::testing::Test {
    protected:
     std::filesystem::path config_dir;
@@ -1115,7 +1599,6 @@ class ProfileSelectionTest : public ::testing::Test {
         file << content;
     }
 
-    // A minimal set of profile files plus base/aux files that a jetson regex should exclude.
     void write_profiles() {
         write_file("_common.toml", "");
         write_file("_jetson.toml", "");
@@ -1128,10 +1611,9 @@ class ProfileSelectionTest : public ::testing::Test {
 
 TEST_F(ProfileSelectionTest, ListAvailableProfilesFiltersByRegex) {
     write_profiles();
-    // The leading [^_] excludes the _jetson base, which ".*_jetson$" would otherwise match.
-    auto profiles = list_available_profiles(config_dir, "[^_].*_jetson$");
+    const std::string kJetsonProfilesExcludingBasePattern = "[^_].*_jetson$";
+    auto profiles = list_available_profiles(config_dir, kJetsonProfilesExcludingBasePattern);
     ASSERT_EQ(profiles.size(), 2u);
-    // Sorted, path-relative ids without the .toml extension.
     EXPECT_EQ(profiles[0], "mr_stab_mk2_jetson");
     EXPECT_EQ(profiles[1], "mrs_buff_mk3_jetson");
 }
@@ -1175,7 +1657,8 @@ TEST_F(ProfileSelectionTest, ResolveFallsBackWhenNoSelection) {
     write_file("default_profile", "mr_stab_mk2_jetson\n");
     ProfileSelectorConfig selector;
     selector.pattern = ".*_jetson$";
-    selector.selection_file = config_dir / "state" / "selected_profile";  // never written
+    const auto kNeverWrittenSelectionFile = config_dir / "state" / "selected_profile";
+    selector.selection_file = kNeverWrittenSelectionFile;
 
     EXPECT_EQ(resolve_active_profile(config_dir, selector), "mr_stab_mk2_jetson");
 }
@@ -1186,7 +1669,6 @@ TEST_F(ProfileSelectionTest, ResolveFallsBackWhenSelectionNoLongerAvailable) {
     ProfileSelectorConfig selector;
     selector.pattern = ".*_jetson$";
     selector.selection_file = config_dir / "state" / "selected_profile";
-    // A desktop profile no longer matches the jetson regex -> fall back to default.
     write_selection_file(selector, "mrs_buff_mk3_desktop");
 
     EXPECT_EQ(resolve_active_profile(config_dir, selector), "mr_stab_mk2_jetson");
@@ -1215,14 +1697,12 @@ selection_file = "/tmp/auto_battlebot_profile_test_sel"
 }
 
 TEST_F(ProfileSelectionTest, LoadSelectorMissingFileDegradesGracefully) {
-    ProfileSelectorConfig selector = load_profile_selector(config_dir);  // no profiles.toml
+    ProfileSelectorConfig selector = load_profile_selector(config_dir);
     EXPECT_TRUE(selector.pattern.empty());
-    EXPECT_FALSE(selector.selection_file.empty());  // default path
+    EXPECT_FALSE(selector.selection_file.empty());
 }
 
 namespace {
-/** The jig-fitted plant table, stage A values (plant_stageA.toml, 2026-08-23). Every motion
- *  estimator requires it, so configs that build one have to include it. */
 constexpr const char *kPlantTableToml = R"(
 [plant]
 dz_lin_fwd = 0.0109768
@@ -1245,17 +1725,12 @@ c_drift_bias = 0.0
 }  // namespace
 
 TEST_F(ConfigTest, RobotFilterKeypointHeightsParsePerLabelWithDefault) {
-    // [plant] is here because the filter's default dead-reckoning estimator requires it, not
-    // because keypoint heights care about it.
     write_config_file(std::string(R"(
 [rgbd_camera]
 type = "NoopRgbdCamera"
 
 [field_model]
 type = "NoopMaskModel"
-
-[robot_mask_model]
-type = "NoopRobotBlobModel"
 
 [field_filter]
 type = "NoopFieldFilter"
@@ -1297,10 +1772,9 @@ type = "NoopPublisher"
         dynamic_cast<RobotFrontBackFilterConfiguration *>(config.robot_filter.get());
     ASSERT_NE(filter_config, nullptr);
 
-    const KeypointHeights &heights = filter_config->robot_keypoint_tracker_config.keypoint_heights;
+    const KeypointHeights &heights = filter_config->keypoint_heights;
     EXPECT_DOUBLE_EQ(heights.default_meters, 0.05);
     EXPECT_DOUBLE_EQ(heights.height_for(Label::OPPONENT), 0.09);
-    // Labels without a per-label entry fall back to the default.
     EXPECT_DOUBLE_EQ(heights.height_for(Label::HOUSE_BOT), 0.05);
 
     const auto &offsets = filter_config->footprint_center_offset_per_label;
@@ -1310,12 +1784,8 @@ type = "NoopPublisher"
 }
 
 namespace {
-/**
- * Minimal full config with a parameterizable [robot_filter.motion_estimator] block. Every motion
- * estimator needs the [plant] table to scale stick commands, so one is appended by default; pass
- * "" for plant_toml when the test supplies its own table or is checking that a missing one is
- * rejected.
- */
+constexpr const char *kNoPlantTable = "";
+
 std::string config_with_motion_estimator(const std::string &motion_estimator_toml,
                                          const std::string &plant_toml = kPlantTableToml) {
     return R"(
@@ -1324,9 +1794,6 @@ type = "NoopRgbdCamera"
 
 [field_model]
 type = "NoopMaskModel"
-
-[robot_mask_model]
-type = "NoopRobotBlobModel"
 
 [field_filter]
 type = "NoopFieldFilter"
@@ -1359,7 +1826,7 @@ type = "NoopPublisher"
 }
 }  // namespace
 
-TEST_F(ConfigTest, RobotFilterMotionEstimatorDefaultsToDeadReckoning) {
+TEST_F(ConfigTest, RobotFilterMotionEstimatorDefaultsToKalman) {
     write_config_file(config_with_motion_estimator(""));
 
     auto config = load_classes_from_config(temp_config_file.string());
@@ -1367,7 +1834,7 @@ TEST_F(ConfigTest, RobotFilterMotionEstimatorDefaultsToDeadReckoning) {
         dynamic_cast<RobotFrontBackFilterConfiguration *>(config.robot_filter.get());
     ASSERT_NE(filter_config, nullptr);
     ASSERT_NE(filter_config->motion_estimator, nullptr);
-    EXPECT_EQ(filter_config->motion_estimator->type, "DeadReckoningMotionEstimator");
+    EXPECT_EQ(filter_config->motion_estimator->type, "KalmanMotionEstimator");
 }
 
 TEST_F(ConfigTest, RobotFilterMotionEstimatorParsesKalman) {
@@ -1386,48 +1853,21 @@ gate_nis = 9.21
     auto *kalman_config =
         dynamic_cast<KalmanMotionEstimatorConfiguration *>(filter_config->motion_estimator.get());
     ASSERT_NE(kalman_config, nullptr);
-    EXPECT_EQ(kalman_config->our_robot_mode, OurRobotMode::DEAD_RECKONING);
     EXPECT_DOUBLE_EQ(kalman_config->opponent_accel_psd, 12.5);
     EXPECT_DOUBLE_EQ(kalman_config->max_coast_s, 0.3);
     EXPECT_DOUBLE_EQ(kalman_config->gate_nis, 9.21);
-    // Unset fields keep their defaults.
-    EXPECT_DOUBLE_EQ(kalman_config->blob_position_sigma_m, 0.10);
 }
 
-TEST_F(ConfigTest, RobotFilterMotionEstimatorEkfModeRejectedUntilPlantModelExists) {
-    write_config_file(config_with_motion_estimator(R"(
-[robot_filter.motion_estimator]
-type = "KalmanMotionEstimator"
-our_robot_mode = "EKF"
-)",
-                                                   ""));
-
-    EXPECT_THROW(load_classes_from_config(temp_config_file.string()), ConfigValidationError);
-}
-
-TEST_F(ConfigTest, DeadReckoningMotionEstimatorWithoutPlantTableThrows) {
-    // The stick-to-velocity scaling is the fit. A missing table has to be an error rather than a
-    // zero plant that freezes every prediction without saying so.
-    write_config_file(config_with_motion_estimator(R"(
-[robot_filter.motion_estimator]
-type = "DeadReckoningMotionEstimator"
-)",
-                                                   ""));
-
-    EXPECT_THROW(load_classes_from_config(temp_config_file.string()), ConfigValidationError);
-}
-
-TEST_F(ConfigTest, KalmanMotionEstimatorDeadReckoningModeRequiresPlantTable) {
-    // DEAD_RECKONING used to run without a plant because only the EKF arm needed the fit. Both
-    // arms now scale stick through it, so the table is required in either mode.
-    write_config_file(config_with_motion_estimator(R"(
-[robot_filter.motion_estimator]
-type = "KalmanMotionEstimator"
-our_robot_mode = "DEAD_RECKONING"
-)",
-                                                   ""));
-
-    EXPECT_THROW(load_classes_from_config(temp_config_file.string()), ConfigValidationError);
+TEST_F(ConfigTest, MotionEstimatorWithoutPlantTableNamesThePlantTableInTheError) {
+    write_config_file(config_with_motion_estimator(
+        "\n[robot_filter.motion_estimator]\ntype = \"KalmanMotionEstimator\"\n", kNoPlantTable));
+    try {
+        load_classes_from_config(temp_config_file.string());
+        FAIL() << "KalmanMotionEstimator loaded without a [plant] table";
+    } catch (const ConfigValidationError &error) {
+        const std::string message = error.what();
+        EXPECT_NE(message.find("Missing required section [plant]"), std::string::npos) << message;
+    }
 }
 
 TEST_F(ConfigTest, RobotFilterMotionEstimatorParsesPlantTable) {
@@ -1439,7 +1879,7 @@ type = "KalmanMotionEstimator"
 [plant.process_noise]
 heading_random_walk = 0.5
 )",
-                                                   ""));
+                                                   kNoPlantTable));
 
     auto config = load_classes_from_config(temp_config_file.string());
     auto *filter_config =
@@ -1454,33 +1894,11 @@ heading_random_walk = 0.5
     EXPECT_DOUBLE_EQ(kalman_config->plant->delay_s, 0.0522094);
     EXPECT_DOUBLE_EQ(kalman_config->plant->c_sb, 2.70197);
     EXPECT_DOUBLE_EQ(kalman_config->plant->c_drift, 0.0);
-    // Overridden noise field takes, the rest keep the baked-in fit values.
     EXPECT_DOUBLE_EQ(kalman_config->plant_noise.heading_random_walk, 0.5);
     EXPECT_DOUBLE_EQ(kalman_config->plant_noise.q_along, JigPlantNoiseParams{}.q_along);
 }
 
-TEST_F(ConfigTest, RobotFilterMotionEstimatorEkfModeAcceptedWithPlantTable) {
-    write_config_file(config_with_motion_estimator(std::string(R"(
-[robot_filter.motion_estimator]
-type = "KalmanMotionEstimator"
-our_robot_mode = "EKF"
-)") + kPlantTableToml,
-                                                   ""));
-
-    auto config = load_classes_from_config(temp_config_file.string());
-    auto *filter_config =
-        dynamic_cast<RobotFrontBackFilterConfiguration *>(config.robot_filter.get());
-    ASSERT_NE(filter_config, nullptr);
-    auto *kalman_config =
-        dynamic_cast<KalmanMotionEstimatorConfiguration *>(filter_config->motion_estimator.get());
-    ASSERT_NE(kalman_config, nullptr);
-    EXPECT_EQ(kalman_config->our_robot_mode, OurRobotMode::EKF);
-    ASSERT_TRUE(kalman_config->plant.has_value());
-}
-
 TEST_F(ConfigTest, RobotFilterMotionEstimatorPlantMissingFieldThrows) {
-    // Every plant field is required; drop delay_s and the parse must refuse rather than
-    // default a fitted physical parameter to zero.
     std::string table(kPlantTableToml);
     const auto at = table.find("delay_s");
     ASSERT_NE(at, std::string::npos);
@@ -1489,7 +1907,7 @@ TEST_F(ConfigTest, RobotFilterMotionEstimatorPlantMissingFieldThrows) {
 [robot_filter.motion_estimator]
 type = "KalmanMotionEstimator"
 )") + table,
-                                                   ""));
+                                                   kNoPlantTable));
 
     EXPECT_THROW(load_classes_from_config(temp_config_file.string()), ConfigValidationError);
 }
@@ -1499,32 +1917,19 @@ TEST_F(ConfigTest, RobotFilterMotionEstimatorPlantUnknownFieldThrows) {
 [robot_filter.motion_estimator]
 type = "KalmanMotionEstimator"
 )") + kPlantTableToml + "not_a_plant_field = 1.0\n",
-                                                   ""));
+                                                   kNoPlantTable));
 
     EXPECT_THROW(load_classes_from_config(temp_config_file.string()), ConfigValidationError);
 }
 
-// The same [plant] table feeds the controller. These two tests are what keeps the navigation
-// half from drifting back to its own copy of the fit.
-
 namespace {
-/**
- * Minimal config with the motion-profile controller selected and [plant] supplied by the caller.
- * It uses NoopRobotFilter rather than the motion-estimator helper on purpose: the motion
- * estimators also require the plant table, and [robot_filter] is parsed before [navigation], so
- * sharing that helper would make the without-plant test pass on the estimator's error instead of
- * the controller's.
- */
-std::string config_with_motion_profile_nav(const std::string &plant_toml) {
+std::string config_with_noop_filter_and_motion_profile_nav(const std::string &plant_toml) {
     return R"(
 [rgbd_camera]
 type = "NoopRgbdCamera"
 
 [field_model]
 type = "NoopMaskModel"
-
-[robot_mask_model]
-type = "NoopRobotBlobModel"
 
 [field_filter]
 type = "NoopFieldFilter"
@@ -1551,7 +1956,7 @@ type = "NoopPublisher"
 }  // namespace
 
 TEST_F(ConfigTest, MotionProfileNavigationReadsTheSharedPlantTable) {
-    write_config_file(config_with_motion_profile_nav(kPlantTableToml));
+    write_config_file(config_with_noop_filter_and_motion_profile_nav(kPlantTableToml));
 
     auto config = load_classes_from_config(temp_config_file.string());
     auto *nav = dynamic_cast<MotionProfileNavigationConfiguration *>(config.navigation.get());
@@ -1560,29 +1965,16 @@ TEST_F(ConfigTest, MotionProfileNavigationReadsTheSharedPlantTable) {
     EXPECT_DOUBLE_EQ(nav->plant.tau_lin_d, 0.123461);
     EXPECT_DOUBLE_EQ(nav->plant.delay_s, 0.0522094);
     EXPECT_DOUBLE_EQ(nav->plant.c_ad, 0.463423);
-    // The coefficient arrives from the fit; compensating it is off by default because doing so
-    // measures worse. See MotionProfileNavigationConfiguration::compensate_angular_droop.
     EXPECT_FALSE(nav->compensate_angular_droop);
 }
 
 TEST_F(ConfigTest, MotionProfileNavigationWithoutPlantTableThrows) {
-    // No fallback: the brake schedule and feedforward are the fit, so a missing table has to be
-    // an error rather than a controller quietly inverting a zero drivetrain.
-    write_config_file(config_with_motion_profile_nav(""));
+    write_config_file(config_with_noop_filter_and_motion_profile_nav(kNoPlantTable));
 
-    // Assert on the message: the motion estimators demand the same table and are parsed first, so
-    // a bare EXPECT_THROW would pass on their error even if the controller stopped checking.
-    try {
-        load_classes_from_config(temp_config_file.string());
-        FAIL() << "expected ConfigValidationError";
-    } catch (const ConfigValidationError &e) {
-        EXPECT_NE(std::string(e.what()).find("MotionProfileNavigation"), std::string::npos)
-            << e.what();
-    }
+    expect_config_error_mentioning(temp_config_file.string(), "Missing required section [plant]");
 }
 
 namespace {
-/** Minimal full config with a parameterizable [transmitter] block. */
 std::string config_with_transmitter(const std::string &transmitter_toml) {
     return R"(
 [rgbd_camera]
@@ -1590,9 +1982,6 @@ type = "NoopRgbdCamera"
 
 [field_model]
 type = "NoopMaskModel"
-
-[robot_mask_model]
-type = "NoopRobotBlobModel"
 
 [field_filter]
 type = "NoopFieldFilter"
@@ -1620,6 +2009,24 @@ TEST_F(ConfigTest, RunnerBehaviorModeDefaultsToAttack) {
     write_config_file(config_with_transmitter(R"(
 [transmitter]
 type = "PlaybackTransmitter"
+
+[plant]
+dz_lin_fwd = 0.0
+dz_lin_rev = 0.0
+dz_ang_l = 0.0
+dz_ang_r = 0.0
+k_fwd = 1.0
+k_rev = 1.0
+k_ang = 1.0
+tau_lin_a = 0.0
+tau_lin_d = 0.0
+tau_ang_a = 0.0
+tau_ang_d = 0.0
+delay_s = 0.0
+c_sb = 0.0
+c_ad = 0.0
+c_drift = 0.0
+c_drift_bias = 0.0
 )"));
 
     auto config = load_classes_from_config(temp_config_file.string());
@@ -1633,6 +2040,24 @@ type = "PlaybackTransmitter"
 
 [runner]
 default_behavior_mode = "RUN_AWAY"
+
+[plant]
+dz_lin_fwd = 0.0
+dz_lin_rev = 0.0
+dz_ang_l = 0.0
+dz_ang_r = 0.0
+k_fwd = 1.0
+k_rev = 1.0
+k_ang = 1.0
+tau_lin_a = 0.0
+tau_lin_d = 0.0
+tau_ang_a = 0.0
+tau_ang_d = 0.0
+delay_s = 0.0
+c_sb = 0.0
+c_ad = 0.0
+c_drift = 0.0
+c_drift_bias = 0.0
 )"));
 
     auto config = load_classes_from_config(temp_config_file.string());
@@ -1643,6 +2068,24 @@ TEST_F(ConfigTest, RunnerAutoTrackingDefaultsOn) {
     write_config_file(config_with_transmitter(R"(
 [transmitter]
 type = "PlaybackTransmitter"
+
+[plant]
+dz_lin_fwd = 0.0
+dz_lin_rev = 0.0
+dz_ang_l = 0.0
+dz_ang_r = 0.0
+k_fwd = 1.0
+k_rev = 1.0
+k_ang = 1.0
+tau_lin_a = 0.0
+tau_lin_d = 0.0
+tau_ang_a = 0.0
+tau_ang_d = 0.0
+delay_s = 0.0
+c_sb = 0.0
+c_ad = 0.0
+c_drift = 0.0
+c_drift_bias = 0.0
 )"));
     EXPECT_TRUE(
         load_classes_from_config(temp_config_file.string()).runner.auto_tracking_by_default);
@@ -1653,6 +2096,24 @@ type = "PlaybackTransmitter"
 
 [runner]
 auto_tracking_by_default = false
+
+[plant]
+dz_lin_fwd = 0.0
+dz_lin_rev = 0.0
+dz_ang_l = 0.0
+dz_ang_r = 0.0
+k_fwd = 1.0
+k_rev = 1.0
+k_ang = 1.0
+tau_lin_a = 0.0
+tau_lin_d = 0.0
+tau_ang_a = 0.0
+tau_ang_d = 0.0
+delay_s = 0.0
+c_sb = 0.0
+c_ad = 0.0
+c_drift = 0.0
+c_drift_bias = 0.0
 )"));
     EXPECT_FALSE(
         load_classes_from_config(temp_config_file.string()).runner.auto_tracking_by_default);
@@ -1665,71 +2126,58 @@ type = "PlaybackTransmitter"
 
 [runner]
 default_behavior_mode = "FLEE"
+
+[plant]
+dz_lin_fwd = 0.0
+dz_lin_rev = 0.0
+dz_ang_l = 0.0
+dz_ang_r = 0.0
+k_fwd = 1.0
+k_rev = 1.0
+k_ang = 1.0
+tau_lin_a = 0.0
+tau_lin_d = 0.0
+tau_ang_a = 0.0
+tau_ang_d = 0.0
+delay_s = 0.0
+c_sb = 0.0
+c_ad = 0.0
+c_drift = 0.0
+c_drift_bias = 0.0
 )"));
 
     EXPECT_THROW(load_classes_from_config(temp_config_file.string()), std::invalid_argument);
 }
 
 TEST_F(ConfigTest, TransmitterBehaviorModeKeyIsRejected) {
-    // The dashboard sets the mode now; a leftover key must fail rather than silently do nothing.
     write_config_file(config_with_transmitter(R"(
 [transmitter]
 type = "PlaybackTransmitter"
 behavior_mode = "RUN_AWAY"
+
+[plant]
+dz_lin_fwd = 0.0
+dz_lin_rev = 0.0
+dz_ang_l = 0.0
+dz_ang_r = 0.0
+k_fwd = 1.0
+k_rev = 1.0
+k_ang = 1.0
+tau_lin_a = 0.0
+tau_lin_d = 0.0
+tau_ang_a = 0.0
+tau_ang_d = 0.0
+delay_s = 0.0
+c_sb = 0.0
+c_ad = 0.0
+c_drift = 0.0
+c_drift_bias = 0.0
 )"));
 
     EXPECT_ANY_THROW(load_classes_from_config(temp_config_file.string()));
 }
 
-TEST_F(ConfigTest, Esp32DiagnosticsTransmitterParsesItsFieldsAndTheRadioOnes) {
-    write_config_file(config_with_transmitter(R"(
-[transmitter]
-type = "Esp32DiagnosticsOpenTxTransmitter"
-drive_processor = "DifferentialDriveProcessor"
-reverse_angular_channel = true
-esp32_host = "192.168.4.2"
-esp32_port = 8080
-reconnect_period_s = 0.5
-)"));
-
-    auto config = load_classes_from_config(temp_config_file.string());
-    auto *transmitter_config =
-        dynamic_cast<Esp32DiagnosticsOpenTxTransmitterConfiguration *>(config.transmitter.get());
-    ASSERT_NE(transmitter_config, nullptr);
-    EXPECT_EQ(transmitter_config->esp32_host, "192.168.4.2");
-    EXPECT_EQ(transmitter_config->esp32_port, 8080);
-    EXPECT_DOUBLE_EQ(transmitter_config->reconnect_period_s, 0.5);
-    EXPECT_EQ(transmitter_config->drive_processor, "DifferentialDriveProcessor");
-    EXPECT_TRUE(transmitter_config->reverse_angular_channel);
-}
-
-TEST_F(ConfigTest, Esp32DiagnosticsTransmitterDefaults) {
-    write_config_file(config_with_transmitter(R"(
-[transmitter]
-type = "Esp32DiagnosticsOpenTxTransmitter"
-)"));
-
-    auto config = load_classes_from_config(temp_config_file.string());
-    auto *transmitter_config =
-        dynamic_cast<Esp32DiagnosticsOpenTxTransmitterConfiguration *>(config.transmitter.get());
-    ASSERT_NE(transmitter_config, nullptr);
-    EXPECT_EQ(transmitter_config->esp32_host, "192.168.4.1");
-    EXPECT_EQ(transmitter_config->esp32_port, 80);
-    EXPECT_DOUBLE_EQ(transmitter_config->reconnect_period_s, 1.0);
-}
-
-TEST_F(ConfigTest, Esp32DiagnosticsTransmitterRejectsUnknownField) {
-    write_config_file(config_with_transmitter(R"(
-[transmitter]
-type = "Esp32DiagnosticsOpenTxTransmitter"
-esp32_hostname = "robot"
-)"));
-
-    EXPECT_THROW(load_classes_from_config(temp_config_file.string()), ConfigValidationError);
-}
-
 namespace {
-/** Minimal full config with a parameterizable [keypoint_model] block. */
 std::string config_with_keypoint_model(const std::string &keypoint_model_toml) {
     return R"(
 [rgbd_camera]
@@ -1737,9 +2185,6 @@ type = "NoopRgbdCamera"
 
 [field_model]
 type = "NoopMaskModel"
-
-[robot_mask_model]
-type = "NoopRobotBlobModel"
 
 [field_filter]
 type = "NoopFieldFilter"
@@ -1759,6 +2204,24 @@ type = "NoopTransmitter"
 
 [publisher]
 type = "NoopPublisher"
+
+[plant]
+dz_lin_fwd = 0.0
+dz_lin_rev = 0.0
+dz_ang_l = 0.0
+dz_ang_r = 0.0
+k_fwd = 1.0
+k_rev = 1.0
+k_ang = 1.0
+tau_lin_a = 0.0
+tau_lin_d = 0.0
+tau_ang_a = 0.0
+tau_ang_d = 0.0
+delay_s = 0.0
+c_sb = 0.0
+c_ad = 0.0
+c_drift = 0.0
+c_drift_bias = 0.0
 )";
 }
 
@@ -1814,13 +2277,172 @@ TEST_F(ConfigTest, AprilTagKeypointModelRejectsATagWithoutAMount) {
 
 TEST_F(ConfigTest, AprilTagKeypointModelRejectsANonRotation) {
     std::string toml(kAprilTagModelToml);
-    // Swap two rows of tag 76's rotation: orthonormal still, but a reflection.
     toml.replace(toml.find("[0.0, -0.986029, 0.166572, 1.0, -2e-06, -1.1e-05"),
                  std::string("[0.0, -0.986029, 0.166572, 1.0, -2e-06, -1.1e-05").size(),
                  "[1.0, -2e-06, -1.1e-05, 0.0, -0.986029, 0.166572");
     write_config_file(config_with_keypoint_model(toml));
 
     EXPECT_THROW(load_classes_from_config(temp_config_file.string()), ConfigValidationError);
+}
+
+TEST_F(ConfigTest, AprilTagKeypointModelRejectsADroppedRotationElement) {
+    std::string toml(kAprilTagModelToml);
+    const std::string original = "[0.0, -0.986029, 0.166572, 1.0, -2e-06, -1.1e-05";
+    toml.replace(toml.find(original), original.size(),
+                 "[0.0, -0.986029, 0.0, 1.0, -2e-06, -1.1e-05");
+    write_config_file(config_with_keypoint_model(toml));
+
+    EXPECT_THROW(load_classes_from_config(temp_config_file.string()), ConfigValidationError);
+}
+
+TEST(FieldFilterConfigTest, FieldFilterAcceptsCommonHazardFields) {
+    for (const std::string type : {"NoopFieldFilter", "FixedFieldFilter"}) {
+        toml::table table = toml::parse("type = \"" + type +
+                                        "\"\nhazards_file = \"hazards.toml\"\n"
+                                        "hazard_static_margin_m = 0.11\n"
+                                        "hazard_tracked_margin_m = 0.12\n"
+                                        "hazard_tracked_hold_s = 0.13\n"
+                                        "hazard_hard_margin_m = 0.14\n");
+        ConfigParser parser(table, "field_filter");
+        std::unique_ptr<FieldFilterConfiguration> config;
+        ASSERT_NO_THROW(config = parse_field_filter_config(parser)) << type;
+        EXPECT_EQ(config->hazards_file, "hazards.toml") << type;
+        EXPECT_DOUBLE_EQ(config->hazard_static_margin_m, 0.11) << type;
+        EXPECT_DOUBLE_EQ(config->hazard_hard_margin_m, 0.14) << type;
+    }
+}
+
+TEST(FieldFilterConfigTest, UnknownFieldFilterKeyStillFails) {
+    toml::table table = toml::parse("type = \"NoopFieldFilter\"\nnot_a_key = 1\n");
+    ConfigParser parser(table, "field_filter");
+    EXPECT_THROW(parse_field_filter_config(parser), ConfigValidationError);
+}
+
+class RecordingOverrideTest : public ConfigTest {
+   protected:
+    void SetUp() override {
+        ConfigTest::SetUp();
+        std::filesystem::create_directories(temp_dir / "playback");
+        std::filesystem::create_directories(temp_dir / "rec");
+        svo_path = touch("rec/match.svo2");
+        mcap_path = touch("rec/cage.mcap");
+        write_named_config("playback/recordings.toml",
+                           "[recordings.match]\npath = \"" + svo_path.generic_string() +
+                               "\"\nstart_frame = 13000\n\n[recordings.cage]\npath = \"" +
+                               mcap_path.generic_string() + "\"\n");
+        write_named_config("base.toml", kBaseConfig);
+    }
+
+    std::filesystem::path touch(const std::string &name) {
+        std::filesystem::path path = temp_dir / name;
+        std::ofstream(path) << "x";
+        return path;
+    }
+
+    std::filesystem::path profile_with_camera(const std::string &camera) {
+        return write_named_config("profile.toml",
+                                  "extends = \"base\"\n\n[rgbd_camera]\n" + camera + "\n");
+    }
+
+    ClassConfiguration load(const std::filesystem::path &profile, RecordingOverride request,
+                            ResolvedConfig *resolved = nullptr) {
+        return load_classes_from_config(profile, temp_dir, resolved, &request);
+    }
+
+    void expect_override_error(const std::filesystem::path &profile, RecordingOverride request,
+                               const std::string &needle) {
+        try {
+            load(profile, std::move(request));
+            FAIL() << "expected ConfigValidationError";
+        } catch (const ConfigValidationError &e) {
+            EXPECT_NE(std::string(e.what()).find(needle), std::string::npos) << e.what();
+        }
+    }
+
+    const char *svo_camera =
+        "type = \"ZedSvoPlaybackCamera\"\nsvo_file_path = \"other.svo2\"\nsvo_start_frame = 2000";
+    const char *video_camera =
+        "type = \"VideoPlaybackCamera\"\nvideo_file_path = \"other.mcap\"\nstart_frame = 5";
+    std::filesystem::path svo_path;
+    std::filesystem::path mcap_path;
+};
+
+TEST_F(RecordingOverrideTest, CatalogKeySetsSvoPathAndStartFrame) {
+    auto config = load(profile_with_camera(svo_camera), {"match", std::nullopt});
+
+    auto *svo = dynamic_cast<ZedSvoPlaybackCameraConfiguration *>(config.camera.get());
+    ASSERT_NE(svo, nullptr);
+    EXPECT_EQ(svo->svo_file_path, svo_path.generic_string());
+    EXPECT_EQ(svo->svo_start_frame, 13000);
+}
+
+TEST_F(RecordingOverrideTest, PathWhoseStemIsAKeyTakesTheCatalogStartFrame) {
+    auto config = load(profile_with_camera(svo_camera), {svo_path.string(), std::nullopt});
+
+    auto *svo = dynamic_cast<ZedSvoPlaybackCameraConfiguration *>(config.camera.get());
+    ASSERT_NE(svo, nullptr);
+    EXPECT_EQ(svo->svo_start_frame, 13000);
+}
+
+TEST_F(RecordingOverrideTest, UncataloguedPathStartsAtZero) {
+    const std::filesystem::path loose = touch("rec/loose.svo2");
+
+    auto config = load(profile_with_camera(svo_camera), {loose.string(), std::nullopt});
+
+    auto *svo = dynamic_cast<ZedSvoPlaybackCameraConfiguration *>(config.camera.get());
+    ASSERT_NE(svo, nullptr);
+    EXPECT_EQ(svo->svo_file_path, loose.generic_string());
+    EXPECT_EQ(svo->svo_start_frame, 0);
+}
+
+TEST_F(RecordingOverrideTest, VideoProfileSetsVideoPathAndStartFrame) {
+    auto config = load(profile_with_camera(video_camera), {"cage", std::nullopt});
+
+    auto *video = dynamic_cast<VideoPlaybackCameraConfiguration *>(config.camera.get());
+    ASSERT_NE(video, nullptr);
+    EXPECT_EQ(video->video_file_path, mcap_path.generic_string());
+    EXPECT_EQ(video->start_frame, 0);
+}
+
+TEST_F(RecordingOverrideTest, StartFrameFlagBeatsTheCatalog) {
+    auto config = load(profile_with_camera(svo_camera), {"match", 42});
+
+    auto *svo = dynamic_cast<ZedSvoPlaybackCameraConfiguration *>(config.camera.get());
+    ASSERT_NE(svo, nullptr);
+    EXPECT_EQ(svo->svo_start_frame, 42);
+}
+
+TEST_F(RecordingOverrideTest, LiveCameraProfileThrows) {
+    expect_override_error(write_named_config("live.toml", "extends = \"base\"\n"),
+                          {"match", std::nullopt}, "needs a playback profile");
+}
+
+TEST_F(RecordingOverrideTest, SvoOnVideoProfileThrows) {
+    expect_override_error(profile_with_camera(video_camera), {"match", std::nullopt},
+                          "playback/_playback");
+}
+
+TEST_F(RecordingOverrideTest, NonSvoOnSvoProfileThrows) {
+    expect_override_error(profile_with_camera(svo_camera), {"cage", std::nullopt},
+                          "playback/_video_playback");
+}
+
+TEST_F(RecordingOverrideTest, MissingFileNamesThePathItTried) {
+    expect_override_error(profile_with_camera(svo_camera), {"rec/gone.svo2", std::nullopt},
+                          "no file at rec/gone.svo2");
+}
+
+TEST_F(RecordingOverrideTest, ProvenanceReadsCliRecording) {
+    ResolvedConfig resolved;
+    load(profile_with_camera(svo_camera), {"match", std::nullopt}, &resolved);
+
+    const ResolvedField *frame = resolved.find("rgbd_camera", "svo_start_frame");
+    ASSERT_NE(frame, nullptr);
+    EXPECT_EQ(frame->source, kRecordingOverrideSource);
+    EXPECT_EQ(frame->value, "13000");
+    const ResolvedField *fps = resolved.find("rgbd_camera", "camera_fps");
+    ASSERT_NE(fps, nullptr);
+    EXPECT_NE(fps->source, kRecordingOverrideSource);
 }
 
 }  // namespace auto_battlebot

@@ -1,21 +1,4 @@
-"""Causal robot pose from the AprilTag stream, for the live sysid monitor.
-
-The offline path (``tag_pose_smoother.smooth_session``) runs a two-pass RTS smoother over the
-whole session. The live monitor only needs two things from the tags, and neither needs the
-future past a short lag:
-
-- one body pose per detection, for the fit residual and the gates. Each frame goes through the
-  offline ``build_candidates`` and ``select_ippe``; ``select_ippe`` looks ahead up to its
-  ``neighbour_window_s`` on close calls, so a detection is final once it is that much older
-  than the newest frame.
-- the state each fit window starts from. ``state_at`` fits a weighted quadratic in time to the
-  poses within ``STATE_HALF_SPAN_S`` either side of the start, which is a fixed-lag smoother of
-  that one instant. Velocity is its slope projected on the heading; yaw rate comes from the
-  gyro, which the caller passes in.
-
-Frames follow ``tag_pose_smoother``: the output frame is the recorded field frame turned so z
-points up, the body frame is FLU at the axle midpoint, and yaw is counter-clockwise.
-"""
+"""Causal robot pose from the AprilTag stream, for the live sysid monitor."""
 
 from __future__ import annotations
 
@@ -51,7 +34,7 @@ class TagPose:
     x: float
     y: float
     yaw: float
-    pitch: float  # relative to the rest pose: zero sitting flat
+    pitch_from_rest_rad: float
     upside_down: bool
     sigma_along: float
     sigma_across: float
@@ -75,7 +58,7 @@ def _concat(a: Candidates, b: Candidates) -> Candidates:
         upside_down=np.concatenate([a.upside_down, b.upside_down]),
         n_solutions=np.concatenate([a.n_solutions, b.n_solutions]),
         t_up_body=np.concatenate([a.t_up_body, b.t_up_body]),
-        tilt=np.concatenate([a.tilt, b.tilt]),
+        tilt_from_rest_rad=np.concatenate([a.tilt_from_rest_rad, b.tilt_from_rest_rad]),
         reprojection_error_px=np.concatenate([a.reprojection_error_px, b.reprojection_error_px]),
         size_px=np.concatenate([a.size_px, b.size_px]),
     )
@@ -89,7 +72,7 @@ def _slice(c: Candidates, keep: np.ndarray) -> Candidates:
         upside_down=c.upside_down[keep],
         n_solutions=c.n_solutions[keep],
         t_up_body=c.t_up_body[keep],
-        tilt=c.tilt[keep],
+        tilt_from_rest_rad=c.tilt_from_rest_rad[keep],
         reprojection_error_px=c.reprojection_error_px[keep],
         size_px=c.size_px[keep],
     )
@@ -103,7 +86,7 @@ def _empty_candidates() -> Candidates:
         upside_down=np.zeros(0, bool),
         n_solutions=np.zeros(0, np.int64),
         t_up_body=np.zeros((0, 2, 4, 4)),
-        tilt=np.zeros((0, 2)),
+        tilt_from_rest_rad=np.zeros((0, 2)),
         reprojection_error_px=np.zeros((0, 2)),
         size_px=np.zeros(0),
     )
@@ -161,7 +144,7 @@ class PoseStream:
         choice = select_ippe(self._buf, neighbour_window_s=NEIGHBOUR_WINDOW_S)
         raw = chosen_poses(self._buf, choice)
         sig = self.noise.sigmas(
-            self._buf.reprojection_error_px[np.arange(len(self._buf)), choice.choice],
+            self._buf.reprojection_error_px[np.arange(len(self._buf)), choice.solution_index],
             self._buf.size_px,
         )
         out: list[TagPose] = []
@@ -174,8 +157,8 @@ class PoseStream:
                     stamp_ns=s,
                     x=float(raw.x[i]),
                     y=float(raw.y[i]),
-                    yaw=float(raw.yaw[i]),
-                    pitch=float(raw.pitch[i])
+                    yaw=float(raw.yaw_wrapped[i]),
+                    pitch_from_rest_rad=float(raw.pitch[i])
                     - (0.0 if self._buf.upside_down[i] else self.rest_pitch_rad),
                     upside_down=bool(self._buf.upside_down[i]),
                     sigma_along=float(sig["along"][i]),
@@ -202,11 +185,7 @@ class PoseStream:
 
 
 def state_at(poses: list[TagPose], t_ns: int) -> StateEstimate | None:
-    """Position, heading and forward speed at ``t_ns`` from the poses around it.
-
-    Needs ``MIN_STATE_POSES`` poses within ``STATE_HALF_SPAN_S`` and at least two on each side,
-    so the slope is an interpolation and not an extrapolation.
-    """
+    """Position, heading and forward speed at ``t_ns`` from the poses around it."""
     half = int(STATE_HALF_SPAN_S * _NS)
     near = [p for p in poses if abs(p.stamp_ns - t_ns) <= half]
     if len(near) < MIN_STATE_POSES:

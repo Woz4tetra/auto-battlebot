@@ -1,13 +1,5 @@
 #!/usr/bin/env python3
-"""Serve the robot's diagnostics page on localhost over USB serial.
-
-Every browser request goes down the USB cable to the robot, which replays it against its own web
-server (src/usb_bridge.cpp) and streams the raw response back. The robot's log lines print here,
-and to --log when given. Nothing on the robot needs WiFi.
-
-    venv/bin/python firmware/mr_stabs_mk2/scripts/usb_dashboard.py
-    # then open http://localhost:8080
-"""
+"""Serve the robot's diagnostics page on localhost over USB serial."""
 
 import argparse
 import base64
@@ -22,35 +14,30 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import BinaryIO
 
-import serial
+from auto_battlebot.robot_link.esp32_serial import open_esp32_serial
 
 FRAME_START = b"\x1e"
 RESPONSE_TIMEOUT_S = 15.0
-# A GET waits this long before it is sent again. The robot replays requests over loopback TCP, which
-# now and then stalls a response for 10 s (a dropped segment waiting out its retransmit timer).
-# Answers are held for at most about 3 s while an ESC exchange runs.
 GET_TIMEOUT_S = 4.5
 GET_TRIES = 3
-SLOW_S = 2.0  # requests slower than this are noted in the log
+SLOW_REQUEST_LOG_S = 2.0
 
 
 class DamagedFrameError(Exception):
     """A frame of this stream failed its CRC or did not parse."""
 
 
-Item = bytes | DamagedFrameError | None  # response bytes, damage, or the end of the stream
+class StreamEnd:
+    """Marks the end of a stream."""
+
+
+STREAM_END = StreamEnd()
+Item = bytes | DamagedFrameError | StreamEnd
 
 
 class Bridge:
     def __init__(self, port: str, log: BinaryIO | None) -> None:
-        # The kernel raises DTR and RTS on open. pyserial then drops DTR before RTS, and DTR low
-        # with RTS high resets the chip through the USB-Serial/JTAG unit, so leave DTR up.
-        self._serial = serial.Serial()
-        self._serial.port = port
-        self._serial.baudrate = 115200
-        self._serial.rts = False
-        self._serial.timeout = 0.05
-        self._serial.open()
+        self._serial = open_esp32_serial(port, 115200, timeout=0.05, exclusive=False)
         self._log = log
         self._write_lock = threading.Lock()
         self._streams: dict[int, queue.Queue[Item]] = {}
@@ -94,17 +81,15 @@ class Bridge:
         try:
             kind, stream_id = parts[0], int(parts[1])
         except (IndexError, ValueError):
-            # Which stream lost the frame is unknown, so all of them are suspect.
             self._print_log(b"usb_dashboard: unreadable frame: " + line[:80])
-            for other in self._all_streams():
-                other.put(DamagedFrameError())
+            self._damage_every_stream()
             return
         with self._streams_lock:
             stream = self._streams.get(stream_id)
         if stream is None:
             return
         if kind == b"E":
-            stream.put(None)
+            stream.put(STREAM_END)
             return
         try:
             data = base64.b64decode(parts[2], validate=True)
@@ -115,6 +100,10 @@ class Bridge:
             stream.put(DamagedFrameError())
             return
         stream.put(data)
+
+    def _damage_every_stream(self) -> None:
+        for stream in self._all_streams():
+            stream.put(DamagedFrameError())
 
     def note(self, text: str) -> None:
         self._print_log(b"usb_dashboard: " + text.encode())
@@ -136,11 +125,7 @@ class Bridge:
 
 
 def response_size(received: bytes) -> int | None:
-    """Total bytes of a response with a Content-Length, once its head has arrived, else None.
-
-    The robot closes each connection after the response, but its side notices the close late, so
-    the bridge closes it as soon as the body is complete instead.
-    """
+    """Total bytes of a response with a Content-Length, once its head has arrived, else None."""
     end = received.find(b"\r\n\r\n")
     if end < 0:
         return None
@@ -175,7 +160,7 @@ def fetch(bridge: Bridge, request: bytes, what: str, timeout_s: float) -> bytes 
             item = stream.get(timeout=max(0.0, started + timeout_s - time.monotonic()))
             if isinstance(item, DamagedFrameError):
                 return None
-            if item is None:
+            if isinstance(item, StreamEnd):
                 break
             response += item
             if expected is None:
@@ -186,7 +171,7 @@ def fetch(bridge: Bridge, request: bytes, what: str, timeout_s: float) -> bytes 
     finally:
         bridge.close(stream_id)
     elapsed = time.monotonic() - started
-    if elapsed > SLOW_S:
+    if elapsed > SLOW_REQUEST_LOG_S:
         bridge.note(f"{stream_id} {what}: took {elapsed:.1f} s")
     if not response:
         bridge.note(f"{stream_id} {what}: empty response")
@@ -203,7 +188,7 @@ def stream_events(bridge: Bridge, handler: BaseHTTPRequestHandler, request: byte
     try:
         while True:
             item = stream.get()
-            if item is None or isinstance(item, DamagedFrameError):
+            if isinstance(item, (StreamEnd, DamagedFrameError)):
                 return
             handler.wfile.write(item)
             handler.wfile.flush()
@@ -214,11 +199,7 @@ def stream_events(bridge: Bridge, handler: BaseHTTPRequestHandler, request: byte
 
 
 def relay(bridge: Bridge, handler: BaseHTTPRequestHandler) -> None:
-    """Sends one browser request to the robot and writes back its response.
-
-    A GET is retried when its response is damaged in transit. A POST is not, since the robot may
-    already have acted on it; it gets a 502 instead.
-    """
+    """Sends one browser request to the robot and writes back its response."""
     request = build_request(handler)
     if handler.path == "/events":
         stream_events(bridge, handler, request)

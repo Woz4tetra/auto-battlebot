@@ -5,26 +5,20 @@
 #include <cstddef>
 #include <cstdint>
 
-// Shared by the .cu kernel and C++ callers, so this header includes neither OpenCV nor CUDA.
+#include "tensorrt_inference/cuda_handles.hpp"
 
 namespace auto_battlebot {
 
-// Where a source image lands inside a YOLO input tensor: scaled to fit, centred, the rest padded.
 struct LetterboxGeometry {
     int tensor_width = 0;
     int tensor_height = 0;
-    // The scaled image's size and its offset inside the tensor.
     int resized_width = 0;
     int resized_height = 0;
     int left = 0;
     int top = 0;
-    // False when the rounded padding does not add up to the tensor size. The CPU letterbox
-    // reported that as an input size mismatch.
     bool fills_tensor = true;
 };
 
-// The same arithmetic as YOLO's letterbox and as YoloKeypointModel::scale_boxes, which maps
-// detections back: fit the long side, then split the padding with `padding` biasing each side.
 inline LetterboxGeometry compute_letterbox_geometry(int source_width, int source_height,
                                                     int tensor_width, int tensor_height,
                                                     float padding) {
@@ -53,15 +47,10 @@ inline LetterboxGeometry compute_letterbox_geometry(int source_width, int source
     return geometry;
 }
 
-// Grey the YOLO letterbox pads with, as a 0-1 value.
-constexpr float kLetterboxPadValue = 114.0f / 255.0f;
+constexpr float kYoloPadGrey01 = 114.0f / 255.0f;
 
-// Enqueues one kernel on `stream` (a cudaStream_t) that letterboxes an 8-bit BGR or BGRA image
-// into `tensor`: bilinear resize with cv::resize INTER_LINEAR's sample positions, BGR to RGB,
-// scaled to 0-1, planar CHW. `source` must be readable from the device and `tensor` must hold
-// 3 * tensor_height * tensor_width floats. Returns false if the launch failed.
 bool launch_letterbox_kernel(const uint8_t *source, int source_width, int source_height,
                              size_t source_step, int source_channels,
-                             const LetterboxGeometry &geometry, float *tensor, void *stream);
+                             const LetterboxGeometry &geometry, float *tensor, cudaStream_t stream);
 
 }  // namespace auto_battlebot

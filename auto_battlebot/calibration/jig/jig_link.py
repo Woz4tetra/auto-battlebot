@@ -1,29 +1,4 @@
-"""USB console client for the velocity jig (`firmware/velocity_jig`).
-
-The jig is a Feather RP2040 Adalogger that rides on the robot and logs a wheel encoder plus
-an ISM330DHCX IMU to microSD at 1 kHz. It speaks a line protocol over native USB CDC:
-
-    LIST            -> "F <name> <size>" per file, then "END"
-    GET <name>      -> "SIZE <n>", exactly n raw bytes, then "\\nEND\\n"
-    DEL <name>      -> "OK" or "ERR"
-    TIME            -> "TIME <rx_us> <tx_us>"
-    STREAM          -> "STREAM", then "S t_us,count,gx,gy,gz,ax,ay,az" at 10 Hz until any
-                       byte arrives, then "END"
-
-Three firmware behaviors shape this client:
-
-1. **Blind during recording.** Every command except `TIME` answers `BUSY`. `TIME` is the
-   exception on purpose: it touches neither the SD card nor the capture path, so a mid-run
-   probe measures skew across the run window instead of extrapolating into it.
-2. **Recording starts and stops on physical buttons.** There is no `START`. Button A emits
-   an unsolicited `recording <name>` and button B a `stopped, n=... dropped=...`, so the
-   client latches those lines as they arrive rather than only while something is waiting.
-   Operators press A during the clock probe burst, and an unlatched press hangs the CLI.
-3. **`STREAM` stops on any byte** and can exit into a recording: pressing A mid-stream
-   prints `END` and then `recording <name>`, so `END` is not necessarily terminal.
-
-Baud is nominal. This is native USB CDC, so transfers run at USB Full Speed regardless.
-"""
+"""USB console client for the velocity jig (`firmware/velocity_jig`)."""
 
 from __future__ import annotations
 
@@ -38,17 +13,10 @@ from serial.tools.list_ports import comports
 import serial
 from auto_battlebot.calibration.jig.velocity_jig import ClockProbe
 
-# The jig's USB ids under the arduino-pico core. CONFIRM ON HARDWARE with --list-ports:
-# the core takes these from the board variant, and a wrong guess here silently falls back
-# to the scan below. The important half is TRANSMITTER_USB_IDS: without excluding it, a
-# first-ttyACM scan will happily open the radio and then time out waiting for "TIME".
-JIG_USB_IDS = frozenset(
-    {
-        (0x239A, 0x80F1),  # Adafruit vendor id, Feather RP2040 variant
-        (0x2E8A, 0x000A),  # Raspberry Pi vendor id, generic RP2040 CDC
-    }
-)
-TRANSMITTER_USB_IDS = frozenset({(0x0483, 0x5740)})  # OpenTX/EdgeTX radio
+ADAFRUIT_FEATHER_RP2040_USB_ID = (0x239A, 0x80F1)
+RPI_RP2040_CDC_USB_ID = (0x2E8A, 0x000A)
+JIG_USB_IDS = frozenset({ADAFRUIT_FEATHER_RP2040_USB_ID, RPI_RP2040_CDC_USB_ID})
+TRANSMITTER_USB_IDS = frozenset({(0x0483, 0x5740)})
 
 JIG_BAUD = 921600
 GYRO_DPS_PER_LSB = 0.070
@@ -88,12 +56,7 @@ def list_ports() -> list[PortInfo]:
 
 
 def find_jig_port(preferred: str | None = None) -> PortInfo | None:
-    """Locate the jig, never the transmitter.
-
-    Exact USB id match first. Falling back to "any ACM port that is not the radio" keeps the
-    tool usable before JIG_USB_IDS has been confirmed, but it warns through the caller so
-    the constant gets fixed rather than quietly relied on.
-    """
+    """Locate the jig, never the transmitter."""
     ports = list_ports()
     if preferred:
         for p in ports:
@@ -113,12 +76,7 @@ def find_jig_port(preferred: str | None = None) -> PortInfo | None:
 
 
 def find_port_by_serial(serial_number: str) -> PortInfo | None:
-    """Re-find a port after a replug.
-
-    Matching on the device path does not survive a replug: /dev/ttyACM0 can come back as
-    ttyACM1 if anything else enumerated in between. The RP2040's serial number is its flash
-    id, so it is stable across the unplug the run card asks for.
-    """
+    """Re-find a port after a replug."""
     for p in list_ports():
         if p.serial_number and p.serial_number == serial_number:
             return p
@@ -168,8 +126,6 @@ class JigLink:
         self._latched_stopped: tuple[int, int] | None = None
         self.recording = False
 
-    # -- plumbing ----------------------------------------------------------
-
     def close(self) -> None:
         try:
             self._serial.close()
@@ -186,7 +142,7 @@ class JigLink:
         """Drain the port into whole lines, routing unsolicited ones to their latches."""
         try:
             waiting = self._serial.in_waiting
-        except OSError as err:  # the cable was pulled
+        except OSError as err:
             raise ConnectionError(f"{self.port}: {err}") from err
         data = self._serial.read(waiting or 1)
         if not data:
@@ -228,8 +184,6 @@ class JigLink:
             raise JigBusyError(f"{cmd!r} refused: the jig is recording")
         return line
 
-    # -- console commands --------------------------------------------------
-
     def list_files(self, timeout: float = 4.0) -> list[tuple[str, int]]:
         self._send("LIST")
         out: list[tuple[str, int]] = []
@@ -245,8 +199,7 @@ class JigLink:
                     out.append((parts[1], int(parts[2])))
 
     def get(self, name: str, timeout: float = 600.0) -> bytes:
-        """Download one log. Consumes the trailing newline and END, which the web tool did
-        not, leaving a stray blank line in front of the next reply."""
+        """Download one log, consuming the trailing newline and END."""
         self._send(f"GET {name}")
         header = self._read_line(10.0)
         if header == "BUSY":
@@ -255,7 +208,6 @@ class JigLink:
             raise OSError(f"GET {name}: expected SIZE, got {header!r}")
         size = int(header.split()[1])
 
-        # Whatever is already buffered is payload, not lines.
         data = bytearray(self._buf)
         self._buf = bytearray()
         deadline = time.monotonic() + timeout
@@ -318,12 +270,8 @@ class JigLink:
         self._send("")
         deadline = time.monotonic() + 1.5
         while time.monotonic() < deadline:
-            # END is not necessarily terminal: pressing A mid-stream prints END and then
-            # starts a recording, so keep pumping until the latches settle.
             if self._read_line(0.3) == "END":
                 return
-
-    # -- button handshakes -------------------------------------------------
 
     def take_recording(self) -> str | None:
         self._pump()
@@ -350,11 +298,7 @@ class JigLink:
     def wait_stopped(
         self, timeout: float = 300.0, tick: Callable[[], None] | None = None
     ) -> tuple[int, int]:
-        """Block until button B is pressed. Returns (samples, dropped).
-
-        Must be called with the cable plugged in: the stop summary goes to the wire
-        unbuffered, so a press while unplugged loses the counts for good.
-        """
+        """Block until button B is pressed."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             got = self.take_stopped()
@@ -394,17 +338,7 @@ def _parse_stream_row(line: str) -> StreamRow | None:
 
 
 def probe_clock(link: JigLink, n: int = 200, *, min_kept: int = 8) -> ClockProbe:
-    """Fit the host-to-jig clock offset from a burst of TIME round trips.
-
-    The jig counts microseconds since its own boot, so cross-correlating command edges
-    against measured acceleration only ever recovers `clock_offset + transport_delay`.
-    Measuring the offset separately is what makes the fitted transport delay a real number
-    rather than a real number plus however far apart the two clocks happen to be.
-
-    Only the fastest decile is kept. USB Full Speed polls in 1 ms frames, so most of the
-    spread is host scheduling; the fastest round trips are the ones whose transport was
-    most nearly symmetric, which is the assumption the midpoint pairing rests on.
-    """
+    """Fit the host-to-jig clock offset from a burst of TIME round trips."""
     samples = [s for s in (link.time_probe() for _ in range(n)) if s is not None]
     if len(samples) < min_kept:
         raise OSError(f"clock probe: only {len(samples)} of {n} probes answered")
@@ -426,18 +360,7 @@ def probe_clock(link: JigLink, n: int = 200, *, min_kept: int = 8) -> ClockProbe
 
 
 def skew_ppm(pre: ClockProbe, post: ClockProbe) -> float:
-    """Crystal drift across the run, in parts per million.
-
-    The RP2040 crystal runs around 30 ppm, which is about 0.9 ms over a 30 s run: small,
-    but the same order as the residual the run card gates on, so worth removing.
-
-    Returns 0.0 when the span is not positive. The jig counts from its own boot, so a
-    post-probe at or below the pre-probe is a board that restarted, and dividing by that
-    span is arithmetic across two epochs. LOG-119 did exactly this and produced -1048410
-    ppm, which reads as a 105% clock error and would shift a 218 s run by 228 s if anything
-    applied it. `ClockFit.from_probes` already guarded against it; this did not, so the
-    number reached the sidecar where a reader picking `skew_ppm` up directly would trust it.
-    """
+    """Crystal drift across the run in ppm, 0.0 when the board restarted between probes."""
     span_ms = post.at_jig_ms - pre.at_jig_ms
     if span_ms <= 1e-6:
         return 0.0

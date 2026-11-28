@@ -1,40 +1,11 @@
-"""Context-vs-appearance interpretability for the synthetic+bbox opponent detectors.
-
-Tests the report's central claim: the opponent detector keys on *context* (arena / "not us,
-not house bot, on the floor") rather than the opponent's own *appearance*. Runs four probes on
-two models (real_bbox baseline, mix_all) over the independent eval, and prints metrics + saves
-figures:
-
-  1. RISE occlusion-saliency  - where does the evidence for an opponent box live? Inside the box
-     (appearance) or in the surrounding context? Metric: saliency concentration inside vs a
-     context ring vs background, normalized by area.
-  2. Cut-paste context swap   - opponent crop on a neutral gray canvas (appearance only) vs on a
-     different frame's real arena (appearance + swapped context) vs original. If the score
-     collapses without arena context, the model needs context, not the robot's pixels.
-  3. Feature-space check      - are real-opponent and synthetic-opponent crops separable in
-     backbone-embedding space (domain gap)? Linear-probe accuracy + centroid cosine distance,
-     per model. Also whether mix_all pulls the two closer.
-  4. Grad-CAM                 - gradient saliency at the P3 neck layer for the opponent score at
-     each GT box; corroborates RISE with the inside-box mass fraction.
-
-All probes define the target consistently as the max opponent class score (channels object+robot)
-among head anchors whose center falls inside the target box.
-
-Usage:
-  PYTHONPATH=. venv/bin/python training/model_eval/interpret_context_vs_appearance.py \
-      --eval training/data/nhrl_keypoints_eval_test \
-      --real data/models/yolo26n_nhrl_robots_bbox_2026-07-16.pt \
-      --mix  data/models/yolo26n_mix_all_2026-07-22.pt \
-      --synth training/data/synth_bbox_from_keypoints \
-      --out training/data/nhrl_keypoints_eval_test/scores_synth_plus_bbox/interpretability
-"""
+"""Context-vs-appearance interpretability for the synthetic+bbox opponent detectors."""
 
 from __future__ import annotations
 
 import argparse
 import json
 from pathlib import Path
-from typing import cast
+from typing import TypedDict, cast
 
 import cv2
 import matplotlib
@@ -49,17 +20,12 @@ from sklearn.model_selection import cross_val_score
 from sklearn.preprocessing import StandardScaler
 from ultralytics import YOLO
 
+MIN_EXPLAINED_SCORE = 0.15
 IMGSZ = 640
-# Head channels that mean "opponent", set from --opp-channels. Default (0, 1) is the 5-class
-# vocabulary's `object` + `robot`; a 2-class model means just (0,) -- channel 1 is house_bot there,
-# and folding it in would score "found a house bot" as "found an opponent".
 OPP_CHANNELS = (0, 1)
 STRIDES = (8, 16, 32)
 GEN = torch.Generator(device="cpu").manual_seed(0)
 RNG = np.random.default_rng(0)
-
-
-# ----------------------------- data -----------------------------
 
 
 def anchor_centers() -> np.ndarray:
@@ -72,6 +38,16 @@ def anchor_centers() -> np.ndarray:
         cy = (ys.reshape(-1) + 0.5) * s
         pts.append(np.stack([cx, cy], 1))
     return np.concatenate(pts, 0).astype(np.float32)
+
+
+def opponent_probability(logits: torch.Tensor, channels: tuple[int, ...]) -> torch.Tensor:
+    """(B, C, N) class logits -> (B, N) max sigmoid probability over the opponent channels."""
+    return torch.sigmoid(logits[:, list(channels), :]).amax(1)
+
+
+def flatten_branch_maps(maps: list[torch.Tensor], channels: tuple[int, ...]) -> torch.Tensor:
+    """Per-scale (1, C, H, W) class maps -> (sum H*W,) opponent probability in head anchor order."""
+    return torch.cat([torch.sigmoid(m[0, list(channels)]).amax(0).reshape(-1) for m in maps])
 
 
 def letterbox(img: np.ndarray) -> tuple[np.ndarray, float, float, float]:
@@ -138,9 +114,6 @@ def load_eval(root: Path, max_frames: int) -> list[dict]:
     return frames
 
 
-# ----------------------------- model -----------------------------
-
-
 class Model:
     """Wraps a YOLO .pt: raw opponent-score readout + backbone embedding + Grad-CAM at layer 16."""
 
@@ -159,8 +132,7 @@ class Model:
         """(B, 8400) max opponent class probability per anchor for a batch of RGB 640 images."""
         with torch.no_grad():
             _, extra = self.net(self._pre(imgs_rgb))
-        s = extra["one2one"]["scores"]  # (B, 5, 8400) raw logits
-        opp = torch.sigmoid(s[:, OPP_CHANNELS, :]).amax(1)
+        opp = opponent_probability(extra["one2one"]["scores"], OPP_CHANNELS)
         return opp.float().cpu().numpy()
 
     def box_score(self, imgs_rgb: list[np.ndarray], box: list[float]) -> np.ndarray:
@@ -177,17 +149,12 @@ class Model:
             batch = [cv2.resize(c, (IMGSZ, IMGSZ)) for c in crops_rgb[i : i + 64]]
             with torch.no_grad():
                 _, extra = self.net(self._pre(batch))
-            feat = extra["one2one"]["feats"][2]  # (B,256,20,20) deepest neck feature
-            out.append(feat.mean((2, 3)).float().cpu().numpy())
+            deepest_neck_feat_b_256_20_20 = extra["one2one"]["feats"][2]
+            out.append(deepest_neck_feat_b_256_20_20.mean((2, 3)).float().cpu().numpy())
         return np.concatenate(out, 0)
 
     def gradcam(self, img_rgb: np.ndarray, box: list[float]) -> np.ndarray:
-        """Grad-CAM (640,640) for the opponent score at `box`, at the P3 neck layer.
-
-        The end2end head detaches its postprocessed dict, so the target is rebuilt from the
-        grad-carrying class-branch conv outputs (Detect.cv3), flattened+concatenated into the
-        8400-anchor order to match anchor_centers, then the max opponent prob inside the box.
-        """
+        """Grad-CAM (640,640) for the opponent score at `box`, at the P3 neck layer."""
         acts: dict[str, torch.Tensor] = {}
         grads: dict[str, torch.Tensor] = {}
         cls_maps: dict[int, torch.Tensor] = {}
@@ -207,12 +174,7 @@ class Model:
             x = self._pre([img_rgb]).requires_grad_(True)
             with torch.enable_grad():
                 self.net(x)
-                opp = torch.cat(
-                    [
-                        torch.sigmoid(cls_maps[j][0, OPP_CHANNELS]).amax(0).reshape(-1)
-                        for j in range(3)
-                    ]
-                )  # (8400,) opponent prob per anchor, matches anchor_centers order
+                opp = flatten_branch_maps([cls_maps[j] for j in range(3)], OPP_CHANNELS)
                 cx, cy = self.anchors[:, 0], self.anchors[:, 1]
                 inside = (cx >= box[0]) & (cx <= box[2]) & (cy >= box[1]) & (cy <= box[3])
                 idx = np.where(inside)[0]
@@ -229,12 +191,21 @@ class Model:
         return cv2.resize(cam_np, (IMGSZ, IMGSZ))
 
 
-# ----------------------------- metrics -----------------------------
+MassFractions = TypedDict(
+    "MassFractions",
+    {
+        "inside_frac": float,
+        "inside_concentration": float,
+        "ring_frac": float,
+        "ring_concentration": float,
+        "background_frac": float,
+        "background_concentration": float,
+    },
+)
 
 
-def mass_fractions(sal: np.ndarray, box: list[float]) -> dict[str, float]:
-    """Fraction of saliency mass inside box / in a 2x context ring / in background, and each
-    fraction normalized by that region's area fraction (concentration; >1 = focused there)."""
+def mass_fractions(sal: np.ndarray, box: list[float]) -> MassFractions:
+    """Saliency mass fraction per region, and that fraction divided by the region's area."""
     h, w = sal.shape
     total = sal.sum() + 1e-8
     x0, y0, x1, y1 = (int(round(v)) for v in box)
@@ -248,26 +219,30 @@ def mass_fractions(sal: np.ndarray, box: list[float]) -> dict[str, float]:
     ring_mask &= ~inside_mask
     bg_mask = ~inside_mask & ~ring_mask
     px = h * w
-    out = {}
+    fracs = {}
+    concentrations = {}
     for name, m in (("inside", inside_mask), ("ring", ring_mask), ("background", bg_mask)):
         area_frac = m.sum() / px + 1e-8
-        frac = sal[m].sum() / total
-        out[f"{name}_frac"] = float(frac)
-        out[f"{name}_concentration"] = float(frac / area_frac)
-    return out
-
-
-# ----------------------------- probes -----------------------------
+        fracs[name] = float(sal[m].sum() / total)
+        concentrations[name] = fracs[name] / float(area_frac)
+    return {
+        "inside_frac": fracs["inside"],
+        "inside_concentration": concentrations["inside"],
+        "ring_frac": fracs["ring"],
+        "ring_concentration": concentrations["ring"],
+        "background_frac": fracs["background"],
+        "background_concentration": concentrations["background"],
+    }
 
 
 def rise(model: Model, frames: list[dict], n_masks: int, grid: int) -> dict:
     """RISE saliency; returns mean mass fractions/concentrations over sampled opponent boxes."""
-    accum: list[dict] = []
+    accum: list[MassFractions] = []
     examples: list[tuple] = []
     for fi, fr in enumerate(frames):
         box = fr["boxes"][0]
         base = model.box_score([fr["img"]], box)[0]
-        if base < 0.15:  # only explain boxes the model actually detects
+        if base < MIN_EXPLAINED_SCORE:
             continue
         masks = (RNG.random((n_masks, grid, grid)) < 0.5).astype(np.float32)
         sal = np.zeros((IMGSZ, IMGSZ), np.float32)
@@ -302,15 +277,7 @@ def _batch_box_score(model: Model, imgs: list[np.ndarray], box: list[float]) -> 
 
 
 def donor_index(frames: list[dict], fi: int, rect: list[float]) -> int:
-    """Index of the arena `fi`'s crop gets pasted onto: another frame, clear at `rect`.
-
-    Must not be `fi` itself - pasting a crop back at its own coordinates on its own
-    frame rebuilds the original image, which measures nothing. Donors whose own labeled
-    robots sit under the paste rect are skipped too, so the swap does not bury a second
-    robot. The search starts half the list away because frames are ordered by recording,
-    and a donor from a different fight is a stronger context swap than the next frame of
-    the same one.
-    """
+    """Index of the arena frame `fi`'s crop gets pasted onto."""
     n = len(frames)
     for offset in range(n // 2, n // 2 + n):
         cand = (fi + offset) % n
@@ -374,7 +341,7 @@ def feature_space(
 
 
 def gradcam_probe(model: Model, frames: list[dict], k: int) -> dict:
-    accum: list[dict] = []
+    accum: list[MassFractions] = []
     examples: list[tuple] = []
     for fr in frames[:k]:
         box = fr["boxes"][0]
@@ -387,9 +354,6 @@ def gradcam_probe(model: Model, frames: list[dict], k: int) -> dict:
     agg = {kk: float(np.mean([a[kk] for a in accum])) for kk in accum[0]} if accum else {}
     agg["n"] = len(accum)
     return {"agg": agg, "examples": examples}
-
-
-# ----------------------------- crops for feature space -----------------------------
 
 
 def opponent_crops(frames: list[dict], k: int) -> list[np.ndarray]:
@@ -456,9 +420,6 @@ def _iou(a: list[float], b: list[float]) -> float:
     return inter / (ua + 1e-8)
 
 
-# ----------------------------- figures -----------------------------
-
-
 def save_overlays(examples: list, path: Path, title: str) -> None:
     if not examples:
         return
@@ -498,9 +459,6 @@ def save_embedding_scatter(feats: dict, path: Path, title: str) -> None:
     fig.tight_layout()
     fig.savefig(path, dpi=100)
     plt.close(fig)
-
-
-# ----------------------------- main -----------------------------
 
 
 PROBES = ("rise", "cut_paste", "feature_space", "gradcam")

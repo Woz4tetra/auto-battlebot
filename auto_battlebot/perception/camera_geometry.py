@@ -1,20 +1,4 @@
-"""Project eval-dataset pixels onto the arena floor using the exported camera geometry.
-
-`export_camera_transforms.py` writes `camera_info.json` and `camera_transforms/<stamp>.json`
-per sub dataset. This turns those into floor positions: a pixel becomes a camera ray, the ray
-is rotated into the field frame, and it is intersected with the horizontal plane the target
-actually sits on. That is the same ray-plane projection the runtime does in
-`project_keypoint_onto_plane` (src/transform_utils.cpp), so distances computed here are in the
-units navigation consumes.
-
-Heights come from `[robot_filter] keypoint_height_meters*` in `config/_common.toml`: our
-robots' keypoints are labeled on the floor, house bots ride 0.12 m up, everything else takes
-the 0.03 m default. Projecting a robot onto the wrong plane biases its range, so the label
-matters.
-
-Only `exact` and `interpolated` transforms are usable. `unavailable` has no pose at all and
-`ambiguous` has two frames claiming the index, so both are dropped by default.
-"""
+"""Project eval-dataset pixels onto the arena floor using the exported camera geometry."""
 
 from __future__ import annotations
 
@@ -25,34 +9,28 @@ from typing import Protocol
 
 import numpy as np
 
-# Mirrors [robot_filter] in config/_common.toml. GT labels are lowercase.
-KEYPOINT_HEIGHT_M = {
+KEYPOINT_HEIGHT_M_BY_GT_LABEL = {
     "house_bot": 0.12,
     "mr_stabs_mk2": 0.0,
     "mrs_buff_mk3": 0.0,
 }
 DEFAULT_KEYPOINT_HEIGHT_M = 0.03
 
+Transform4 = np.ndarray
+
 USABLE_METHODS = ("exact", "interpolated")
 
-# The arena is an 8 ft square. The per-frame `field_size_m` is the RANSAC fit's estimate and
-# reads undersized or outright fails on some inits, so the nominal is what to draw.
 NOMINAL_FIELD_SIZE_M = 2.4384
 
 
 class CameraGeometry(Protocol):
-    """Intrinsics plus a field-frame camera pose.
-
-    `FrameGeometry` reads one from an exported sidecar; `floor_background.PoseGeometry`
-    builds one from a pose matrix recovered off a recording's tf chain. The projection
-    helpers here and the floor warps in `floor_background` take either.
-    """
+    """Intrinsics plus a field-frame camera pose."""
 
     fx: float
     fy: float
     cx: float
     cy: float
-    tf_field_from_camera: np.ndarray  # 4x4
+    tf_field_from_camera: Transform4
 
     @property
     def camera_position(self) -> np.ndarray: ...
@@ -67,7 +45,7 @@ class FrameGeometry:
     fy: float
     cx: float
     cy: float
-    tf_field_from_camera: np.ndarray  # 4x4
+    tf_field_from_camera: Transform4
     method: str
     field_size_m: tuple[float, float]
 
@@ -82,7 +60,7 @@ class FrameGeometry:
 
 
 def height_for_label(label: str) -> float:
-    return KEYPOINT_HEIGHT_M.get(label, DEFAULT_KEYPOINT_HEIGHT_M)
+    return KEYPOINT_HEIGHT_M_BY_GT_LABEL.get(label, DEFAULT_KEYPOINT_HEIGHT_M)
 
 
 def load_camera_info(subdataset: Path) -> tuple[float, float, float, float] | None:
@@ -97,9 +75,7 @@ def load_camera_info(subdataset: Path) -> tuple[float, float, float, float] | No
 def load_frame_geometry(
     image_path: Path, methods: tuple[str, ...] = USABLE_METHODS
 ) -> FrameGeometry | None:
-    """Geometry for one eval image, or None when the pose is missing or untrustworthy.
-
-    `image_path` is <subdataset>/images/<stamp_ns>.png, which locates both sidecars."""
+    """Geometry for one eval image, or None when the pose is missing or untrustworthy."""
     subdataset = image_path.parent.parent
     intrinsics = load_camera_info(subdataset)
     if intrinsics is None:
@@ -127,19 +103,8 @@ def load_frame_geometry(
     )
 
 
-def pixels_to_floor(
-    points_px: np.ndarray, geometry: FrameGeometry, plane_height_m: float = 0.0
-) -> np.ndarray:
-    """(N, 2) pixels to (N, 3) field-frame points on the plane z = plane_height_m.
-
-    Rows that do not intersect the plane in front of the camera come back as NaN, which is
-    what a pixel above the horizon does."""
-    points = np.asarray(points_px, dtype=np.float64).reshape(-1, 2)
-    out = np.full((len(points), 3), np.nan)
-    if len(points) == 0:
-        return out
-
-    # Pixel -> normalized camera ray (+Z forward), then rotate into the field frame.
+def _pixels_to_field_rays(points: np.ndarray, geometry: FrameGeometry) -> np.ndarray:
+    """Pixels to normalized camera rays (+Z forward), rotated into the field frame."""
     rays_camera = np.stack(
         [
             (points[:, 0] - geometry.cx) / geometry.fx,
@@ -148,10 +113,22 @@ def pixels_to_floor(
         ],
         axis=1,
     )
-    rays_field = rays_camera @ geometry.tf_field_from_camera[:3, :3].T
+    rays_field: np.ndarray = rays_camera @ geometry.tf_field_from_camera[:3, :3].T
+    return rays_field
+
+
+def pixels_to_floor(
+    points_px: np.ndarray, geometry: FrameGeometry, plane_height_m: float = 0.0
+) -> np.ndarray:
+    """Project (N, 2) pixels onto the plane z = plane_height_m; NaN where the ray misses."""
+    points = np.asarray(points_px, dtype=np.float64).reshape(-1, 2)
+    out = np.full((len(points), 3), np.nan)
+    if len(points) == 0:
+        return out
+
+    rays_field = _pixels_to_field_rays(points, geometry)
     origin = geometry.camera_position
 
-    # Intersect with the horizontal plane; only descending rays reach it.
     denominator = rays_field[:, 2]
     with np.errstate(divide="ignore", invalid="ignore"):
         distances = (plane_height_m - origin[2]) / denominator
@@ -161,10 +138,7 @@ def pixels_to_floor(
 
 
 def field_to_pixels(points_field: np.ndarray, geometry: FrameGeometry) -> np.ndarray:
-    """(N, 3) field-frame points to (N, 2) pixels. Points behind the camera come back NaN.
-
-    The inverse of `pixels_to_floor`, so composing the two round-trips a pixel back onto
-    itself. That identity is the cheapest check that a transform is not garbage."""
+    """(N, 3) field-frame points to (N, 2) pixels. Points behind the camera come back NaN."""
     points = np.asarray(points_field, dtype=np.float64).reshape(-1, 3)
     out = np.full((len(points), 2), np.nan)
     if len(points) == 0:

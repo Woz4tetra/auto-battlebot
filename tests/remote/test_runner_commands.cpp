@@ -1,63 +1,84 @@
 #include <gtest/gtest.h>
+#include <spdlog/sinks/callback_sink.h>
+#include <spdlog/spdlog.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
+#include "../scratch_recordings.hpp"
+#include "command_shaper/plant_command_shaper.hpp"
+#include "control_loop/config.hpp"
 #include "control_loop/stepped_control_loop.hpp"
+#include "diagnostics_logger/diagnostics_logger.hpp"
 #include "field_filter/noop_field_filter.hpp"
 #include "keypoint_model/noop_keypoint_model.hpp"
 #include "mask_model/noop_mask_model.hpp"
+#include "mcap_recorder/mcap_recorder.hpp"
 #include "navigation/noop_navigation.hpp"
 #include "publisher/noop_publisher.hpp"
 #include "rgbd_camera/noop_rgbd_camera.hpp"
-#include "robot_blob_model/noop_robot_blob_model.hpp"
 #include "robot_filter/noop_robot_filter.hpp"
 #include "runner.hpp"
 #include "target_selector/noop_target.hpp"
+#include "time/manual_clock.hpp"
 #include "transmitter/noop_transmitter.hpp"
 
 namespace auto_battlebot {
 namespace {
+const JigPlantParams kUnitGainPlant{.k_fwd = 1.0, .k_rev = 1.0, .k_ang = 1.0};
 
-// [control_loop] robot_cache_max_age_s default.
-constexpr double kCacheMaxAgeS = 0.25;
+constexpr auto kRecordingToggleTimeout = std::chrono::seconds(2);
+constexpr auto kReopenBlockLimit = std::chrono::seconds(10);
+constexpr int kOutOfRangeOpponentCount = 7;
 
-// Toggled on the runner's recording worker and read by the tick, hence the atomics.
+template <typename T>
+struct IsAtomic : std::false_type {};
+template <typename T>
+struct IsAtomic<std::atomic<T>> : std::true_type {};
+
 class RecordingCamera : public NoopRgbdCamera {
    public:
     bool set_recording_enabled(bool enabled) override {
         std::this_thread::sleep_for(std::chrono::milliseconds(toggle_delay_ms.load()));
+        if (opening.load()) overlapped_open = true;
+        if (on_toggle) on_toggle(enabled);
         recording = enabled;
-        // Like VideoEncoder: a restart clears a stopped encoder.
-        if (enabled) needs_restart = false;
+        restart_clears_stall(enabled);
         std::lock_guard<std::mutex> lock(mutex);
         history.push_back(enabled);
         return true;
+    }
+    void restart_clears_stall(bool enabled) {
+        if (enabled) needs_restart = false;
     }
     std::vector<bool> toggles() {
         std::lock_guard<std::mutex> lock(mutex);
         return history;
     }
     bool is_recording_enabled() const override { return recording; }
-    bool recording_needs_restart() const override { return needs_restart; }
+    bool recording_encoder_stalled() const override { return needs_restart; }
     std::atomic<bool> needs_restart{false};
+    std::atomic<bool> overlapped_open{false};
+    std::function<void(bool)> on_toggle;
 
-    // With lost_ set, get() fails and a re-open blocks like a ZED that is not there, until
-    // cancel_initialize() or 10 s.
-    bool get(CameraData &data) override { return !lost_.load() && NoopRgbdCamera::get(data); }
+    bool get(CameraData &data) override {
+        return !lost_blocking_reopen_.load() && NoopRgbdCamera::get(data);
+    }
     bool initialize() override {
-        if (!lost_.load()) return true;
+        if (!lost_blocking_reopen_.load()) return true;
         if (open_fails_.load()) return false;
-        cancel_.store(false);
         opening.store(true);
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        const auto deadline = std::chrono::steady_clock::now() + kReopenBlockLimit;
         while (!cancel_.load() && std::chrono::steady_clock::now() < deadline) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
@@ -65,7 +86,7 @@ class RecordingCamera : public NoopRgbdCamera {
         return false;
     }
     void cancel_initialize() override { cancel_.store(true); }
-    std::atomic<bool> lost_{false};
+    std::atomic<bool> lost_blocking_reopen_{false};
     std::atomic<bool> open_fails_{false};
     std::atomic<bool> opening{false};
     std::atomic<bool> cancel_{false};
@@ -76,9 +97,12 @@ class RecordingCamera : public NoopRgbdCamera {
     std::vector<bool> history;
 };
 
-// Records what the runner queues, and echoes it back as the read-back the way the capture thread
-// does a frame later. DEFAULT (nullopt) restores `opened`.
-class SettingsCamera : public NoopRgbdCamera {
+static_assert(IsAtomic<decltype(RecordingCamera::needs_restart)>::value);
+static_assert(IsAtomic<decltype(RecordingCamera::overlapped_open)>::value);
+static_assert(IsAtomic<decltype(RecordingCamera::recording)>::value);
+static_assert(IsAtomic<decltype(RecordingCamera::toggle_delay_ms)>::value);
+
+class EchoingSettingsCamera : public NoopRgbdCamera {
    public:
     bool supports_camera_settings() const override { return true; }
     void request_camera_settings(std::optional<CameraSettings> settings) override {
@@ -98,23 +122,30 @@ class RunnerCommandsTest : public ::testing::Test {
     void SetUp() override {
         camera_ = std::make_shared<RecordingCamera>();
         auto keypoint_model = std::make_shared<NoopKeypointModel>();
-        auto blob_model = std::make_shared<NoopRobotBlobModel>();
         auto loop = std::make_shared<ControlLoop>(
             std::make_shared<NoopRobotFilter>(), std::make_shared<NoopTarget>(),
-            std::make_shared<NoopNavigation>(), std::make_shared<NoopTransmitter>(), nullptr,
-            nullptr, kCacheMaxAgeS);
+            std::make_shared<NoopNavigation>(),
+            std::make_shared<PlantCommandShaper>(kUnitGainPlant, 1.0),
+            std::make_shared<NoopTransmitter>(), std::make_shared<ManualClock>(), nullptr);
+        loop_ = loop;
         RunnerRemote remote;
         commands_ = remote.commands;
         runner_ = std::make_unique<Runner>(
             RunnerConfiguration{}, camera_, std::make_shared<HealthLogger>(HealthConfiguration{}),
-            std::make_shared<NoopMaskModel>(), blob_model, std::make_shared<NoopFieldFilter>(),
-            keypoint_model, std::make_shared<KeypointHeightGate>(KeypointHeightGateConfiguration{}),
-            std::make_shared<StaticDetectionGate>(StaticDetectionGateConfiguration{}),
-            std::make_shared<ParallelModelBatch>(keypoint_model, blob_model),
+            std::make_shared<NoopMaskModel>(), std::make_shared<NoopFieldFilter>(), keypoint_model,
+            std::make_shared<KeypointHeightGate>(KeypointHeightGateConfiguration{}),
             std::make_shared<SteppedControlLoop>(loop, 0.0), std::make_shared<NoopPublisher>(),
             [this](SystemAction action) { system_action_ = action; },
             [this](const std::string &name) { profile_ = name; }, nullptr, nullptr,
             std::move(remote));
+    }
+
+    ControlOutput output_after_cycle() {
+        ControlMeasurement measurement;
+        measurement.field_description = FieldDescription{};
+        loop_->submit_measurement(std::move(measurement));
+        loop_->run_cycle();
+        return loop_->latest_output();
     }
 
     remote::SystemStatusMessage status_after(remote::RemoteCommand command) {
@@ -123,9 +154,8 @@ class RunnerCommandsTest : public ::testing::Test {
         return runner_->system_status();
     }
 
-    /** Recording toggles run on a worker; tick until the status shows `enabled` or 2 s pass. */
     bool camera_recording_reaches(bool enabled) {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        const auto deadline = std::chrono::steady_clock::now() + kRecordingToggleTimeout;
         while (std::chrono::steady_clock::now() < deadline) {
             EXPECT_TRUE(runner_->tick());
             if (runner_->system_status().camera_recording == enabled) return true;
@@ -134,6 +164,7 @@ class RunnerCommandsTest : public ::testing::Test {
         return false;
     }
 
+    std::shared_ptr<ControlLoop> loop_;
     std::shared_ptr<RecordingCamera> camera_;
     std::shared_ptr<remote::CommandQueue> commands_;
     std::unique_ptr<Runner> runner_;
@@ -143,15 +174,19 @@ class RunnerCommandsTest : public ::testing::Test {
 
 TEST_F(RunnerCommandsTest, SetOpponentCount) {
     EXPECT_EQ(status_after(remote::SetOpponentCountCommand{.count = 3}).selected_opponent_count, 3);
-    // Out of range is refused, the same as the old atomic path.
-    EXPECT_EQ(status_after(remote::SetOpponentCountCommand{.count = 7}).selected_opponent_count, 3);
+    EXPECT_EQ(status_after(remote::SetOpponentCountCommand{.count = kOutOfRangeOpponentCount})
+                  .selected_opponent_count,
+              3);
 }
 
 TEST_F(RunnerCommandsTest, SetAutonomyIsAnExplicitSet) {
     EXPECT_FALSE(status_after(remote::SetAutonomyCommand{.enabled = false}).autonomy_enabled);
-    // Resending the same value after a reconnect must not flip it back.
-    EXPECT_FALSE(status_after(remote::SetAutonomyCommand{.enabled = false}).autonomy_enabled);
     EXPECT_TRUE(status_after(remote::SetAutonomyCommand{.enabled = true}).autonomy_enabled);
+}
+
+TEST_F(RunnerCommandsTest, ResendingTheSameAutonomyValueDoesNotToggle) {
+    EXPECT_FALSE(status_after(remote::SetAutonomyCommand{.enabled = false}).autonomy_enabled);
+    EXPECT_FALSE(status_after(remote::SetAutonomyCommand{.enabled = false}).autonomy_enabled);
 }
 
 TEST_F(RunnerCommandsTest, SetBehaviorMode) {
@@ -171,12 +206,46 @@ TEST_F(RunnerCommandsTest, SetAutoTracking) {
 }
 
 TEST_F(RunnerCommandsTest, ManualTargetNeverChangesAutoTracking) {
-    // Only the switch does. A tap while auto tracking is on is refused, not a takeover.
     remote::SetManualTargetCommand command;
     command.field = remote::FieldPoint{.x = 0.5, .y = -0.25};
     EXPECT_TRUE(status_after(command).auto_tracking);
     EXPECT_FALSE(status_after(remote::SetAutoTrackingCommand{.enabled = false}).auto_tracking);
     EXPECT_FALSE(status_after(command).auto_tracking);
+}
+
+TEST_F(RunnerCommandsTest, SetAutoTrackingOffHoldsFieldCenter) {
+    status_after(remote::SetAutoTrackingCommand{.enabled = false});
+    const ControlOutput held = output_after_cycle();
+    EXPECT_TRUE(held.manual_target);
+    EXPECT_DOUBLE_EQ(held.target.pose.x, 0.0);
+    EXPECT_DOUBLE_EQ(held.target.pose.y, 0.0);
+    status_after(remote::SetAutoTrackingCommand{.enabled = true});
+    EXPECT_FALSE(output_after_cycle().manual_target);
+}
+
+TEST_F(RunnerCommandsTest, SetManualTargetRefusedWhileAuto) {
+    remote::SetManualTargetCommand command;
+    command.field = remote::FieldPoint{.x = 0.5, .y = -0.25};
+    status_after(command);
+    EXPECT_FALSE(output_after_cycle().manual_target) << "auto tracking on";
+
+    status_after(remote::SetAutoTrackingCommand{.enabled = false});
+    status_after(command);
+    const ControlOutput placed = output_after_cycle();
+    EXPECT_TRUE(placed.manual_target);
+    EXPECT_DOUBLE_EQ(placed.target.pose.x, 0.5);
+    EXPECT_DOUBLE_EQ(placed.target.pose.y, -0.25);
+}
+
+TEST_F(RunnerCommandsTest, SetManualTargetNeedsExactlyOneOfFieldOrImage) {
+    status_after(remote::SetAutoTrackingCommand{.enabled = false});
+    remote::SetManualTargetCommand both;
+    both.field = remote::FieldPoint{.x = 0.5, .y = -0.25};
+    both.image = remote::ImagePoint{.u = 0.5, .v = 0.5};
+    status_after(both);
+    EXPECT_DOUBLE_EQ(output_after_cycle().target.pose.x, 0.0) << "both set";
+    status_after(remote::SetManualTargetCommand{});
+    EXPECT_DOUBLE_EQ(output_after_cycle().target.pose.x, 0.0) << "neither set";
 }
 
 TEST_F(RunnerCommandsTest, SetRecording) {
@@ -188,7 +257,28 @@ TEST_F(RunnerCommandsTest, SetRecording) {
     EXPECT_TRUE(camera_recording_reaches(false));
 }
 
-// Stopping a camera's encoder can take seconds on a stalled pipeline. The tick must not wait.
+TEST_F(RunnerCommandsTest, DestroyingTheRunnerFinishesAQueuedRecordingToggle) {
+    camera_->toggle_delay_ms = 200;
+    commands_->post(remote::SetRecordingCommand{.enabled = true});
+    EXPECT_TRUE(runner_->tick());
+    runner_.reset();
+    EXPECT_TRUE(camera_->recording);
+}
+
+TEST_F(RunnerCommandsTest, RunnerRemoteWithoutACommandQueueIsRejected) {
+    auto keypoint_model = std::make_shared<NoopKeypointModel>();
+    RunnerRemote remote;
+    remote.commands = nullptr;
+    EXPECT_THROW(
+        Runner(
+            RunnerConfiguration{}, camera_, std::make_shared<HealthLogger>(HealthConfiguration{}),
+            std::make_shared<NoopMaskModel>(), std::make_shared<NoopFieldFilter>(), keypoint_model,
+            std::make_shared<KeypointHeightGate>(KeypointHeightGateConfiguration{}),
+            std::make_shared<SteppedControlLoop>(loop_, 0.0), std::make_shared<NoopPublisher>(),
+            [](SystemAction) {}, [](const std::string &) {}, nullptr, nullptr, std::move(remote)),
+        std::invalid_argument);
+}
+
 TEST_F(RunnerCommandsTest, SlowRecordingToggleDoesNotBlockTheTick) {
     camera_->toggle_delay_ms = 500;
     commands_->post(remote::SetRecordingCommand{.enabled = true});
@@ -200,7 +290,6 @@ TEST_F(RunnerCommandsTest, SlowRecordingToggleDoesNotBlockTheTick) {
     EXPECT_TRUE(camera_recording_reaches(true));
 }
 
-// An off then on from the UI is how a file gets cut; both must apply, in order.
 TEST_F(RunnerCommandsTest, OffThenOnBothApply) {
     camera_->recording = true;
     camera_->toggle_delay_ms = 20;
@@ -214,7 +303,6 @@ TEST_F(RunnerCommandsTest, OffThenOnBothApply) {
     EXPECT_EQ(camera_->toggles(), (std::vector<bool>{false, true}));
 }
 
-// A camera whose encoder stopped taking frames gets its recording turned off and on.
 TEST_F(RunnerCommandsTest, StoppedEncoderRestartsTheRecording) {
     camera_->recording = true;
     camera_->needs_restart = true;
@@ -233,19 +321,22 @@ TEST_F(RunnerCommandsTest, SelectProfilePersists) {
 }
 
 TEST_F(RunnerCommandsTest, SystemActionStopsTheLoop) {
-    camera_->recording = true;
     commands_->post(remote::SystemActionCommand{.action = SystemAction::POWEROFF_HOST});
     EXPECT_FALSE(runner_->tick());
     EXPECT_EQ(system_action_, SystemAction::POWEROFF_HOST);
-    // Recordings close before the host goes down.
+}
+
+TEST_F(RunnerCommandsTest, SystemActionClosesRecordingsBeforeTheHostGoesDown) {
+    camera_->recording = true;
+    commands_->post(remote::SystemActionCommand{.action = SystemAction::POWEROFF_HOST});
+    EXPECT_FALSE(runner_->tick());
     EXPECT_FALSE(camera_->recording);
 }
 
-/** Runs one tick on a thread with the camera lost, and waits until it is stuck re-opening. */
 class LostCameraTick {
    public:
     LostCameraTick(Runner &runner, RecordingCamera &camera) {
-        camera.lost_ = true;
+        camera.lost_blocking_reopen_ = true;
         thread_ = std::thread([&] { result_ = runner.tick(); });
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (!camera.opening.load() && std::chrono::steady_clock::now() < deadline) {
@@ -254,8 +345,7 @@ class LostCameraTick {
         EXPECT_TRUE(camera.opening.load()) << "the tick never started re-opening the camera";
         start_ = std::chrono::steady_clock::now();
     }
-    /** Milliseconds from the re-open starting to the tick returning. */
-    double join() {
+    double reopen_to_return_ms() {
         thread_.join();
         return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start_)
             .count();
@@ -268,30 +358,26 @@ class LostCameraTick {
     std::chrono::steady_clock::time_point start_;
 };
 
-// A re-open of a missing camera can take 30 s, and SIGTERM must not wait for it.
 TEST_F(RunnerCommandsTest, QuitCancelsACameraReopen) {
     LostCameraTick tick(*runner_, *camera_);
-    runner_->request_quit();
-    EXPECT_LT(tick.join(), 500.0);
+    runner_->quit_from_signal_handler();
+    EXPECT_LT(tick.reopen_to_return_ms(), 500.0);
     EXPECT_FALSE(tick.result());
 }
 
-// A reboot from the web page during a re-open cancels it, and still reboots.
 TEST_F(RunnerCommandsTest, RebootCancelsACameraReopenAndStillRuns) {
     camera_->recording = true;
     LostCameraTick tick(*runner_, *camera_);
     commands_->post(remote::SystemActionCommand{.action = SystemAction::REBOOT_HOST});
-    EXPECT_LT(tick.join(), 500.0);
+    EXPECT_LT(tick.reopen_to_return_ms(), 500.0);
     EXPECT_FALSE(tick.result());
     EXPECT_EQ(system_action_, SystemAction::REBOOT_HOST);
     EXPECT_FALSE(camera_->recording);
 }
 
-// A camera that cannot be re-opened ends the run. The recordings must be closed by then, since
-// the camera's destructor may have to exit the process.
 TEST_F(RunnerCommandsTest, CameraFailureExitClosesRecordings) {
     camera_->recording = true;
-    camera_->lost_ = true;
+    camera_->lost_blocking_reopen_ = true;
     camera_->open_fails_ = true;
     EXPECT_EQ(runner_->run(), 0);
     EXPECT_FALSE(camera_->recording);
@@ -314,15 +400,15 @@ class CameraSettingsCommandsTest : public ::testing::Test {
     void SetUp() override {
         dir_ = std::filesystem::temp_directory_path() / "auto_battlebot_runner_camera_test";
         std::filesystem::remove_all(dir_);
-        camera_ = std::make_shared<SettingsCamera>();
+        camera_ = std::make_shared<EchoingSettingsCamera>();
         camera_->opened.exposure_us = 8000;
         camera_->current = camera_->opened;
         auto keypoint_model = std::make_shared<NoopKeypointModel>();
-        auto blob_model = std::make_shared<NoopRobotBlobModel>();
         auto loop = std::make_shared<ControlLoop>(
             std::make_shared<NoopRobotFilter>(), std::make_shared<NoopTarget>(),
-            std::make_shared<NoopNavigation>(), std::make_shared<NoopTransmitter>(), nullptr,
-            nullptr, kCacheMaxAgeS);
+            std::make_shared<NoopNavigation>(),
+            std::make_shared<PlantCommandShaper>(kUnitGainPlant, 1.0),
+            std::make_shared<NoopTransmitter>(), nullptr, nullptr);
         RunnerRemote remote;
         commands_ = remote.commands;
         store_ = std::make_shared<CameraProfileStore>(dir_ / "camera_profiles.toml");
@@ -330,10 +416,8 @@ class CameraSettingsCommandsTest : public ::testing::Test {
         remote.camera_profiles = store_;
         runner_ = std::make_unique<Runner>(
             RunnerConfiguration{}, camera_, std::make_shared<HealthLogger>(HealthConfiguration{}),
-            std::make_shared<NoopMaskModel>(), blob_model, std::make_shared<NoopFieldFilter>(),
-            keypoint_model, std::make_shared<KeypointHeightGate>(KeypointHeightGateConfiguration{}),
-            std::make_shared<StaticDetectionGate>(StaticDetectionGateConfiguration{}),
-            std::make_shared<ParallelModelBatch>(keypoint_model, blob_model),
+            std::make_shared<NoopMaskModel>(), std::make_shared<NoopFieldFilter>(), keypoint_model,
+            std::make_shared<KeypointHeightGate>(KeypointHeightGateConfiguration{}),
             std::make_shared<SteppedControlLoop>(loop, 0.0), std::make_shared<NoopPublisher>(),
             [](SystemAction) {}, [](const std::string &) {}, nullptr, nullptr, std::move(remote));
     }
@@ -353,7 +437,7 @@ class CameraSettingsCommandsTest : public ::testing::Test {
     }
 
     std::filesystem::path dir_;
-    std::shared_ptr<SettingsCamera> camera_;
+    std::shared_ptr<EchoingSettingsCamera> camera_;
     std::shared_ptr<CameraProfileStore> store_;
     std::shared_ptr<remote::CommandQueue> commands_;
     std::unique_ptr<Runner> runner_;
@@ -414,9 +498,214 @@ TEST_F(CameraSettingsCommandsTest, DeletingTheActiveProfileFallsBackToDefaultLab
     const auto status =
         after(remote::CameraProfileCommand{.action = CameraProfileAction::DELETE, .name = "cage"});
     EXPECT_EQ(status.active_profile, "DEFAULT");
-    // The camera still runs cage's values, which differ from DEFAULT's.
-    EXPECT_TRUE(status.modified);
+    EXPECT_TRUE(status.modified)
+        << "the camera still runs cage's values, which differ from DEFAULT's";
     EXPECT_EQ(status.profiles, std::vector<std::string>{"DEFAULT"});
+}
+
+class FlushRecordingPublisher : public NoopPublisher {
+   public:
+    void publish_camera_data(const CameraData &data) override {
+        std::lock_guard<std::mutex> lock(generations_mutex);
+        generations.push_back(data.frame_identity.recording_generation);
+    }
+    std::vector<uint64_t> published_generations() {
+        std::lock_guard<std::mutex> lock(generations_mutex);
+        return generations;
+    }
+    std::mutex generations_mutex;
+    std::vector<uint64_t> generations;
+    void flush() override {
+        if (on_flush) on_flush();
+    }
+    std::function<void()> on_flush;
+};
+
+class StalledControlLoop : public SteppedControlLoop {
+   public:
+    using SteppedControlLoop::SteppedControlLoop;
+    bool is_healthy() const override { return false; }
+};
+
+class RunnerRecordingOrderTest : public ::testing::Test {
+   protected:
+    void SetUp() override {
+        camera_ = std::make_shared<RecordingCamera>();
+        publisher_ = std::make_shared<FlushRecordingPublisher>();
+        dir_ = make_scratch_recordings_dir("runner_order_test");
+        recorder_ = std::make_shared<McapRecorder>("runner_order_test", dir_);
+        paths_.push_back(recorder_->file_path());
+        camera_->on_toggle = [this](bool enabled) {
+            note(std::string(enabled ? "svo_on" : "svo_off") +
+                 (recorder_->is_enabled() ? "_mcap_on" : "_mcap_off"));
+        };
+        publisher_->on_flush = [this] {
+            note(std::string("flush") + (recorder_->is_enabled() ? "_mcap_on" : "_mcap_off"));
+        };
+        auto keypoint_model = std::make_shared<NoopKeypointModel>();
+        auto loop = std::make_shared<ControlLoop>(
+            std::make_shared<NoopRobotFilter>(), std::make_shared<NoopTarget>(),
+            std::make_shared<NoopNavigation>(),
+            std::make_shared<PlantCommandShaper>(kUnitGainPlant, 1.0),
+            std::make_shared<NoopTransmitter>(), nullptr, nullptr);
+        RunnerRemote remote;
+        commands_ = remote.commands;
+        runner_ = std::make_unique<Runner>(
+            RunnerConfiguration{}, camera_, std::make_shared<HealthLogger>(HealthConfiguration{}),
+            std::make_shared<NoopMaskModel>(), std::make_shared<NoopFieldFilter>(), keypoint_model,
+            std::make_shared<KeypointHeightGate>(KeypointHeightGateConfiguration{}),
+            std::make_shared<SteppedControlLoop>(loop, 0.0), publisher_, [](SystemAction) {},
+            nullptr, recorder_, nullptr, std::move(remote));
+    }
+
+    void TearDown() override {
+        recorder_->close();
+        std::error_code ec;
+        for (const auto &path : paths_) std::filesystem::remove(path, ec);
+        std::filesystem::remove_all(dir_, ec);
+    }
+
+    void note(const std::string &event) {
+        std::lock_guard<std::mutex> lock(events_mutex_);
+        events_.push_back(event);
+    }
+
+    std::vector<std::string> events() {
+        std::lock_guard<std::mutex> lock(events_mutex_);
+        return events_;
+    }
+
+    bool tick_until_events(size_t count) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (std::chrono::steady_clock::now() < deadline) {
+            EXPECT_TRUE(runner_->tick());
+            if (events().size() >= count) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return false;
+    }
+
+    std::shared_ptr<RecordingCamera> camera_;
+    std::shared_ptr<FlushRecordingPublisher> publisher_;
+    std::shared_ptr<McapRecorder> recorder_;
+    std::shared_ptr<remote::CommandQueue> commands_;
+    std::unique_ptr<Runner> runner_;
+    std::filesystem::path dir_;
+    std::vector<std::filesystem::path> paths_;
+    std::mutex events_mutex_;
+    std::vector<std::string> events_;
+};
+
+TEST_F(RunnerRecordingOrderTest, RecordingOnOpensMcapBeforeTheEncoderStarts) {
+    recorder_->set_enabled(false);
+    commands_->post(remote::SetRecordingCommand{.enabled = true});
+    ASSERT_TRUE(tick_until_events(1));
+    EXPECT_EQ(events(), (std::vector<std::string>{"svo_on_mcap_on"}));
+    paths_.push_back(recorder_->file_path());
+}
+
+TEST_F(RunnerRecordingOrderTest, FramesAreStampedWithTheGenerationOfTheFileOpenWhenTheyWereTaken) {
+    ASSERT_TRUE(runner_->tick());
+    const uint64_t first_file = recorder_->generation();
+    ASSERT_FALSE(publisher_->published_generations().empty());
+    EXPECT_EQ(publisher_->published_generations().back(), first_file);
+
+    commands_->post(remote::SetRecordingCommand{.enabled = false});
+    ASSERT_TRUE(tick_until_events(2));
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (recorder_->is_enabled() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    ASSERT_FALSE(recorder_->is_enabled());
+    ASSERT_TRUE(runner_->tick());
+    EXPECT_NE(recorder_->generation(), first_file);
+    EXPECT_EQ(publisher_->published_generations().back(), recorder_->generation());
+}
+
+TEST_F(RunnerRecordingOrderTest, RecordingOffStopsTheEncoderThenDrainsThePublisherThenClosesMcap) {
+    commands_->post(remote::SetRecordingCommand{.enabled = false});
+    ASSERT_TRUE(tick_until_events(2));
+    EXPECT_EQ(events(), (std::vector<std::string>{"svo_off_mcap_on", "flush_mcap_on"}));
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (recorder_->is_enabled() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    EXPECT_FALSE(recorder_->is_enabled());
+}
+
+TEST_F(RunnerRecordingOrderTest, SystemActionFlushesThePublisherBeforeClosingMcap) {
+    commands_->post(remote::SystemActionCommand{.action = SystemAction::REBOOT_HOST});
+    EXPECT_FALSE(runner_->tick());
+    const auto recorded = events();
+    ASSERT_FALSE(recorded.empty());
+    EXPECT_EQ(recorded.front(), "svo_off_mcap_on");
+    EXPECT_NE(std::find(recorded.begin(), recorded.end(), "flush_mcap_on"), recorded.end());
+    EXPECT_FALSE(recorder_->is_enabled());
+}
+
+TEST_F(RunnerRecordingOrderTest, QuitStopsTheEncoderThenDrainsThePublisherThenClosesMcap) {
+    runner_->quit_from_signal_handler();
+    EXPECT_FALSE(runner_->tick());
+    EXPECT_EQ(events(), (std::vector<std::string>{"svo_off_mcap_on", "flush_mcap_on"}));
+    EXPECT_FALSE(recorder_->is_enabled());
+}
+
+TEST_F(RunnerRecordingOrderTest, ShutdownWaitsForAToggleAlreadyPosted) {
+    camera_->toggle_delay_ms = 200;
+    commands_->post(remote::SetRecordingCommand{.enabled = true});
+    EXPECT_TRUE(runner_->tick());
+    commands_->post(remote::SystemActionCommand{.action = SystemAction::POWEROFF_HOST});
+    EXPECT_FALSE(runner_->tick());
+    EXPECT_EQ(camera_->toggles(), (std::vector<bool>{true, false}));
+    EXPECT_FALSE(camera_->recording);
+}
+
+TEST_F(RunnerRecordingOrderTest, RecordingToggleWaitsOutACameraReopen) {
+    camera_->toggle_delay_ms = 400;
+    commands_->post(remote::SetRecordingCommand{.enabled = true});
+    EXPECT_TRUE(runner_->tick());
+    camera_->lost_blocking_reopen_ = true;
+    std::atomic<bool> result{true};
+    std::thread tick([&] { result = runner_->tick(); });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (camera_->toggles().empty() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    runner_->quit_from_signal_handler();
+    tick.join();
+    EXPECT_FALSE(camera_->overlapped_open.load());
+}
+
+TEST_F(RunnerCommandsTest, StalledControlLoopCutsAutonomyAndLogsOnce) {
+    if (!DiagnosticsLogger::is_initialized()) DiagnosticsLogger::initialize({});
+    auto keypoint_model = std::make_shared<NoopKeypointModel>();
+    auto loop = std::make_shared<ControlLoop>(
+        std::make_shared<NoopRobotFilter>(), std::make_shared<NoopTarget>(),
+        std::make_shared<NoopNavigation>(),
+        std::make_shared<PlantCommandShaper>(kUnitGainPlant, 1.0),
+        std::make_shared<NoopTransmitter>(), nullptr, nullptr);
+    Runner stalled(
+        RunnerConfiguration{}, camera_, std::make_shared<HealthLogger>(HealthConfiguration{}),
+        std::make_shared<NoopMaskModel>(), std::make_shared<NoopFieldFilter>(), keypoint_model,
+        std::make_shared<KeypointHeightGate>(KeypointHeightGateConfiguration{}),
+        std::make_shared<StalledControlLoop>(loop, 0.0), std::make_shared<NoopPublisher>(),
+        [](SystemAction) {}, nullptr, nullptr, nullptr, RunnerRemote{});
+
+    std::atomic<int> errors{0};
+    const auto previous = spdlog::default_logger();
+    spdlog::set_default_logger(std::make_shared<spdlog::logger>(
+        "stalled", std::make_shared<spdlog::sinks::callback_sink_mt>(
+                       [&errors](const spdlog::details::log_msg &msg) {
+                           if (msg.level == spdlog::level::err) ++errors;
+                       })));
+    std::thread runner_thread([&] { stalled.run(); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    stalled.quit_from_signal_handler();
+    runner_thread.join();
+    spdlog::set_default_logger(previous);
+
+    EXPECT_FALSE(stalled.system_status().autonomy_enabled);
+    EXPECT_EQ(errors.load(), 1);
 }
 
 }  // namespace

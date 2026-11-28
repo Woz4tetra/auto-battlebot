@@ -6,16 +6,12 @@
 #include "enums/label.hpp"
 
 namespace auto_battlebot {
-// One model keypoint (e.g. front/back) in original-image pixels, ordered per the
-// model's kpt layout.
 struct DetectionKeypoint {
     double x = 0.0;
     double y = 0.0;
     double confidence = 0.0;
 };
 
-// Raw detector output in original-image pixel coordinates, captured before the
-// blob/keypoint collapse so offline tools can score the model itself.
 struct Detection2D {
     double x1 = 0.0;
     double y1 = 0.0;
@@ -24,7 +20,7 @@ struct Detection2D {
     double confidence = 0.0;
     int class_id = 0;
     Label label = Label::EMPTY;
-    std::vector<DetectionKeypoint> keypoints;  // empty for box-only models
+    std::vector<DetectionKeypoint> keypoints;
 };
 
 struct DetectionsStamped {

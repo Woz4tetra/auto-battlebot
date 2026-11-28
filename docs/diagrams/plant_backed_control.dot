@@ -35,14 +35,14 @@ digraph PlantBackedControl {
         shape=note
         fillcolor="#FEF9C3"
         color="#EAB308"
-        label=<<b>One plant fit, used in both directions</b><br align="left"/>playground/calibration/out/plant_stageA.toml<br align="left"/><br align="left"/>k_fwd 4.88 &#183; k_rev 4.35 &#183; k_ang 31.7<br align="left"/>tau_lin_a 0.149 &#183; tau_lin_d 0.123<br align="left"/>tau_ang_a 0.174 &#183; tau_ang_d 0.088<br align="left"/>delay_s 0.052 &#183; c_sb 2.70 &#183; c_ad 0.463<br align="left"/><br align="left"/>write_plant_configs.py copies these into the<br align="left"/>estimator TOML and the navigation defaults.<br align="left"/><font color="#15803D"><b>Green boxes</b></font> are the fitted plant: run forward<br align="left"/>in the filter, inverted in the controller.<br align="left"/>>
+        label=<<b>One plant fit, used in both directions</b><br align="left"/>auto_battlebot/calibration/plant_stageA.toml<br align="left"/><br align="left"/>k_fwd 4.88 &#183; k_rev 4.35 &#183; k_ang 31.7<br align="left"/>tau_lin_a 0.149 &#183; tau_lin_d 0.123<br align="left"/>tau_ang_a 0.174 &#183; tau_ang_d 0.088<br align="left"/>delay_s 0.052 &#183; c_sb 2.70 &#183; c_ad 0.463<br align="left"/><br align="left"/>write_plant_configs.py copies these into the<br align="left"/>estimator TOML and the navigation defaults.<br align="left"/><font color="#15803D"><b>Green boxes</b></font> are the fitted plant: run forward<br align="left"/>in the filter, inverted in the controller.<br align="left"/>>
     ];
 
     /* ---------- perception ---------- */
     subgraph cluster_perception {
         label="Perception (~30 Hz)";
         fontname="Helvetica"; fontsize=13; color="#CBD5E1"; style="rounded"; bgcolor="#FCFCFD";
-        meas [label=<<b>keypoints + robot blobs</b><br align="left"/>projected onto the field plane<br align="left"/>>];
+        meas [label=<<b>front/back keypoints</b><br align="left"/>projected onto the field plane<br align="left"/>>];
     }
 
     /* ---------- filter ---------- */
@@ -50,7 +50,7 @@ digraph PlantBackedControl {
         label="RobotFrontBackFilter";
         fontname="Helvetica"; fontsize=13; color="#A5B4FC"; style="rounded"; bgcolor="#F5F7FF";
 
-        assoc [label=<<b>Association front-end</b><br align="left"/>FrontBackKeypointConverter pairs front/back<br align="left"/>blob merge suppresses duplicates<br align="left"/>FrameIdAssigner: nearest-neighbor + jump gate<br align="left"/>>];
+        assoc [label=<<b>Association front-end</b><br align="left"/>FrontBackKeypointConverter pairs front/back<br align="left"/>FrameIdAssigner: nearest-neighbor + jump gate<br align="left"/>>];
 
         subgraph cluster_estimator {
             label="KalmanMotionEstimator  (MotionEstimatorInterface seam)";
@@ -63,7 +63,7 @@ digraph PlantBackedControl {
 
             our [
                 fillcolor="#DCFCE7" color="#4ADE80"
-                label=<<b>Our robot: 5-state EKF</b>  [x, y, theta, v, w]<br align="left"/><br align="left"/>propagate through <b>JigPlantModel</b> (forward plant)<br align="left"/>&#8226; commands re-read at t &#8722; delay_s, 2 ms arc substeps<br align="left"/>&#8226; per-sign deadzone, asymmetric first-order lag<br align="left"/>&#8226; steer-brake and angular-droop coupling<br align="left"/>correct: keypoint pose (position + heading)<br align="left"/>or blob centroid (position only)<br align="left"/>heading innovation &gt; pi/2 &#8594; position rows only<br align="left"/>>
+                label=<<b>Our robot: 5-state EKF</b>  [x, y, theta, v, w]<br align="left"/><br align="left"/>propagate through <b>JigPlantModel</b> (forward plant)<br align="left"/>&#8226; commands re-read at t &#8722; delay_s, 2 ms arc substeps<br align="left"/>&#8226; per-sign deadzone, asymmetric first-order lag<br align="left"/>&#8226; steer-brake and angular-droop coupling<br align="left"/>correct: keypoint pose (position + heading)<br align="left"/>heading innovation &gt; pi/2 &#8594; position rows only<br align="left"/>>
             ];
 
             opp [
@@ -72,14 +72,14 @@ digraph PlantBackedControl {
 
             coast [
                 fillcolor="#E0E7FF" color="#818CF8"
-                label=<<b>coast(now)</b>  <i>control rate</i><br align="left"/>renders every track forward to the control clock<br align="left"/>our EKF coasts up to max_coast_s of unmeasured age,<br align="left"/>then holds position while covariance keeps growing<br align="left"/>is_stale once unmeasured for 0.1 s<br align="left"/>>
+                label=<<b>coast(now)</b>  <i>control rate</i><br align="left"/>renders every track forward to the control clock<br align="left"/>every track coasts up to max_coast_s of unmeasured age,<br align="left"/>then holds position at zero velocity while covariance grows<br align="left"/>a track whose position sigma passes max_position_sigma_m is erased<br align="left"/>>
             ];
         }
     }
 
     robots [
         fillcolor="#F1F5F9" color="#94A3B8"
-        label=<<b>RobotDescriptions</b> @ control rate<br align="left"/>pose, velocity, is_stale, per FrameId<br align="left"/>>
+        label=<<b>RobotDescriptions</b> @ control rate<br align="left"/>pose, velocity, sigma, per FrameId; a missing robot has no entry<br align="left"/>>
     ];
 
     target [label=<<b>TargetSelector</b><br align="left"/>picks the goal pose for the active mode<br align="left"/>>];
@@ -100,7 +100,7 @@ digraph PlantBackedControl {
 
         fb [
             fillcolor="#FEF2F2" color="#FCA5A5"
-            label=<<b>3. Speed PI feedback</b><br align="left"/>err = v_ref &#8722; v_actual, clamped integrator<br align="left"/><b>dropped while our track is_stale</b><br align="left"/><i>a dead-reckoned speed is our own command</i><br align="left"/>>
+            label=<<b>3. Speed PI feedback</b><br align="left"/>err = v_ref &#8722; v_actual, clamped integrator<br align="left"/><b>dropped while our track is missing</b><br align="left"/><i>the last measured speed is held</i><br align="left"/>>
         ];
 
         wref [
@@ -136,7 +136,7 @@ digraph PlantBackedControl {
     robots -> target;
     target -> vref [label="  goal pose  "];
     robots -> vref [label="  distance, v_actual  "];
-    robots -> fb   [label="  is_stale  " style=dashed color="#EF4444" fontcolor="#B91C1C"];
+    robots -> fb   [label="  our track present  " style=dashed color="#EF4444" fontcolor="#B91C1C"];
     robots -> wref [label="  heading error  "];
 
     vref -> ulin;

@@ -1,15 +1,10 @@
-"""Material inspection, mapping, and PBR application (requires Blender).
+"""Material inspection, mapping, and PBR application (requires Blender)."""
 
-Robot GLTF exports carry flat part colors; these are matched against the
-config's color mapping (pure logic in ``synthgen.colorspec``) and replaced with
-PBR materials: tiling CC textures, UV-mapped texture directories, or scalar
-metallic/roughness values.
-"""
+import blenderproc as bproc
 
 import random
 from pathlib import Path
 
-import blenderproc as bproc
 import bpy
 
 from synthgen.asset_index import PathResolveFn
@@ -60,16 +55,11 @@ def get_material_base_color(mat: bpy.types.Material) -> Rgb | None:
     if source_color is not None:
         return source_color
 
-    # Non-constant source (image texture, procedural, etc.) — the material has
-    # intentional visual content that shouldn't be remapped.
     return None
 
 
 def tint_material_albedo(bpy_mat: bpy.types.Material, color_rgb: "list[int] | Rgb") -> None:
-    """Tint a material's albedo by multiplying its Base Color texture with a color.
-
-    If no texture is connected, sets the Base Color directly.
-    """
+    """Tint a material's albedo by multiplying its Base Color with a color."""
     if not bpy_mat.use_nodes:
         return
 
@@ -138,17 +128,22 @@ def load_cc_materials(
     if not needed:
         return cc_materials
 
-    loaded = bproc.loader.load_ccmaterials(str(cc_path), used_assets=list(needed))
+    missing = sorted(name for name in needed if bpy.data.materials.get(name) is None)
+    loaded = bproc.loader.load_ccmaterials(str(cc_path), used_assets=missing) if missing else []
     cc_materials = {mat.get_name(): mat for mat in loaded}
+    add_materials_already_in_blend_file(cc_materials, needed)
+    return cc_materials
 
-    # BlenderProc may return only newly loaded assets on subsequent calls.
+
+def add_materials_already_in_blend_file(
+    cc_materials: dict[str, bproc.types.Material], needed: set[str]
+) -> None:
     for name in needed:
         if name in cc_materials:
             continue
         existing = bpy.data.materials.get(name)
         if existing is not None:
             cc_materials[name] = bproc.types.Material(existing)
-    return cc_materials
 
 
 def _disconnect_base_color(bpy_mat: bpy.types.Material) -> None:
@@ -241,12 +236,7 @@ def _wire_displacement_channel(tree: bpy.types.NodeTree, texture_dir: "Path") ->
 
 
 def _apply_pbr_textures(bpy_mat: bpy.types.Material, texture_dir: "Path") -> None:
-    """Load PBR image textures from *texture_dir* and wire them into the material.
-
-    Scans for files containing standard PBR suffixes (Color, Roughness,
-    Metalness, NormalGL, Displacement) and connects them to the corresponding
-    Principled BSDF inputs.  Uses the model's existing UV mapping.
-    """
+    """Load PBR image textures from texture_dir and wire them into the material."""
     if not bpy_mat.use_nodes:
         bpy_mat.use_nodes = True
     tree = bpy_mat.node_tree
@@ -354,17 +344,8 @@ def apply_pbr_materials(
 def jitter_materials(
     meshes: list[bproc.types.MeshObject],
     roughness_jitter: float,
-    hue_jitter_deg: float,
 ) -> None:
-    """Apply small random perturbations to material properties.
-
-    Args:
-        meshes: Meshes whose materials get jittered.
-        roughness_jitter: Max absolute roughness perturbation.
-        hue_jitter_deg: Accepted for config parity; hue jitter is not
-            currently implemented (matches the original behavior).
-    """
-    del hue_jitter_deg
+    """Perturb each material's roughness by up to *roughness_jitter*."""
     for mesh in meshes:
         for mat in mesh.get_materials():
             try:

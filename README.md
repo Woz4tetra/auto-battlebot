@@ -24,7 +24,7 @@ On the Jetson Orin Nano, camera capture to motor motion is **< 60 ms**.*
 
 Supported platforms:
 - Jetson Orin NX or Orin Nano
-  - JetPack 7.2 (Ubuntu 24.04, CUDA 13.2, Python 3.12) or JetPack 6.2 (Ubuntu 22.04, CUDA 12.6, Python 3.10)
+  - JetPack 7.2 (Ubuntu 24.04, CUDA 13.2, Python 3.12) or JetPack 6.2.1 (L4T R36.4, Ubuntu 22.04, CUDA 12.6, Python 3.10)
 - Intel x86 + NVIDIA GPU
   - Ubuntu 22
   - Ubuntu 24
@@ -35,7 +35,7 @@ At NHRL, there is no time to set up tripod hardware across 8+ cages and calibrat
 
 This system is fully handheld. The handheld device features:
 - Jetson Orin NX
-- e-CAM25 RGB camera
+- ZED X One S RGB camera
 - USB connection to any OpenTX transmitter
 - 2+ hours of battery
 - 8-inch LCD display
@@ -53,7 +53,7 @@ The application uses **Foxglove** for visualization, **MCAP** for replay debuggi
 Live viewing goes through `viz_relay`, a small process that owns the Foxglove WebSocket server
 on port 8765 and stays up across app restarts (`scripts/run_viz_relay.sh`, or the
 `viz-relay.service` unit on the Jetson). Recordings use Foxglove protobuf and JSON schemas;
-the layout is documented in `docs/foxglove_recording_format.md`.
+the layout is documented in `docs/reference/recording/foxglove_recording_format.md`.
 
 The same relay serves a web dashboard (`web/`, Svelte). On the ZED Box
 it is `http://<hostname>.local` over an Ethernet cable to an iPad, using the box's existing
@@ -107,12 +107,11 @@ The project focuses on end-to-end autonomy under real-time and real-world constr
 - `training/`: Dataset building, model training, and offline scoring, one CLI per file
 - `scripts/`, `install/`: Setup, build, and run workflows ([scripts/README.md](scripts/README.md))
 - `firmware/`: Robot-side firmware experiments and support code
-- `playground/`: Experimental work
 
 # Setup and Install
 
 These scripts assume you are on one of the supported hardware configurations:
-- Jetson Orin NX or Orin Nano (JetPack 7.2 or JetPack 6)
+- Jetson Orin NX or Orin Nano (JetPack 7.2 or JetPack 6.2.1)
 - Ubuntu 22 or 24 (x86 + NVIDIA GPU with compute capability 8.7 or higher)
 
 These are the platforms I've tested on. This repository may work on other system configurations.
@@ -155,14 +154,16 @@ If there's an error about no engine file found, jump to this section "Creating N
 ## Docker-less install
 
 I don't have a docker file for Jetson platforms.
-For Jetson-specific setup, see [docs/jetson_setup.md](docs/jetson_setup.md).
+For Jetson-specific setup, see [docs/setup/jetson_setup.md](docs/setup/jetson_setup.md).
 
 To run SVO playback in a container instead, with ZED SDK, CUDA, and TensorRT already
-pinned, see [docs/docker_playback.md](docs/docker_playback.md). That path is x86 only
+pinned, see [docs/setup/docker_playback.md](docs/setup/docker_playback.md). That path is x86 only
 and covers playback, not deployment.
 
 To install the core application, run one of:
-- `scripts/install_jetson.sh`
+- `scripts/install_handheld_autonomy.sh`
+- `scripts/install_zed_box.sh`
+- `scripts/install_jetson_ci.sh`
 - `scripts/install_ubuntu_22.sh`
 - `scripts/install_ubuntu_24.sh`
 

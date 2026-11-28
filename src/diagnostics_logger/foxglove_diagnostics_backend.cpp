@@ -29,11 +29,10 @@ OutputChannel &FoxgloveDiagnosticsBackend::channel_for(const std::string &module
 
 void FoxgloveDiagnosticsBackend::receive(const std::vector<DiagnosticStatusSnapshot> &snapshots) {
     if (snapshots.empty()) return;
-    // Group by module, preserving the (alphabetical) order the logger emits.
     std::map<std::string, std::vector<const DiagnosticStatusSnapshot *>> by_module;
     for (const auto &snap : snapshots) by_module[snap.name].push_back(&snap);
 
-    const uint64_t log_time = wall_time_ns();
+    const uint64_t log_time = mcap_log_time_ns();
     for (const auto &[module, module_snapshots] : by_module) {
         channel_for(module).log(diagnostics_module_json(module, module_snapshots), log_time);
     }
@@ -49,10 +48,12 @@ std::string diagnostics_module_json(
         if (!first_section) json += ',';
         first_section = false;
         const std::string &section = snap->subsection.empty() ? module : snap->subsection;
-        json += '"' + json_escape(section) + "\":{\"level\":" + std::to_string(snap->level) +
+        json += '"' + json_escape(section) +
+                "\":{\"level\":" + std::to_string(static_cast<int>(snap->level)) +
                 ",\"message\":\"" + json_escape(snap->message) +
-                "\",\"age_ms\":" + json_number(snap->age_ms) +
-                ",\"held\":" + (snap->held ? "true" : "false") + ",\"values\":{";
+                "\",\"age_ms\":" + json_number(snap->ms_since_last_logged) +
+                ",\"held\":" + (snap->is_repeat_of_earlier_message ? "true" : "false") +
+                ",\"values\":{";
         bool first_value = true;
         for (const auto &[key, value] : snap->values) {
             if (!first_value) json += ',';

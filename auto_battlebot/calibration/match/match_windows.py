@@ -1,43 +1,18 @@
-"""Match-driving window loader for the plant fit.
-
-Joins regenerated replay poses to the original transmitted commands for one NHRL
-recording, resamples both onto the SVO frame grid, and cuts open-loop scoring
-windows with `auto_battlebot.control.plant.make_windows`. The sibling of the jig loader
-in `jig_fit.py`: same window machinery, different excitation source (match
-driving instead of jig protocols).
-
-The join (docs/experiments/control_improvement/match_plant_fit_plan.md step 2):
-
-1. Replay mcap `/camera/frame_meta` carries `video_frame_index` and the raw
-   original-clock `image_stamp_ns` per tick, so the SVO frame index is the join
-   key and the grid at once. No timestamp matching against the SVO file is
-   needed; `image_stamp_ns` never went through the replay's stamp rebase.
-2. `/robot_markers` (ns `robot_bounds`) in the same replay mcap carries the
-   field-frame pose per tick. Ticks are associated to frame_meta by log order
-   (markers follow their frame_meta within 0.4 ms) and the association is
-   verified through the constant rebase offset between the marker header stamp
-   and `image_stamp_ns`.
-3. The original mcap `/diagnostics` `opentx_transmitter` `channels` entries are
-   the transmitted command, already on the original clock.
-
-Command normalization matches the jig fit so the stage A seed stays on one
-scale: channels divided by 1024 full scale, tank inverse mix with channel B
-inverted, angular negated (`drive_protocol.MixConfig` defaults, verified
-against this data: positive angular tracks positive yaw rate, positive linear
-tracks forward motion; join validation 2026-09-01).
-"""
+"""Match-driving window loader for the plant fit."""
 
 from __future__ import annotations
 
 import json
 import math
 from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import Path
 from typing import Any, Sequence
 
 import numpy as np
 
 from auto_battlebot.control.plant import WindowSet, concat_windows, make_windows
+from auto_battlebot.recording.diag_io import FRAME_IDS
 from auto_battlebot.recording.mcap_io import (
     decode_diagnostic_array,
     decode_scene_update,
@@ -45,35 +20,26 @@ from auto_battlebot.recording.mcap_io import (
     iter_messages,
 )
 
-OUR_ROBOT_MARKER_ID = 4  # FrameId enum index of OUR_ROBOT_1
-THEIR_ROBOT_MARKER_IDS = (6, 7, 8)
+OUR_ROBOT_MARKER_ID = FRAME_IDS.index("OUR_ROBOT_1")
+THEIR_ROBOT_MARKER_IDS = tuple(FRAME_IDS.index(f"THEIR_ROBOT_{i}") for i in (1, 2, 3))
 
-# The auto switch reads back 1024 when autonomy is enabled. Only then does the
-# radio mix the logged channels into what the robot receives; manual segments
-# are excluded from windows entirely (plan step 3).
 AUTO_SWITCH_VALUE = 1024.0
 
-# Full scale of the radio channel readback stream, same as
-# auto_battlebot.calibration.jig.drive_protocol.MixConfig.channel_scale.
-CHANNEL_SCALE = 2048.0  # (ch0 - ch1) spans 2 * 1024 at full stick
+CHANNEL_SCALE = 2048.0
 
-# Contact gates. A window overlapping any gated sample is dropped; contact
-# windows are not fit material (impact model later, not this fit).
-WALL_MARGIN_M = 0.10  # robot center this close to the occupancy hull counts as wall contact
-OPPONENT_DIST_M = 0.35  # center-to-center; below this the robots are plausibly touching
-# Finite-difference acceleration beyond what k_fwd/tau can produce means an
-# impact or a perception glitch. Stage A gives k_fwd/tau_lin_a ~ 33 m/s^2 and
-# k_ang/tau_ang_a ~ 182 rad/s^2; thresholds sit above those plus the
-# pose-noise floor of the 30 Hz double difference.
-LIN_ACCEL_LIMIT = 50.0  # m/s^2
-ANG_ACCEL_LIMIT = 400.0  # rad/s^2
+WALL_MARGIN_M = 0.10
+OPPONENT_DIST_M = 0.35
+LIN_ACCEL_LIMIT = 50.0
+ANG_ACCEL_LIMIT = 400.0
 
 MANEUVER_CLASSES = ("straight", "arc", "spin", "reversal", "stop", "mixed", "idle")
 
 
-# ---------------------------------------------------------------------------
-# Replay side: pose track keyed by SVO frame index
-# ---------------------------------------------------------------------------
+class RunRole(str, Enum):
+    FIT = "fit"
+    HOLDOUT = "holdout"
+    VALIDATION = "validation"
+    VIDEO = "video"
 
 
 @dataclass
@@ -81,16 +47,20 @@ class ReplayTrack:
     """Per-SVO-frame pose track from one replay mcap, on the original clock."""
 
     replay_path: Path
-    svo_index: np.ndarray  # (N,) int, strictly increasing, gaps where frames dropped
-    stamp_ns: np.ndarray  # (N,) original-clock image stamp
+    svo_index: np.ndarray
+    stamp_ns: np.ndarray
     x: np.ndarray
     y: np.ndarray
     theta: np.ndarray
-    live: np.ndarray  # bool, our robot detected fresh this frame
-    opp_x: np.ndarray  # nan when no opponent track this frame
+    our_live_fresh: np.ndarray
+    opp_x: np.ndarray
     opp_y: np.ndarray
     field_size: tuple[float, float] | None
-    rebase_offset_std_ns: float  # join self-check, see load_replay_track
+    rebase_offset_std_ns: float
+
+    def __post_init__(self) -> None:
+        if len(self.svo_index) > 1 and not np.all(np.diff(self.svo_index) > 0):
+            raise ValueError(f"{self.replay_path}: svo_index must be strictly increasing")
 
 
 def _quat_yaw(qx: float, qy: float, qz: float, qw: float) -> float:
@@ -145,7 +115,7 @@ def _load_marker_poses(
                 continue
             pose = entity.cubes[0].pose
             if entity.index == OUR_ROBOT_MARKER_ID:
-                yaw = _quat_yaw(*pose.orientation)
+                yaw = _quat_yaw(*pose.orientation_xyzw)
                 ours[tick] = (
                     float(pose.position[0]),
                     float(pose.position[1]),
@@ -169,15 +139,7 @@ def _wider_field(current: tuple[float, float] | None, points: Any) -> tuple[floa
 
 
 def load_replay_track(replay_path: Path | str) -> ReplayTrack:
-    """Extract the our-robot pose per SVO frame from a replay mcap.
-
-    Ticks are associated to `/camera/frame_meta` by log order: within one tick
-    the publisher writes frame_meta first, then markers and diagnostics, and
-    the next frame_meta is a frame interval away. The association is then
-    verified via the stamp rebase: marker header stamp minus the frame's
-    `image_stamp_ns` must be one constant across the run (the replay clock
-    offset). A drifting offset means the association slipped a tick.
-    """
+    """Extract the our-robot pose per SVO frame from a replay mcap."""
     replay_path = Path(replay_path)
     metas = _load_frame_meta(replay_path)
     meta_log = np.array([m[0] for m in metas], dtype=np.int64)
@@ -212,7 +174,7 @@ def load_replay_track(replay_path: Path | str) -> ReplayTrack:
     order = np.argsort(svo_indices)
     offset_arr = np.array(offsets, dtype=np.int64)
     offset_std = float(offset_arr.std()) if len(offset_arr) else float("nan")
-    if len(offset_arr) and offset_std > 1e6:  # 1 ms; measured 100 ns on clean runs
+    if len(offset_arr) and offset_std > 1e6:
         raise ValueError(
             f"{replay_path}: marker-to-frame association drifted "
             f"(rebase offset std {offset_std / 1e6:.2f} ms); the join is not trustworthy"
@@ -228,7 +190,7 @@ def load_replay_track(replay_path: Path | str) -> ReplayTrack:
         x=_col(2),
         y=_col(3),
         theta=_col(4),
-        live=_col(5, bool),
+        our_live_fresh=_col(5, bool),
         opp_x=_col(6),
         opp_y=_col(7),
         field_size=field_size,
@@ -236,29 +198,18 @@ def load_replay_track(replay_path: Path | str) -> ReplayTrack:
     )
 
 
-# ---------------------------------------------------------------------------
-# Original side: transmitted commands
-# ---------------------------------------------------------------------------
-
-
 @dataclass
 class CommandLog:
     """Transmitted commands from the original mcap, on the original clock."""
 
-    t_ns: np.ndarray  # (M,) log time of each channels entry
-    lin: np.ndarray  # normalized, jig convention
+    t_ns: np.ndarray
+    lin: np.ndarray
     ang: np.ndarray
-    auto: np.ndarray  # bool, auto switch up (forward-filled; latched physical state)
+    auto_switch_latched: np.ndarray
 
 
 def load_commands(original_path: Path | str) -> CommandLog:
-    """Decode the `opentx_transmitter` channel readback into body commands.
-
-    lin = (ch0 - ch1) / 2048, ang = -(ch0 + ch1) / 2048: the tank inverse mix
-    with channel B inverted and angular negated, exactly
-    `drive_protocol.MixConfig.from_channels` at readback scale 1024. Entries
-    are logged on change; consumers zero-order hold between entries.
-    """
+    """Decode the `opentx_transmitter` channel readback into body commands."""
     t_ns: list[int] = []
     lin: list[float] = []
     ang: list[float] = []
@@ -285,40 +236,30 @@ def load_commands(original_path: Path | str) -> CommandLog:
         t_ns=np.array(t_ns, dtype=np.int64),
         lin=np.array(lin),
         ang=np.array(ang),
-        auto=np.array(auto, dtype=bool),
+        auto_switch_latched=np.array(auto, dtype=bool),
     )
-
-
-# ---------------------------------------------------------------------------
-# Grid assembly
-# ---------------------------------------------------------------------------
 
 
 @dataclass
 class MatchRun:
-    """One recording resampled onto its SVO frame grid, jig-Run-shaped.
-
-    The grid index is the SVO frame index shifted to zero, so the grid is exact
-    by construction: no accumulated drift, and a dropped exporter frame is a
-    hole in `pose_valid` rather than a timing error.
-    """
+    """One recording resampled onto its SVO frame grid, jig-Run-shaped."""
 
     name: str
     recording: str
-    role: str  # "fit" or "holdout" or "validation"
-    t: np.ndarray  # seconds from grid start, uniform
+    role: RunRole
+    t: np.ndarray
     dt: float
-    t0_ns: int  # original-clock stamp of grid index 0
+    t0_ns: int
     x: np.ndarray
     y: np.ndarray
     theta: np.ndarray
-    v: np.ndarray  # body forward speed, signed, finite-differenced from pose
-    w: np.ndarray  # yaw rate
+    v_body_mps: np.ndarray
+    yaw_rate_radps: np.ndarray
     cmd_lin: np.ndarray
     cmd_ang: np.ndarray
-    valid: np.ndarray  # bool, usable for windows (pose + auto + command + no contact)
-    contact: np.ndarray  # bool, gated by wall/opponent/accel (subset of ~valid)
-    auto: np.ndarray  # bool
+    valid: np.ndarray
+    contact: np.ndarray
+    auto: np.ndarray
 
     def stamp_of(self, index: int | np.ndarray) -> np.ndarray:
         """Original-clock nanosecond stamp of a grid index."""
@@ -326,22 +267,11 @@ class MatchRun:
 
 
 def _fill_grid(track: ReplayTrack) -> tuple[np.ndarray, dict[str, np.ndarray], float, int]:
-    """Place per-frame samples onto a uniform time grid.
-
-    The SVO frame index is NOT the grid: the original camera occasionally
-    missed a grab, so consecutive indices can sit two frame intervals apart
-    (the 17-42-20 recording has ~1% of intervals at 67 ms). Slots are assigned
-    by cumulative rounding of the stamp differences, so a missed grab leaves an
-    empty slot instead of shearing everything after it; per-frame jitter is
-    about a millisecond against a 16 ms rounding margin.
-    """
+    """Place per-frame samples onto a uniform time grid."""
     rel = (track.stamp_ns - track.stamp_ns[0]).astype(float)
     steps = np.diff(rel)
     dt0 = float(np.median(steps))
     slots = np.concatenate([[0], np.cumsum(np.maximum(1, np.round(steps / dt0).astype(int)))])
-    # Refine dt by least squares of stamp against slot, centered so the fit is
-    # well conditioned, then re-assign. One pass converges: the refinement is
-    # well under the rounding margin.
     slope, intercept = np.polyfit(slots.astype(float), rel, 1)
     slots = np.concatenate([[0], np.cumsum(np.maximum(1, np.round(steps / slope).astype(int)))])
     slope, intercept = np.polyfit(slots.astype(float), rel, 1)
@@ -367,68 +297,34 @@ def _fill_grid(track: ReplayTrack) -> tuple[np.ndarray, dict[str, np.ndarray], f
     ):
         grid[key][slots] = source
     present[slots] = True
-    live[slots] = track.live
+    live[slots] = track.our_live_fresh
     grid["present"] = present
     grid["live"] = live
     t = np.arange(size) * dt
     return t, grid, dt, t0_ns
 
 
-def build_match_run(
-    track: ReplayTrack,
-    commands: CommandLog,
-    *,
-    name: str,
-    role: str,
-) -> MatchRun:
-    """Resample one joined recording onto its frame grid and gate it."""
-    t, grid, dt, t0_ns = _fill_grid(track)
-    size = len(t)
-    stamps = (t0_ns + (t * 1e9)).astype(np.int64)
-
-    # Single-slot holes between two live frames are camera grab drops, not
-    # perception dropouts: the original pipeline missed ~25% of grabs on this
-    # data, so a strict continuity rule keeps no window at all. The pose is
-    # interpolated across exactly one missing slot (chord error under 6 mm at
-    # 1 m/s and 10 rad/s, below the per-frame pose noise); longer holes and
-    # true perception dropouts still split windows.
-    live = grid["live"]
-    hole = ~grid["present"]
-    hole[1:-1] &= grid["live"][:-2] & grid["live"][2:]
-    hole[0] = hole[-1] = False
-    for key in ("x", "y", "opp_x", "opp_y"):
-        grid[key][hole] = 0.5 * (np.roll(grid[key], 1)[hole] + np.roll(grid[key], -1)[hole])
-    theta_prev = np.roll(grid["theta"], 1)[hole]
-    theta_next = np.roll(grid["theta"], -1)[hole]
-    half_turn = (theta_next - theta_prev + np.pi) % (2.0 * np.pi) - np.pi
-    grid["theta"][hole] = theta_prev + 0.5 * half_turn
-    live = live.copy()
-    live[hole] = True
-    grid["live"] = live
-    grid["present"] = grid["present"] | hole
-
-    # Commands: zero-order hold of the change log at each grid stamp. Samples
-    # before the first entry or after the last have no known command.
+def hold_commands_on_grid(
+    commands: CommandLog, stamps: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Zero-order hold of the change log at each grid stamp, with no command outside its span."""
     j = np.searchsorted(commands.t_ns, stamps, side="right") - 1
     in_span = (j >= 0) & (stamps <= commands.t_ns[-1] + int(1e9))
     j = np.clip(j, 0, len(commands.t_ns) - 1)
-    cmd_lin = commands.lin[j]
-    cmd_ang = commands.ang[j]
-    auto = commands.auto[j] & in_span
+    return commands.lin[j], commands.ang[j], commands.auto_switch_latched[j] & in_span
 
-    usable = grid["live"]
 
-    # Velocities by central difference over live neighbors. A sample needs both
-    # neighbors live for the central form; edges of a live stretch fall back to
-    # one-sided, and isolated live samples get no velocity (and no window ever
-    # starts there, because the window span check needs a live run anyway).
-    x, y, theta = grid["x"], grid["y"], grid["theta"]
+def _wrapped(a: np.ndarray) -> np.ndarray:
+    return (a + np.pi) % (2.0 * np.pi) - np.pi
+
+
+def central_difference_velocity(
+    x: np.ndarray, y: np.ndarray, theta: np.ndarray, usable: np.ndarray, dt: float
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Body speed and yaw rate by central difference over live neighbors."""
+    size = len(x)
     v = np.full(size, np.nan)
     w = np.full(size, np.nan)
-
-    def _wrapped(a: np.ndarray) -> np.ndarray:
-        return (a + np.pi) % (2.0 * np.pi) - np.pi
-
     prev_ok = np.zeros(size, dtype=bool)
     next_ok = np.zeros(size, dtype=bool)
     prev_ok[1:] = usable[:-1]
@@ -449,12 +345,62 @@ def build_match_run(
             dy = y[sel + a] - y[sel + b]
             v[sel] = (dx * np.cos(theta[sel]) + dy * np.sin(theta[sel])) / dt
             w[sel] = _wrapped(theta[sel + a] - theta[sel + b]) / dt
+    return v, w, both
 
-    # Contact gates. Walls come from the pose occupancy hull, not the field
-    # marker: the field frame is not guaranteed centered, and the 17-42-24
-    # replay's single field detection reports a nonsense 2.6 x 0.8 m box. The
-    # robot bumps every wall over a match, so the occupancy extremes ARE the
-    # wall positions for the robot center.
+
+def gate_acceleration_spikes(
+    v: np.ndarray, w: np.ndarray, both: np.ndarray, dt: float
+) -> np.ndarray:
+    """Samples next to an acceleration no actuator can produce, the neighbors of each included."""
+    size = len(v)
+    lin_spike = np.zeros(size, dtype=bool)
+    ang_spike = np.zeros(size, dtype=bool)
+    idx = np.flatnonzero(both[:-1] & both[1:])
+    if len(idx):
+        lin_acc = np.abs(v[idx + 1] - v[idx]) / dt
+        ang_acc = np.abs(w[idx + 1] - w[idx]) / dt
+        lin_spike[idx] |= lin_acc > LIN_ACCEL_LIMIT
+        ang_spike[idx] |= ang_acc > ANG_ACCEL_LIMIT
+    spike = lin_spike | ang_spike
+    for shift in (-1, 1):
+        spike |= np.roll(lin_spike | ang_spike, shift)
+    return spike
+
+
+def build_match_run(
+    track: ReplayTrack,
+    commands: CommandLog,
+    *,
+    name: str,
+    role: RunRole,
+) -> MatchRun:
+    """Resample one joined recording onto its frame grid and gate it."""
+    t, grid, dt, t0_ns = _fill_grid(track)
+    size = len(t)
+    stamps = (t0_ns + (t * 1e9)).astype(np.int64)
+
+    live = grid["live"]
+    hole = ~grid["present"]
+    hole[1:-1] &= grid["live"][:-2] & grid["live"][2:]
+    hole[0] = hole[-1] = False
+    for key in ("x", "y", "opp_x", "opp_y"):
+        grid[key][hole] = 0.5 * (np.roll(grid[key], 1)[hole] + np.roll(grid[key], -1)[hole])
+    theta_prev = np.roll(grid["theta"], 1)[hole]
+    theta_next = np.roll(grid["theta"], -1)[hole]
+    half_turn = (theta_next - theta_prev + np.pi) % (2.0 * np.pi) - np.pi
+    grid["theta"][hole] = theta_prev + 0.5 * half_turn
+    live = live.copy()
+    live[hole] = True
+    grid["live"] = live
+    grid["present"] = grid["present"] | hole
+
+    cmd_lin, cmd_ang, auto = hold_commands_on_grid(commands, stamps)
+
+    usable = grid["live"]
+
+    x, y, theta = grid["x"], grid["y"], grid["theta"]
+    v, w, both = central_difference_velocity(x, y, theta, usable, dt)
+
     contact = np.zeros(size, dtype=bool)
     if np.count_nonzero(usable) > 100:
         x_lo, x_hi = np.nanpercentile(x[usable], [0.2, 99.8])
@@ -468,24 +414,7 @@ def build_match_run(
     opp_dist = np.hypot(grid["opp_x"] - x, grid["opp_y"] - y)
     contact |= usable & (opp_dist < OPPONENT_DIST_M)
 
-    # Acceleration spikes from consecutive live velocity samples. |dv/dt| past
-    # what the actuators can produce is an impact (or a perception glitch, e.g.
-    # a front/back keypoint flip); either way the samples around it are not
-    # open-loop plant response. The spike gates its neighbors too, because the
-    # difference stencil smears one bad pose across adjacent velocity samples.
-    dv_ok = both.copy()
-    lin_spike = np.zeros(size, dtype=bool)
-    ang_spike = np.zeros(size, dtype=bool)
-    idx = np.flatnonzero(dv_ok[:-1] & dv_ok[1:])
-    if len(idx):
-        lin_acc = np.abs(v[idx + 1] - v[idx]) / dt
-        ang_acc = np.abs(w[idx + 1] - w[idx]) / dt
-        lin_spike[idx] |= lin_acc > LIN_ACCEL_LIMIT
-        ang_spike[idx] |= ang_acc > ANG_ACCEL_LIMIT
-    spike = lin_spike | ang_spike
-    for shift in (-1, 1):
-        spike |= np.roll(lin_spike | ang_spike, shift)
-    contact |= spike
+    contact |= gate_acceleration_spikes(v, w, both, dt)
 
     valid = usable & auto & ~contact & np.isfinite(v) & np.isfinite(w)
 
@@ -499,8 +428,8 @@ def build_match_run(
         x=x,
         y=y,
         theta=theta,
-        v=v,
-        w=w,
+        v_body_mps=v,
+        yaw_rate_radps=w,
         cmd_lin=cmd_lin,
         cmd_ang=cmd_ang,
         valid=valid,
@@ -510,14 +439,10 @@ def build_match_run(
 
 
 def split_run(run: MatchRun, fraction: float) -> tuple[MatchRun, MatchRun]:
-    """Split a run at a time fraction into contiguous (head, tail) runs.
-
-    Contiguous, not random: the holdout must not interleave the training data
-    or the two sets share every slow-varying condition (battery, floor spot).
-    """
+    """Split a run at a time fraction into contiguous (head, tail) runs."""
     cut = int(len(run.t) * fraction)
 
-    def _piece(sl: slice, role: str, tag: str) -> MatchRun:
+    def _piece(sl: slice, role: RunRole, tag: str) -> MatchRun:
         start = sl.start or 0
         return MatchRun(
             name=f"{run.name}[{tag}]",
@@ -529,8 +454,8 @@ def split_run(run: MatchRun, fraction: float) -> tuple[MatchRun, MatchRun]:
             x=run.x[sl],
             y=run.y[sl],
             theta=run.theta[sl],
-            v=run.v[sl],
-            w=run.w[sl],
+            v_body_mps=run.v_body_mps[sl],
+            yaw_rate_radps=run.yaw_rate_radps[sl],
             cmd_lin=run.cmd_lin[sl],
             cmd_ang=run.cmd_ang[sl],
             valid=run.valid[sl],
@@ -538,12 +463,9 @@ def split_run(run: MatchRun, fraction: float) -> tuple[MatchRun, MatchRun]:
             auto=run.auto[sl],
         )
 
-    return _piece(slice(0, cut), "fit", "train"), _piece(slice(cut, None), "holdout", "holdout")
-
-
-# ---------------------------------------------------------------------------
-# Windows
-# ---------------------------------------------------------------------------
+    return _piece(slice(0, cut), RunRole.FIT, "train"), _piece(
+        slice(cut, None), RunRole.HOLDOUT, "holdout"
+    )
 
 
 @dataclass
@@ -551,13 +473,13 @@ class MatchWindows:
     """A WindowSet plus the per-window metadata the match analysis needs."""
 
     windows: WindowSet
-    run_index: np.ndarray  # (W,) index into the runs list passed to build
+    run_index: np.ndarray
     runs: list[MatchRun] = field(repr=False, default_factory=list)
 
     def start_stamps_ns(self) -> np.ndarray:
         """Original-clock stamp of each window start."""
-        out = np.empty(len(self.windows.starts), dtype=np.int64)
-        for i, (run_i, start) in enumerate(zip(self.run_index, self.windows.starts)):
+        out = np.empty(len(self.windows.start_indices), dtype=np.int64)
+        for i, (run_i, start) in enumerate(zip(self.run_index, self.windows.start_indices)):
             out[i] = self.runs[run_i].stamp_of(int(start))
         return out
 
@@ -600,11 +522,7 @@ def build_match_windows(
     max_windows: int,
     drop_stamps_ns: Sequence[tuple[int, int]] = (),
 ) -> MatchWindows | None:
-    """Cut windows from every run and stack them, mirroring jig build_windows.
-
-    `drop_stamps_ns` carries (start, end) original-clock spans to exclude, which
-    is how the radio-dropout gate removes flagged windows before the final fit.
-    """
+    """Cut windows from every run and stack them."""
     sets = []
     run_indices = []
     for index, run in enumerate(runs):
@@ -619,8 +537,8 @@ def build_match_windows(
             continue
         ws = make_windows(
             run.t,
-            run.v,
-            run.w,
+            run.v_body_mps,
+            run.yaw_rate_radps,
             run.theta,
             run.x,
             run.y,
@@ -641,5 +559,5 @@ def build_match_windows(
     combined = concat_windows(sets)
     if max_windows > 0 and combined.count() > max_windows:
         combined = combined.subsample(max_windows)
-    assert combined.origin is not None
-    return MatchWindows(windows=combined, run_index=combined.origin, runs=list(runs))
+    assert combined.origin_run_index is not None
+    return MatchWindows(windows=combined, run_index=combined.origin_run_index, runs=list(runs))

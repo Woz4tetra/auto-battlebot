@@ -5,13 +5,14 @@
 #include <limits>
 #include <vector>
 
+#include "transform_utils.hpp"
+
 namespace auto_battlebot {
 namespace {
 Eigen::Vector3d to_eigen(const cv::Vec3d &vector) {
     return Eigen::Vector3d(vector[0], vector[1], vector[2]);
 }
 
-/** Rotation whose first two columns are the given field axes in camera coordinates. */
 Eigen::Matrix3d rotation_from_axes(const Eigen::Vector3d &x_axis, const Eigen::Vector3d &y_axis) {
     Eigen::Matrix3d rotation;
     rotation.col(0) = x_axis;
@@ -27,7 +28,6 @@ Eigen::Matrix4d to_transform(const Eigen::Matrix3d &rotation, const Eigen::Vecto
     return transform;
 }
 
-/** Twice the signed area of a quad, so only its sign is used: which way it winds. */
 double signed_area(const std::array<cv::Point2d, 4> &quad) {
     double total = 0.0;
     for (size_t i = 0; i < 4; ++i) {
@@ -38,7 +38,6 @@ double signed_area(const std::array<cv::Point2d, 4> &quad) {
     return total;
 }
 
-/** Mean distance from each projected corner to the fitted line of every supported side. */
 double line_residual(const std::array<cv::Point2d, 4> &projected,
                      const std::array<cv::Vec3d, 4> &lines,
                      const std::array<bool, 4> &side_supported) {
@@ -57,6 +56,16 @@ double line_residual(const std::array<cv::Point2d, 4> &projected,
     }
     return count == 0 ? 0.0 : total / count;
 }
+
+void put_field_in_front_of_camera(Eigen::Vector3d &r1, Eigen::Vector3d &r2,
+                                  Eigen::Vector3d &translation) {
+    if (translation.z() < 0.0) {
+        r1 = -r1;
+        r2 = -r2;
+        translation = -translation;
+    }
+}
+
 }  // namespace
 
 bool intrinsics_to_eigen(const cv::Mat &intrinsics, Eigen::Matrix3d &out) {
@@ -76,7 +85,6 @@ bool intrinsics_to_eigen(const cv::Mat &intrinsics, Eigen::Matrix3d &out) {
 std::array<cv::Point2d, 4> field_object_corners(double size_x, double size_y) {
     const double half_x = size_x / 2.0;
     const double half_y = size_y / 2.0;
-    // Same winding as FieldOutline::corners. Image y grows downward, so -y is the top of frame.
     return {cv::Point2d(-half_x, -half_y), cv::Point2d(-half_x, half_y),
             cv::Point2d(half_x, half_y), cv::Point2d(half_x, -half_y)};
 }
@@ -105,9 +113,6 @@ FieldPoseResult pose_from_corners(const std::array<cv::Point2d, 4> &image_corner
     std::vector<cv::Point2d> object_points(object.begin(), object.end());
     std::vector<cv::Point2d> image_points(image_corners.begin(), image_corners.end());
 
-    // Method 0 is the exact four-point solve. Corners outside the sensor are fine here: nothing
-    // in findHomography requires them to land on the image, and at a cage mount the near mat
-    // corners never do.
     const cv::Mat homography_cv = cv::findHomography(object_points, image_points, 0);
     if (homography_cv.empty()) {
         result.failure = "findHomography failed";
@@ -121,19 +126,12 @@ FieldPoseResult pose_from_corners(const std::array<cv::Point2d, 4> &image_corner
     }
 
     const Eigen::Matrix3d h = intrinsics.inverse() * homography;
-    // One scale for both rotation columns; averaging the two norms is less sensitive to corner
-    // noise than trusting either alone.
     const double scale = 2.0 / (h.col(0).norm() + h.col(1).norm());
     Eigen::Vector3d r1 = h.col(0) * scale;
     Eigen::Vector3d r2 = h.col(1) * scale;
     Eigen::Vector3d translation = h.col(2) * scale;
-    if (translation.z() < 0.0) {  // the field must sit in front of the camera
-        r1 = -r1;
-        r2 = -r2;
-        translation = -translation;
-    }
+    put_field_in_front_of_camera(r1, r2, translation);
 
-    // The measured corners never satisfy the orthonormality constraint exactly.
     Eigen::Matrix3d raw = rotation_from_axes(r1, r2);
     Eigen::JacobiSVD<Eigen::Matrix3d> svd(raw, Eigen::ComputeFullU | Eigen::ComputeFullV);
     Eigen::Matrix3d rotation = svd.matrixU() * svd.matrixV().transpose();
@@ -176,36 +174,29 @@ FieldPoseResult pose_from_three_lines(const std::array<cv::Vec3d, 4> &lines,
         return result;
     }
 
-    // The two sides opposite each other are the pair that survives whichever side is missing.
-    // `between` is the third, running from one to the other.
-    const size_t first = (missing + 1) % 4;
-    const size_t between = (missing + 2) % 4;
-    const size_t second = (missing + 3) % 4;
+    const size_t pair_first = (missing + 1) % 4;
+    const size_t middle_side = (missing + 2) % 4;
+    const size_t pair_second = (missing + 3) % 4;
 
     const auto object = field_object_corners(size_x, size_y);
     const auto direction_of = [&object](size_t side) {
         const cv::Point2d delta = object[(side + 1) % 4] - object[side];
         return cv::Point2d(delta.x, delta.y) * (1.0 / cv::norm(delta));
     };
-    const cv::Point2d along_pair = direction_of(first);
-    const cv::Point2d along_between = direction_of(between);
+    const cv::Point2d along_pair = direction_of(pair_first);
+    const cv::Point2d along_between = direction_of(middle_side);
 
     const Eigen::Matrix3d intrinsics_inverse = intrinsics.inverse();
 
-    // The two opposite sides are parallel in the world, so they meet at the vanishing point of
-    // their shared direction. Homogeneous throughout, so a camera looking square-on, where that
-    // point runs off to infinity, needs no special case.
     const Eigen::Vector3d vanishing =
-        intrinsics_inverse * to_eigen(lines[first].cross(lines[second]));
+        intrinsics_inverse * to_eigen(lines[pair_first].cross(lines[pair_second]));
     if (vanishing.norm() < 1e-12) {
         result.failure = "opposite field sides are coincident";
         return result;
     }
     const Eigen::Vector3d pair_axis = vanishing.normalized();
 
-    // Every point on the third side backprojects into a plane with this normal, and that side's
-    // own vanishing point lies on it, so the remaining field axis is perpendicular to both.
-    const Eigen::Vector3d between_plane = intrinsics.transpose() * to_eigen(lines[between]);
+    const Eigen::Vector3d between_plane = intrinsics.transpose() * to_eigen(lines[middle_side]);
     const Eigen::Vector3d between_axis_raw = between_plane.cross(pair_axis);
     if (between_axis_raw.norm() < 1e-12) {
         result.failure = "field sides are degenerate in the image";
@@ -213,8 +204,7 @@ FieldPoseResult pose_from_three_lines(const std::array<cv::Vec3d, 4> &lines,
     }
     const Eigen::Vector3d between_axis = between_axis_raw.normalized();
 
-    // The two corners the third side still has. Both are finite: they are the ones inside frame.
-    const auto finite_corner = [&](size_t left, size_t right, Eigen::Vector3d &out) {
+    const auto finite_corner_in_camera = [&](size_t left, size_t right, Eigen::Vector3d &out) {
         const cv::Vec3d point = lines[left].cross(lines[right]);
         if (std::abs(point[2]) < 1e-9) {
             return false;
@@ -224,19 +214,15 @@ FieldPoseResult pose_from_three_lines(const std::array<cv::Vec3d, 4> &lines,
     };
     Eigen::Vector3d ray_near;
     Eigen::Vector3d ray_far;
-    if (!finite_corner(first, between, ray_near) || !finite_corner(between, second, ray_far)) {
+    if (!finite_corner_in_camera(pair_first, middle_side, ray_near) ||
+        !finite_corner_in_camera(middle_side, pair_second, ray_far)) {
         result.failure = "field side intersections are at infinity";
         return result;
     }
-    // Corner i sits between sides i-1 and i, so these are corners `between` and `second`.
-    const cv::Point2d object_near = object[between];
-    const cv::Point2d object_far = object[second];
+    const cv::Point2d object_near = object[middle_side];
+    const cv::Point2d object_far = object[pair_second];
     const cv::Point2d object_span = object_far - object_near;
 
-    // A rectangle mirrored about either of its own axes is the same rectangle, so a mirrored
-    // field frame reprojects all three lines exactly and the residual cannot tell it from the
-    // right answer. It does reverse the winding of the projected quad, and the outline's winding
-    // is fixed, so that is the discriminator.
     const double observed_winding = signed_area(observed_corners);
 
     double best_residual = std::numeric_limits<double>::max();
@@ -244,15 +230,11 @@ FieldPoseResult pose_from_three_lines(const std::array<cv::Vec3d, 4> &lines,
         for (const double between_sign : {1.0, -1.0}) {
             const Eigen::Vector3d axis_pair = pair_sign * pair_axis;
             const Eigen::Vector3d axis_between = between_sign * between_axis;
-            // The two field axes are an orthonormal basis, so the camera-frame image of field
-            // +x is its component along each.
             const Eigen::Vector3d field_x =
                 along_pair.x * axis_pair + along_between.x * axis_between;
             const Eigen::Vector3d field_y =
                 along_pair.y * axis_pair + along_between.y * axis_between;
 
-            // The two corners are a known distance apart along the third side, which is what
-            // fixes the scale a homography would have taken from four corners.
             const Eigen::Vector3d span = object_span.x * field_x + object_span.y * field_y;
             Eigen::Matrix<double, 3, 2> basis;
             basis.col(0) = -ray_near;
@@ -297,21 +279,9 @@ Eigen::Matrix4d align_field_x_with_camera_x(const Eigen::Matrix4d &tf_camera_fro
     if (normal.z() < 0.0) {
         normal = -normal;
     }
-    // The camera's axes tipped onto the field plane by the smallest rotation, as
-    // PointCloudFieldFilter::transform_from_plane builds them. Rodrigues written out by hand:
-    // Eigen's FromTwoVectors trips GCC 13's -Werror=maybe-uninitialized through its SVD fallback
-    // (same as foxglove_adapters/scene.cpp). That fallback only runs when the normal is exactly
-    // antiparallel to -z, where it leaves +x where it is.
-    const Eigen::Vector3d from(0.0, 0.0, -1.0);
-    const Eigen::Vector3d axis = from.cross(normal);
-    const double cos_angle = from.dot(normal);
-    const Eigen::Vector3d unit_x = Eigen::Vector3d::UnitX();
     const Eigen::Vector3d plane_x =
-        cos_angle < -1.0 + 1e-12 ? unit_x
-                                 : Eigen::Vector3d(unit_x * cos_angle + axis.cross(unit_x) +
-                                                   axis * axis.dot(unit_x) / (1.0 + cos_angle));
+        rotation_between(Eigen::Vector3d(0.0, 0.0, -1.0), normal) * Eigen::Vector3d::UnitX();
 
-    // A quarter turn swaps which edge carries size_x, so only a square mat can take one.
     const int step = std::abs(size_x - size_y) < 1e-9 ? 1 : 2;
     Eigen::Matrix3d best = rotation;
     double best_dot = -std::numeric_limits<double>::max();

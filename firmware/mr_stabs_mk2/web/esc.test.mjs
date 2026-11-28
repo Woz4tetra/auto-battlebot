@@ -1,6 +1,3 @@
-// esc.js against the pages read from Mr Stabs Mk2's ESCs. Run with `node --test` (pytest runs it
-// too, from tests/python/test_blheli32.py). The expected values are the ones the Python tests
-// check, so the page and the CLI decode the same.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -21,7 +18,6 @@ const capture = (esc, addr = "f800") =>
       path.join(here, "../../blheli/captures", `mr_stabs_mk2_esc${esc}_${addr}_2026-10-23.bin`),
     ),
   );
-// Reads a zip on stdin with Python's zipfile (which checks every CRC) and prints each entry.
 const PY_UNZIP = `
 import io, sys, zipfile
 z = zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read()))
@@ -31,7 +27,6 @@ for i in z.infolist():
 `;
 const diff = (a, b) => [...a.keys()].filter((i) => a[i] !== b[i]);
 
-// What BLHeliSuite32xl showed for ESC 1 after Read Setup on 2026-10-23.
 const BLHELISUITE_ESC1 = {
   direction: 3,
   rampup_power: 100,
@@ -97,7 +92,6 @@ test("encode changes only the field bytes", () => {
   const after = layout.encode(before, { demag_compensation: 4, beacon_delay: 1200 });
   assert.deepEqual(diff(before, after), [7, 22, 23]);
   assert.equal(layout.decode(after).beacon_delay, 1200);
-  // BLHeliSuite's own Write Setup with PWM low 16 / high 48 changed bytes 5 and 34 only.
   const pwm = layout.encode(before, { pwm_frequency_low: 16, pwm_frequency_high: 48 });
   assert.deepEqual(diff(before, pwm), [5, 34]);
 });
@@ -122,6 +116,56 @@ test("encode rejects what layout.py rejects", () => {
   const wrong = Uint8Array.from(payload);
   wrong[2] = 47;
   assert.throws(() => layout.decode(wrong), Blheli.LayoutError);
+});
+
+test("direction warnings flag non-3D values and a match with the other ESC", () => {
+  const a = Blheli.decodePage(capture(1));
+  const b = Blheli.decodePage(capture(2));
+  const dir = layout.byKey.direction;
+  const toNon3d = layout.encode(a, { direction: 1 });
+  assert.equal(layout.read(dir, toNon3d), 1);
+  assert.equal(Blheli.directionWarnings(layout, toNon3d, [dir], b).length, 1);
+  assert.match(Blheli.directionWarnings(layout, toNon3d, [dir], b)[0], /bidirectional 3D/);
+  const matching = layout.encode(a, { direction: layout.read(dir, b) });
+  const warnings = Blheli.directionWarnings(layout, matching, [dir], b);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /matches the other ESC/);
+  assert.deepEqual(Blheli.directionWarnings(layout, toNon3d, [], b), []);
+});
+
+test("a backup is saved before the first write reaches the ESC", async () => {
+  const esc = new FakeEsc();
+  const client = new Blheli.Client((f) => esc.transact(f));
+  const held = await client.readEsc(0);
+  const edited = layout.encode(held.payload, { startup_beep_volume: 200 });
+  const writesWhenSaved = [];
+  await client.writeEscAfterBackup(0, layout, edited, held, (name, doc) =>
+    writesWhenSaved.push([name, doc.esc, esc.writes.length]),
+  );
+  assert.equal(writesWhenSaved.length, 1);
+  assert.match(writesWhenSaved[0][0], /^esc0_before_write/);
+  assert.equal(writesWhenSaved[0][1], 0);
+  assert.equal(writesWhenSaved[0][2], 0);
+  assert.equal(esc.writes.length, 1);
+});
+
+test("cross-field rules reject the throttle and PWM orderings layout.py rejects", () => {
+  const payload = Blheli.decodePage(capture(1));
+  const rejected = [
+    { min_throttle: 1600 },
+    { center_throttle: 900 },
+    { max_throttle: 1400 },
+    { pwm_frequency_low: 40 },
+    { pwm_frequency_high: 12 },
+  ];
+  for (const changes of rejected) {
+    assert.throws(
+      () => layout.encode(payload, changes),
+      Blheli.LayoutError,
+      JSON.stringify(changes),
+    );
+  }
+  assert.deepEqual(layout.crossErrors(payload), []);
 });
 
 test("every editable field round trips at its limits and options", () => {
@@ -165,13 +209,10 @@ test("name is space padded", () => {
 });
 
 test("request framing matches fourway.py", () => {
-  // build_request(0x3A, 0xF800, b"\x00")
   assert.equal(Blheli.hex(Blheli.buildRequest(0x3a, 0xf800, [0])), "2f3af800010093f4");
   assert.equal(Blheli.crc16xmodem(new TextEncoder().encode("123456789")), 0x31c3);
 });
 
-// Answers 4-way frames like the robot's relay and an ESC, from the captured ESC 1 pages. Every
-// read re-encrypts with fresh nonces, as the ESC does.
 class FakeEsc {
   constructor({ dropWrites = false } = {}) {
     this.settings = Blheli.decodePage(capture(1));

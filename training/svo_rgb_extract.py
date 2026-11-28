@@ -1,20 +1,4 @@
-"""Extract left/right RGB video from a ZED ``.svo2`` recording without the ZED SDK.
-
-A ``.svo2`` file is an MCAP container holding H.264-encoded side-by-side stereo
-frames on the ``<camera>/side_by_side`` topic. Each message is one access unit:
-an 8-byte length prefix followed by an Annex-B H.264 stream. This script reads
-those frames with the ``mcap`` library, crops the requested eye, and pipes the
-raw H.264 straight into ffmpeg to write an MP4. No ``pyzed`` / CUDA required.
-
-Depth is NOT available through this path. The ZED SDK computes depth from the
-stereo pair on the device and it is not stored in the recording; use the SDK
-(``svo_export.py``) if you need the depth channel.
-
-Usage:
-    python training/svo_rgb_extract.py recording.svo2                 # left eye
-    python training/svo_rgb_extract.py recording.svo2 --channel 1     # right eye
-    python training/svo_rgb_extract.py a.svo2 b.svo2 --output out.mp4
-"""
+"""Extract left/right RGB video from a ZED ``.svo2`` recording without the ZED SDK."""
 
 from __future__ import annotations
 
@@ -28,18 +12,9 @@ from auto_battlebot.recording.svo2 import find_side_by_side_topic, iter_access_u
 _EYES = {0: "left", 1: "right"}
 
 
-def convert_svo_file(svo_file: Path, channel: int, output: Path, crf: int, preset: str) -> None:
-    """Decode one eye of a ``.svo2`` recording into an MP4 via ffmpeg."""
-    topic, total = find_side_by_side_topic(svo_file)
-    fps = sample_fps(svo_file, topic)
-
-    # crop the requested half of the side-by-side frame using intrinsic width.
+def ffmpeg_command(fps: float, channel: int, output: Path, crf: int, preset: str) -> list[str]:
+    """ffmpeg argv that decodes the raw side-by-side H.264 pipe and keeps one eye."""
     crop = "crop=iw/2:ih:0:0" if channel == 0 else "crop=iw/2:ih:iw/2:0"
-    # ZED uses intra-refresh (GDR) H.264 with periodic SPS/PPS and no IDR frames,
-    # so ffmpeg logs benign "pps_id out of range" / "Overread VUI" warnings on a
-    # few parameter sets. -err_detect ignore_err conceals them and keeps decoding;
-    # -r sets the timing the raw elementary stream lacks; -vsync cfr keeps every
-    # input frame at a constant rate.
     command = [
         "ffmpeg",
         "-hide_banner",
@@ -48,8 +23,6 @@ def convert_svo_file(svo_file: Path, channel: int, output: Path, crf: int, prese
         "-y",
         "-fflags",
         "+genpts",
-        "-err_detect",
-        "ignore_err",
         "-f",
         "h264",
         "-r",
@@ -70,6 +43,15 @@ def convert_svo_file(svo_file: Path, channel: int, output: Path, crf: int, prese
         "cfr",
         str(output),
     ]
+    return command
+
+
+def convert_svo_file(svo_file: Path, channel: int, output: Path, crf: int, preset: str) -> None:
+    """Decode one eye of a ``.svo2`` recording into an MP4 via ffmpeg."""
+    topic, total = find_side_by_side_topic(svo_file)
+    fps = sample_fps(svo_file, topic)
+
+    command = ffmpeg_command(fps, channel, output, crf, preset)
 
     print(f"Converting {svo_file} [{_EYES[channel]}] -> {output} ({fps:.2f} fps)")
     proc = subprocess.Popen(command, stdin=subprocess.PIPE)

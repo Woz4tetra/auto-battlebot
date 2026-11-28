@@ -1,23 +1,6 @@
-"""Run orchestration: scene loop, rendering, frame processing, and summary.
+"""Run orchestration: scene loop, rendering, frame processing, summary."""
 
-Order-of-operations invariants (do not reorder casually):
-
-1. ``bproc.init()`` -> devices and denoiser -> resolution -> samples ->
-   ``enable_depth_output`` before anything renders. Cycles keeps its persistent data
-   across the frames of one pass (BlenderProc's init turns it on), so the scene syncs once
-   per pass rather than once per frame.
-2. ``enable_segmentation_output`` only after all mesh objects exist, because it
-   assigns pass indices at call time; it is re-armed after every distractor
-   pool refresh for the same reason.
-3. Per scene: reset keyframes -> ground scale -> environment -> select/pose
-   robots -> pool refresh check -> place distractors -> lights -> material
-   jitter -> cameras -> render.
-4. The clean (distractor-free) second render runs after the main render, only
-   when obstructions are not ignored and distractors are active, and at one sample:
-   only its segmap is read.
-5. ``frame_set(local_idx)`` before per-frame keypoint projection: Blender's
-   ``world_to_camera_view`` reads the camera pose animated at that frame.
-"""
+import blenderproc as bproc
 
 import argparse
 import gc
@@ -26,9 +9,8 @@ import math
 import random
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
-import blenderproc as bproc
 import bpy
 import cv2
 import numpy as np
@@ -59,6 +41,7 @@ from synthgen.camera import (
     setup_scene_cameras,
 )
 from synthgen.configuration import (
+    ARENA_VENUE,
     ConfigError,
     RenderConfig,
     apply_damage_mode,
@@ -77,7 +60,7 @@ from synthgen.constants import (
     NHRL_ROBOT_CLASS_NAME,
     PROGRESS_LOG_SCENE_INTERVAL,
     SEG_FLOOR_CLASS_ID,
-    VIEW_PINHOLE,
+    View,
 )
 from synthgen.damage import DamageBudget, InstanceDamage
 from synthgen.damage_scene import CutterPool, apply_scene_damage, build_cutter_pool
@@ -175,15 +158,17 @@ class SceneState:
     active_distractors: list[DistractorInstance]
     cam_count: int
     house_bot: HouseBot | None = None
-    # Which arena the scene rendered in, for the manifest. "arena" is the HDRI half.
-    venue: str = "arena"
-    # One mount per camera pose, aligned by frame index. Empty for the HDRI half, whose
-    # cameras come off a sampled shell rather than a wall.
+    venue: str = ARENA_VENUE
     mounts: tuple[CageMount, ...] = ()
-    # One entry per instance damage was rolled for, damaged or not.
     damage: tuple[InstanceDamage, ...] = ()
-    # The cage's view, which keypoints are projected through. None for the HDRI half.
     lens: LensView | None = None
+
+    def __post_init__(self) -> None:
+        if self.mounts and len(self.mounts) != self.cam_count:
+            raise ValueError(
+                f"scene {self.scene_idx} has {len(self.mounts)} mounts for {self.cam_count} "
+                "cameras; mounts are empty or one per camera"
+            )
 
 
 @dataclass
@@ -195,20 +180,13 @@ class RenderResult:
 
 
 def build_annotation_scheme(cfg: RenderConfig) -> AnnotationScheme:
-    """Derive the class-id scheme from the config.
-
-    Raises:
-        ConfigError: In keypoint mode when a robot entry lacks ``class_id``.
-    """
+    """Derive the class-id scheme from the config."""
     is_segmentation = cfg.output.is_segmentation_mode
     seg_robot_class_ids, seg_label_names, next_seg_class_id = setup_segmentation_labels(
         cfg.robots, is_segmentation
     )
     assigner = DistractorClassIdAssigner(is_segmentation, next_seg_class_id)
 
-    # CAD (NHRL robot) distractors get keypoint annotations under a single
-    # generic class, but only in keypoint mode and only when a CAD distractor
-    # source is configured.
     nhrl_class_id: int | None = None
     house_bot_class_id: int | None = None
     if not is_segmentation:
@@ -223,7 +201,6 @@ def build_annotation_scheme(cfg: RenderConfig) -> AnnotationScheme:
         if cfg.distractors.has_cad_source():
             nhrl_class_id = next_class_id
             next_class_id += 1
-        # Only cage scenes contain a house bot, so the class exists only when they do.
         if any(cage.active for cage in cfg.cages):
             house_bot_class_id = next_class_id
 
@@ -239,7 +216,7 @@ def build_annotation_scheme(cfg: RenderConfig) -> AnnotationScheme:
 
 
 def _enable_segmentation() -> None:
-    """(Re-)arm BlenderProc's segmentation output for all current meshes."""
+    """Enable BlenderProc's segmentation output."""
     bproc.renderer.enable_segmentation_output(
         map_by=["category_id", "robot_instance_id"],
         default_values={"category_id": BACKGROUND_CATEGORY_ID, "robot_instance_id": 0},
@@ -266,22 +243,20 @@ def _write_keypoint_data_yml(
     )
 
 
+def _reset_manifest_for_fresh_run(layout: OutputLayout, start_index: int) -> None:
+    if start_index == 0 and layout.manifest_path.exists():
+        layout.manifest_path.unlink()
+
+
 def _append_manifest_row(
     layout: OutputLayout, scene: SceneState, frame_name: str, local_idx: int
 ) -> None:
-    """One JSON line per written frame: which arena, view, mount, and what was damaged.
-
-    This is what makes the damage arms a filter rather than a second render: a damage-off
-    arm keeps the frames whose every instance reports ``damage == 0``. The mount is here
-    too, so a frame can be traced back to the camera placement that produced it. The view
-    is the only record of which lens a frame went through once per-view runs are merged
-    into one directory; the HDRI half has no lens model and is always pinhole.
-    """
+    """One JSON line per written frame: which arena, view, mount, and what was damaged."""
     mount = scene.mounts[local_idx] if local_idx < len(scene.mounts) else None
     row = {
         "image": f"{frame_name}.jpg",
         "venue": scene.venue,
-        "view": VIEW_PINHOLE if scene.lens is None else scene.lens.view,
+        "view": View.PINHOLE if scene.lens is None else scene.lens.view,
         "scene": scene.scene_idx,
         "mount": None if mount is None else asdict(mount),
         "instances": [d.as_row() for d in scene.damage],
@@ -320,11 +295,7 @@ def _save_debug_frame(data: dict, layout: OutputLayout) -> None:
 
 
 def _warp_render_data(lens: LensView | None, data: dict) -> dict:
-    """*data* with every per-frame map warped from the render into *lens*'s view.
-
-    Colour warps bilinear; every other map at render resolution (category, instance, depth)
-    warps nearest, so ids and depths are never blended. Unwarped views pass through untouched.
-    """
+    """*data* with every per-frame map warped from the render into *lens*'s view."""
     if lens is None or not lens.warps:
         return data
     render_shape = (lens.render_size[1], lens.render_size[0])
@@ -344,12 +315,7 @@ def _warp_render_data(lens: LensView | None, data: dict) -> dict:
 def _render_clean_inst_seg_maps(
     inst_seg_maps: Any, active_distractors: list[DistractorInstance], lens: LensView | None
 ) -> Any:
-    """Render an occlusion-free instance segmentation pass with distractors hidden.
-
-    Only the segmap is read from this pass, so it renders under ``occlusion_pass``: one
-    sample and camera rays only. Distractors that ``clear_blocking_distractors`` already
-    hid stay hidden afterwards, which is why visibility is saved alongside the transform.
-    """
+    """Render an occlusion-free instance segmentation pass with distractors hidden."""
     if inst_seg_maps is None:
         return None
     if not active_distractors:
@@ -375,10 +341,15 @@ def _render_clean_inst_seg_maps(
     return clean_inst_seg_maps
 
 
+class BlurCategoryIds(NamedTuple):
+    robot_ids: set[int]
+    distractor_ids: set[int]
+
+
 def _compute_blur_category_ids(
     scene_robots: list[RobotInstance], active_distractors: list[DistractorInstance]
-) -> tuple[set[int], set[int]]:
-    """Collect blur-eligible category ids, split into (robot, distractor)."""
+) -> BlurCategoryIds:
+    """Collect blur-eligible category ids, split into robot and distractor."""
     robot_ids: set[int] = set()
     for robot in scene_robots:
         if robot.meshes:
@@ -389,23 +360,17 @@ def _compute_blur_category_ids(
             distractor_ids.add(int(distractor.meshes[0].blender_obj.get("category_id", -1)))
     robot_ids.discard(-1)
     distractor_ids.discard(-1)
-    # A category shared with a robot follows the robot blur probability.
     distractor_ids -= robot_ids
-    return robot_ids, distractor_ids
+    return BlurCategoryIds(robot_ids, distractor_ids)
 
 
 def _apply_frame_motion_blur(
     color_img: np.ndarray,
     cat_seg: np.ndarray,
-    blur_category_ids: tuple[set[int], set[int]],
+    blur_category_ids: BlurCategoryIds,
     cfg: RenderConfig,
 ) -> np.ndarray:
-    """Apply per-category motion blur to a rendered frame and return the result.
-
-    ``blur_category_ids`` is ``(robot_ids, distractor_ids)``; robots use the
-    ``[randomization]`` motion-blur probability and distractors use the
-    ``[distractors]`` one (falling back to the robot probability).
-    """
+    """Blur robot ids and distractor ids, each at its own configured probability."""
     robot_ids, distractor_ids = blur_category_ids
     robot_prob = cfg.randomization.motion_blur_probability
     dist_prob = (
@@ -448,8 +413,6 @@ def _extract_frame_annotations(
             int(v) for v in np.unique(cat_seg.squeeze()).tolist() if int(v) > BACKGROUND_CATEGORY_ID
         }
         annotated_category_ids: set[int] = set()
-        # Skip the (comparatively expensive) contour extraction for floor-only
-        # frames; decide_seg_frame reports them as SEG_FLOOR_ONLY regardless.
         if visible_category_ids != {SEG_FLOOR_CLASS_ID}:
             seg_annotations = segmentation_annotations_from_segmap(
                 cat_seg, img_w, img_h, min_bbox_dim=cfg.output.segmentation_min_bbox_dim
@@ -535,11 +498,7 @@ def _process_scene_frames(
     stats: RunStats,
     start_global_idx: int,
 ) -> int:
-    """Extract annotations, apply motion blur, and write images+labels.
-
-    Returns:
-        The number of frames written.
-    """
+    """Extract annotations, apply motion blur, and write images and labels."""
     colors = data["colors"]
     cat_seg_maps = data.get("category_id_segmaps", data.get("segmap"))
     if cat_seg_maps is None:
@@ -554,12 +513,7 @@ def _process_scene_frames(
 
         color_img = colors[local_idx]
         cat_seg = cat_seg_maps[local_idx]
-        # An absent instance pass may surface as None or an empty list.
-        inst_seg = (
-            inst_seg_maps[local_idx]
-            if inst_seg_maps is not None and len(inst_seg_maps) > 0
-            else None
-        )
+        inst_seg = _map_or_none_when_pass_absent(inst_seg_maps, local_idx)
         clean_inst_seg = clean_inst_seg_maps[local_idx] if clean_inst_seg_maps is not None else None
         depth_map = depth_maps[local_idx]
 
@@ -613,15 +567,11 @@ def _process_scene_frames(
 
 def _arrange_environment(cfg: RenderConfig, assets: SceneAssets, cage: CageStage | None) -> float:
     """Set up the floor, world and lighting for one scene; returns its arena radius."""
-    # Every cage the scene is not using goes away first. Two cages share the world origin, so
-    # leaving one showing puts its mat coplanar with the other's and its light rig on top of
-    # the other's: the floor renders as both textures blended and washed out.
     for stage in assets.cages:
         if stage is not cage:
             stage.deactivate()
 
     if cage is not None:
-        # The mat is the floor, the cage rig is the lighting, and the arena is the mat.
         cage.activate(assets.lights)
         set_ground_visible(assets.ground, False)
         return cage.arena_radius
@@ -633,6 +583,13 @@ def _arrange_environment(cfg: RenderConfig, assets: SceneAssets, cage: CageStage
     return random.uniform(*cfg.scene.arena_radius_range)
 
 
+class ScenePoses(NamedTuple):
+    poses: list[np.ndarray]
+    cam_count: int
+    fallback_count: int
+    mounts: tuple[CageMount, ...]
+
+
 def _scene_camera_poses(
     cfg: RenderConfig,
     cage: CageStage | None,
@@ -641,12 +598,8 @@ def _scene_camera_poses(
     active_distractors: list[DistractorInstance],
     remaining: int,
     scene_idx: int,
-) -> tuple[list[np.ndarray], int, int, tuple[CageMount, ...]]:
-    """Camera poses for one scene: sampled cage mounts, or the shell around the robots.
-
-    The mounts come back alongside the poses, aligned by frame index, so the manifest can
-    record which placement produced each frame. The HDRI half has none.
-    """
+) -> ScenePoses:
+    """Camera poses for one scene: sampled cage mounts, or the shell around the robots."""
     if cage is None:
         cam_poses, cam_count, fallback_count = setup_scene_cameras(
             scene_robots,
@@ -657,16 +610,15 @@ def _scene_camera_poses(
             robot_positions,
             cfg.output.ignore_obstructions,
         )
-        return cam_poses, cam_count, fallback_count, ()
+        return ScenePoses(cam_poses, cam_count, fallback_count, ())
     cam_count = min(cfg.output.images_per_scene, remaining)
     cam_poses, mounts, fallback_count = cage.sample_camera_poses(
         cam_count, robot_centroid(robot_positions)
     )
     logger.debug("%s: cage mounts %s", fmt_ctx(scene_idx), mounts)
     if not cfg.output.ignore_obstructions:
-        # This moves blocking distractors, never the poses, so mounts stay aligned.
         clear_poses_blocking_keypoints(cam_poses, scene_robots, active_distractors)
-    return cam_poses, cam_count, fallback_count, tuple(mounts)
+    return ScenePoses(cam_poses, cam_count, fallback_count, tuple(mounts))
 
 
 def _stage_cameras(
@@ -701,7 +653,6 @@ def render_scene(
     """Arrange, render, and write one scene."""
     bproc.utility.reset_keyframes()
 
-    # -- Per-scene randomized dimensions --
     arena_radius = _arrange_environment(cfg, assets, cage)
 
     scene_robots = select_and_show_robots(assets.robots, cfg.scene.max_robots_per_scene)
@@ -725,15 +676,8 @@ def render_scene(
         randomize_lights(assets.lights, cfg.randomization)
 
     for robot in scene_robots:
-        jitter_materials(
-            robot.meshes, cfg.randomization.roughness_jitter, cfg.randomization.hue_jitter_degrees
-        )
+        jitter_materials(robot.meshes, cfg.randomization.roughness_jitter)
 
-    # -- Battle damage, before anything renders --
-    # Damage goes on after posing and material jitter and comes off in the finally below,
-    # so both render passes see the same chewed silhouette and the next scene gets the
-    # model back whole. The annotations need no special handling: bboxes and keypoint
-    # visibility are computed from the segmentation of what actually rendered.
     damage_session, instance_damage = apply_scene_damage(
         cfg.damage,
         cutter_pool,
@@ -743,7 +687,6 @@ def render_scene(
         NHRL_ROBOT_CLASS_NAME,
     )
 
-    # -- Camera poses (look at centroid of all placed robots) --
     cam_poses, cam_count, fallback_count, mounts = _scene_camera_poses(
         cfg,
         cage,
@@ -756,14 +699,11 @@ def render_scene(
     try:
         _stage_cameras(cam_poses, cage, fallback_count, stats)
 
-        # Every map comes out of Blender at render resolution; everything below works in the
-        # written view, so the warp happens once, here, before anything reads a pixel.
         data = _warp_render_data(None if cage is None else cage.lens, bproc.renderer.render())
 
         if scene_idx == 0:
             _save_debug_frame(data, layout)
 
-        # Check for segmentation maps BEFORE the expensive clean second render.
         cat_seg_maps = data.get("category_id_segmaps", data.get("segmap"))
         if cat_seg_maps is None:
             logger.error("%s: no segmentation maps in render output", fmt_ctx(scene_idx))
@@ -778,9 +718,6 @@ def render_scene(
                 )
             return RenderResult(frames_written=0, render_failed=True)
 
-        # True occlusion metric: visible robot pixels (with distractors) divided
-        # by unobstructed robot pixels from a second pass with distractors hidden.
-        # Skipped entirely when obstructions are ignored (the gate is bypassed).
         inst_seg_maps = data.get("robot_instance_id_segmaps")
         clean_inst_seg_maps = (
             None
@@ -798,7 +735,7 @@ def render_scene(
             active_distractors=active_distractors,
             cam_count=cam_count,
             house_bot=None if cage is None else cage.house_bot,
-            venue="arena" if cage is None else cage.name,
+            venue=ARENA_VENUE if cage is None else cage.name,
             mounts=mounts,
             damage=tuple(instance_damage),
             lens=None if cage is None else cage.lens,
@@ -813,16 +750,18 @@ def render_scene(
             logger.info(
                 "Scene %d in the %s (%s) — %d/%d images generated",
                 completed,
-                cage.name if cage is not None else "arena",
+                cage.name if cage is not None else ARENA_VENUE,
                 names,
                 global_idx + written - budget.start_index,
                 budget.num_images,
             )
         return RenderResult(frames_written=written)
     finally:
-        # Put every hidden part back and drop every cutter, so the next scene starts
-        # from the undamaged models. The models are loaded once and reused forever.
         damage_session.revert()
+
+
+def _map_or_none_when_pass_absent(maps: list | None, local_idx: int):
+    return maps[local_idx] if maps is not None and len(maps) > 0 else None
 
 
 def _periodic_memory_cleanup(completed_scenes: int, memory_cleanup_interval: int) -> None:
@@ -830,9 +769,10 @@ def _periodic_memory_cleanup(completed_scenes: int, memory_cleanup_interval: int
     if not (memory_cleanup_interval > 0 and completed_scenes % memory_cleanup_interval == 0):
         return
     gc.collect()
-    # Free transient render buffers/images without touching materials.
-    # Avoid orphans_purge here: it can delete cached cc_textures that are
-    # intentionally kept for future scenes but temporarily have 0 users.
+    _free_render_buffers_keeping_cached_textures()
+
+
+def _free_render_buffers_keeping_cached_textures() -> None:
     for img in list(bpy.data.images):
         if img.name.startswith(("Render Result", "Viewer Node")):
             try:
@@ -904,16 +844,12 @@ def run(args: argparse.Namespace) -> None:
         max_scenes=math.ceil(num_images / cfg.output.images_per_scene) * MAX_SCENE_ATTEMPTS_FACTOR,
     )
 
-    # ------- Initialize BlenderProc -------
-
     bproc.init()
     use_gpu_only()
     set_denoiser(ARENA_DENOISER)
     bproc.camera.set_resolution(cfg.output.image_width, cfg.output.image_height)
     bproc.renderer.set_max_amount_of_samples(args.render_samples)
     bproc.renderer.enable_depth_output(activate_antialiasing=False)
-
-    # ------- Load target robots -------
 
     cc_materials = load_cc_materials(
         cfg.materials, cfg.environment.cc_textures_dir, cfg.resolver.resolve
@@ -932,12 +868,7 @@ def run(args: argparse.Namespace) -> None:
     if not scheme.is_segmentation:
         _write_keypoint_data_yml(cfg, scheme, layout)
 
-    # A fresh run owns its manifest; a resume (--start-index, or a re-run into a directory
-    # that already holds images) appends to the rows already there.
-    if start_index == 0 and layout.manifest_path.exists():
-        layout.manifest_path.unlink()
-
-    # ------- Load distractors and environment assets -------
+    _reset_manifest_for_fresh_run(layout, start_index)
 
     vram_estimates = load_distractor_vram_audit(
         cfg.distractors.vram_audit_csv, cfg.resolver.resolve
@@ -945,31 +876,20 @@ def run(args: argparse.Namespace) -> None:
     hdri_paths, cc_textures = load_environment_assets(cfg.environment, cfg.resolver.resolve)
     ground = create_ground_plane(scheme.is_segmentation)
 
-    # ------- The real arenas, for the cage share of the scene mix -------
-
     cages = _build_cages(cfg, scheme)
     warped_cages = [cage.name for cage in cages if cage.lens.warps]
     arena_share = 1.0 - sum(cage.probability for cage in cfg.cages if cage.active)
     if warped_cages and arena_share > 1e-9:
         logger.warning(
-            "cages %s write warped frames, but the HDRI arena half (%.0f%% of images) has no"
-            " lens model and stays pinhole; pin the run to a cage (--venue or only_cage) to keep"
-            " one view",
+            "cages %s write warped frames but the HDRI arena half (%.0f%% of images) stays "
+            "pinhole; pin the run to a cage",
             warped_cages,
             100 * arena_share,
         )
 
-    # ------- Battle damage cutters -------
-
-    # Built here, before segmentation is armed, for the same reason the cages are: the
-    # arming assigns a pass index to every mesh that exists at call time, and a cutter
-    # conjured mid-run would miss it. They never render and carry the background
-    # category id, so neither pass ever sees them.
     cutter_pool = build_cutter_pool(cfg.damage.cutter_pool_size if cfg.damage.enabled else 0)
     damage_budget = DamageBudget()
 
-    # Enable segmentation AFTER all mesh objects are in the scene, because
-    # enable_segmentation_output assigns pass_index to every mesh at call time.
     _enable_segmentation()
 
     lights = create_lights(cfg.randomization.light_count_range[1])
@@ -988,12 +908,9 @@ def run(args: argparse.Namespace) -> None:
         scheme.assigner,
         cfg.resolver.resolve,
         load_keypoints=scheme.nhrl_class_id is not None,
-        enable_segmentation=_enable_segmentation,
         vram_estimates=vram_estimates,
     )
     _refresh_pool(pool_mgr, scheme, layout)
-
-    # ------- Render loop -------
 
     stats = RunStats()
     global_idx = start_index

@@ -43,7 +43,7 @@ cv::Mat CameraCalibration::camera_matrix() const {
 cv::Mat CameraCalibration::distortion_coefficients() const {
     cv::Mat coefficients(1, 5, CV_64F);
     for (int i = 0; i < 5; ++i) {
-        coefficients.at<double>(0, i) = distortion[static_cast<size_t>(i)];
+        coefficients.at<double>(0, i) = distortion_k1_k2_p1_p2_k3[static_cast<size_t>(i)];
     }
     return coefficients;
 }
@@ -66,11 +66,16 @@ CameraCalibration parse_camera_calibration(const std::string &toml_text,
     calibration.fy = required_double(data, "fy", source);
     calibration.cx = required_double(data, "cx", source);
     calibration.cy = required_double(data, "cy", source);
-    calibration.distortion = {
+    calibration.distortion_k1_k2_p1_p2_k3 = {
         required_double(data, "k1", source), required_double(data, "k2", source),
         required_double(data, "p1", source), required_double(data, "p2", source),
         required_double(data, "k3", source)};
     return calibration;
+}
+
+std::string zed_x_one_calibration_id(uint32_t serial_number, int width, int height) {
+    return "zed_x_one_" + std::to_string(serial_number) + "_" + std::to_string(width) + "x" +
+           std::to_string(height);
 }
 
 CameraCalibration load_camera_calibration(const std::string &path) {
@@ -95,8 +100,8 @@ std::string camera_calibration_to_toml(const CameraCalibration &calibration) {
     out << "cx = " << calibration.cx << "\n";
     out << "cy = " << calibration.cy << "\n";
     static const char *kNames[] = {"k1", "k2", "p1", "p2", "k3"};
-    for (size_t i = 0; i < calibration.distortion.size(); ++i) {
-        out << kNames[i] << " = " << calibration.distortion[i] << "\n";
+    for (size_t i = 0; i < calibration.distortion_k1_k2_p1_p2_k3.size(); ++i) {
+        out << kNames[i] << " = " << calibration.distortion_k1_k2_p1_p2_k3[i] << "\n";
     }
     return out.str();
 }
@@ -108,17 +113,12 @@ void save_camera_calibration(const std::string &path, const CameraCalibration &c
     if (!out) {
         throw ConfigValidationError("cannot write calibration file: " + resolved.string());
     }
-    out << "# One physical camera and lens, shot through an offcut of the cage panel at the\n";
-    out << "# mounted standoff. Free-air numbers fold the panel's refraction into the field "
-           "pose.\n";
     out << camera_calibration_to_toml(calibration);
 }
 
 void Rectifier::build(const CameraCalibration &calibration, cv::Size size, double alpha) {
     size_ = size;
     cv::Mat matrix = calibration.camera_matrix();
-    // A calibration shot at one resolution still rectifies another: the intrinsics scale, the
-    // distortion coefficients are dimensionless and do not.
     if (calibration.width != size.width || calibration.height != size.height) {
         const double scale_x = static_cast<double>(size.width) / calibration.width;
         const double scale_y = static_cast<double>(size.height) / calibration.height;
@@ -146,8 +146,6 @@ CameraInfo Rectifier::camera_info() const {
     info.width = size_.width;
     info.height = size_.height;
     info.intrinsics = rectified_matrix_.clone();
-    // Zeros, not empty: camera_info.cpp keeps emitting a plumb_bob model, which now happens to be
-    // trivial because the frames are already rectified.
     info.distortion = cv::Mat::zeros(1, 5, CV_64F);
     return info;
 }

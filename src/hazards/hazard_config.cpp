@@ -9,18 +9,12 @@
 
 namespace auto_battlebot {
 namespace {
-// Hazard paths are written repo-relative ("config/hazards/one_hole.toml") so the same string works
-// in the C++ config and in the sim's, which have no directory in common. Each side resolves it
-// against the project root itself. Unlike `extends`, this is a plain file path: no implied
-// directory and no implied extension.
 std::filesystem::path resolve(const std::string &value) {
     std::filesystem::path path(value);
     if (path.is_absolute()) return path;
     return get_project_root() / path;
 }
 
-// The file spells kinds in lowercase because simulation/hazards.py reads the same file and
-// checks the same words. ROBOT is not a file kind: it marks live tracked robots.
 HazardKind parse_kind(const std::string &text, const std::string &where) {
     const auto kind = magic_enum::enum_cast<HazardKind>(text, magic_enum::case_insensitive);
     if (!kind.has_value() || *kind == HazardKind::ROBOT) {
@@ -65,8 +59,8 @@ std::vector<StaticHazardConfig> load_static_hazards(const std::string &path) {
         }
         hazard.center_x = (*center)[0].value_or(0.0);
         hazard.center_y = (*center)[1].value_or(0.0);
-        hazard.radius = (*entry)["radius"].value_or(0.0);
-        if (hazard.radius <= 0.0) {
+        hazard.raw_radius_m = (*entry)["radius"].value_or(0.0);
+        if (hazard.raw_radius_m <= 0.0) {
             throw ConfigValidationError("hazards[" + std::to_string(i) + "].radius in " +
                                         resolved.string() + " must be > 0");
         }

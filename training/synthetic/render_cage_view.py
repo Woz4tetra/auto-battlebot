@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-import blenderproc as bproc  # noqa: F401  # isort: skip  (blenderproc must be imported first)
+import blenderproc as bproc  # noqa: F401
 
-# BlenderProc insists its import is the first statement, so the module docstring follows it.
 DESCRIPTION = """
 Render the empty NHRL cage from fitted cage-high camera poses, for grading against footage.
 
@@ -35,8 +34,6 @@ import cv2
 import mathutils
 import numpy as np
 
-# Blender's embedded Python ignores PYTHONPATH, so put the script's own directory and the repo
-# root on sys.path here: synthgen for the cage, auto_battlebot.perception for the frame chain.
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parents[1]
 sys.path.insert(0, str(SCRIPT_DIR))
@@ -44,9 +41,10 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from synthgen import logsetup  # noqa: E402
 from synthgen.cage import (  # noqa: E402
-    MAT_CATEGORY_ID,
+    GlassPanes,
     add_lights,
     build_cage,
+    render_category_masks,
     render_poses,
     set_color_management,
     set_led_emission,
@@ -55,7 +53,7 @@ from synthgen.cage import (  # noqa: E402
 )
 from synthgen.cage_spec import CageSceneSpec, load_cage_spec, spec_to_dict  # noqa: E402
 from synthgen.configuration import load_render_config  # noqa: E402
-from synthgen.constants import ROBOT_CATEGORY_ID  # noqa: E402
+from synthgen.constants import MAT_CATEGORY_ID, ROBOT_CATEGORY_ID  # noqa: E402
 from synthgen.materials import load_cc_materials  # noqa: E402
 from synthgen.robots import compute_ground_z, hide_all_robots, load_robots, show_robot  # noqa: E402
 
@@ -145,7 +143,8 @@ def load_robot_frames(root: Path) -> list[dict[str, Any]]:
         frames.append(frame)
     if not frames:
         raise SystemExit(
-            f"no robot frames under {root}; run playground/cage_scene/pick_robot_frames.py"
+            f"no robot frames under {root}; run "
+            "training/synthetic/scenes/cage_scene/pick_robot_frames.py"
         )
     return frames
 
@@ -174,7 +173,6 @@ def render_robot_frames(
     """One render per real frame, MRS BUFF at the recovered pose, from that clip's camera."""
     frames = load_robot_frames(args.robot_frames)
     cfg = load_render_config(args.config)
-    # The frame file and the [[robots]] entries now use the same lowercase class names.
     robot_name = str(frames[0]["robot"])
     cfg_robots = tuple(r for r in cfg.robots if r.name == robot_name)
     cc_materials = load_cc_materials(
@@ -193,14 +191,13 @@ def render_robot_frames(
         pose_path = Path(frame["pose_toml"])
         if not pose_path.is_absolute():
             pose_path = REPO_ROOT / pose_path
-        colors, masks = render_poses(
+        colors, masks = render_category_masks(
             [pose_path],
             k_rect,
             width,
             height,
-            category_ids=(MAT_CATEGORY_ID, ROBOT_CATEGORY_ID),
-            spec=spec,
-            objects=cage_objects,
+            (MAT_CATEGORY_ID, ROBOT_CATEGORY_ID),
+            glass=GlassPanes(spec, cage_objects),
         )
         cv2.imwrite(str(args.out / f"{frame['name']}.png"), colors[0][:, :, ::-1])
         cv2.imwrite(str(args.out / f"{frame['name']}_matmask.png"), masks[0][0])
@@ -242,7 +239,9 @@ def main() -> None:
     if args.robot_frames is not None:
         render_robot_frames(args, spec, k_rect, width, height, cage_objects)
     else:
-        colors, masks = render_poses(poses, k_rect, width, height, spec=spec, objects=cage_objects)
+        colors, masks = render_poses(
+            poses, k_rect, width, height, glass=GlassPanes(spec, cage_objects)
+        )
         for pose_path, rgb, mask in zip(poses, colors, masks):
             cv2.imwrite(str(args.out / f"{pose_path.stem}.png"), rgb[:, :, ::-1])
             cv2.imwrite(str(args.out / f"{pose_path.stem}_matmask.png"), mask)

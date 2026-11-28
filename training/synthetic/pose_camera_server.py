@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-import blenderproc as bproc  # noqa: F401  # isort: skip  (blenderproc must be imported first)
+import blenderproc as bproc  # noqa: F401
 
-# BlenderProc insists its import is the first statement, so the module docstring follows it.
 DESCRIPTION = """Fly a camera around the built cage with WASD and a mouse, and save where it landed.
 
 Runs under `blenderproc run` inside the auto-battlebot-synthetic image, and serves a page the host
@@ -11,7 +10,7 @@ relative mouse deltas with no cursor to hit a window edge, which an OpenCV windo
     training/synthetic/docker/run_synthetic.sh --gpu --port 8770 \\
         auto-battlebot-synthetic blenderproc run pose_camera_server.py -- \\
         --spec cage/cage2_overhead_high.toml \\
-        --camera-calibration ../../config/cameras/ecam25_h01r1_estimated.toml \\
+        --camera-calibration ../../config/cameras/synthetic_cage_lens_118deg.toml \\
         --out ../data/cage_pose
 
 Then open http://127.0.0.1:8770 on the host.
@@ -45,8 +44,6 @@ from typing import Any
 import bpy
 import numpy as np
 
-# Blender's embedded Python ignores PYTHONPATH, so put the script's own directory and the repo
-# root on sys.path here: synthgen for the cage, auto_battlebot.perception for the frame chain.
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parents[1]
 sys.path.insert(0, str(SCRIPT_DIR))
@@ -105,9 +102,7 @@ logger = logsetup.get_logger("pose_camera_server")
 
 DEFAULT_CC_TEXTURES = REPO_ROOT / "training/data/cc_textures"
 PAGE_PATH = SCRIPT_DIR / "web/pose_camera.html"
-# MRS BUFF MK3 is a 3 lb bot; its two keypoints sit 0.1528 m apart front to back, and the shell
-# overhangs both. These are the box the pixel-width overlay projects, not a measured hull.
-DEFAULT_ROBOT_SIZE = (0.21, 0.18, 0.09)  # length, width, height in meters
+DEFAULT_ROBOT_SIZE = (0.21, 0.18, 0.09)
 IDLE_SLEEP_S = 0.002
 
 
@@ -119,7 +114,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--camera-calibration",
         type=Path,
-        default=REPO_ROOT / "config/cameras/ecam25_h01r1_estimated.toml",
+        default=REPO_ROOT / "config/cameras/synthetic_cage_lens_118deg.toml",
     )
     parser.add_argument(
         "--out",
@@ -158,12 +153,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def resolve_under(root: Path, path: Path) -> Path:
-    """Relative paths are read against *root*, which for every flag here is `training/synthetic`.
-
-    That is also the container's working directory, so the paths on the command line in this
-    module's docstring mean the same thing whether they are typed for the container or for a
-    checkout on the host.
-    """
+    """Relative paths are read against *root*, which for every flag here is `training/synthetic`."""
     return path if path.is_absolute() else (root / path).resolve()
 
 
@@ -171,7 +161,7 @@ def find_mount_ranges(config_path: Path, cage_name: str) -> CageMountRanges:
     """The `[cages.mount]` ranges the live readout is judged against."""
     try:
         config = load_render_config(config_path)
-    except Exception as error:  # noqa: BLE001 - a bad config must not stop the tool from flying
+    except Exception as error:
         logger.warning(
             "could not read %s (%s); falling back to default mount ranges", config_path, error
         )
@@ -206,24 +196,18 @@ def starting_pose(ranges: CageMountRanges, wall_half_m: float) -> FreeflyPose:
     """Start at the middle of the configured ranges, which is a mount worth looking at."""
     middle = CageMount(
         wall=ranges.walls[0],
-        along_m=sum(ranges.along_m) / 2,
+        along_from_centre_m=sum(ranges.along_m) / 2,
         height_m=sum(ranges.height_m) / 2,
-        inset_m=sum(ranges.inset_m) / 2,
-        tilt_deg=sum(ranges.tilt_deg) / 2,
-        yaw_deg=sum(ranges.yaw_deg) / 2,
-        roll_deg=sum(ranges.roll_deg) / 2,
+        inset_toward_centre_m=sum(ranges.inset_m) / 2,
+        tilt_from_down_deg=sum(ranges.tilt_deg) / 2,
+        yaw_from_square_deg=sum(ranges.yaw_deg) / 2,
+        roll_about_axis_deg=sum(ranges.roll_deg) / 2,
     )
     return freefly_from_cam2world(mount_cam2world(middle, wall_half_m))
 
 
 class RobotToggle:
-    """MRS BUFF MK3 on the mat, loaded the first time it is asked for.
-
-    One import, then linked duplicates at every mat sample point, so a single toggle shows how a
-    robot reads at the center and at all eight compass directions at once. The import takes a few
-    seconds, which is why it does not happen at startup: the tool is usable long before anyone
-    wants to check a silhouette.
-    """
+    """MRS BUFF MK3 on the mat, loaded the first time it is asked for."""
 
     def __init__(self, config_path: Path, mat_size_m: float) -> None:
         self._config_path = config_path
@@ -264,7 +248,7 @@ def write_pose(out_dir: Path, name: str, pose: FreeflyPose, mat_size_m: float) -
         calibration_id=name,
         field_size_x=mat_size_m,
         field_size_y=mat_size_m,
-        tf_camera_from_fieldcenter=camera_from_world(world_from_camera),
+        tf_cvcamera_from_hfield=camera_from_world(world_from_camera),
     )
     path = out_dir / f"{name}.toml"
     save_cage_calibration(
@@ -306,8 +290,6 @@ def write_camera_rect(
 def render_command(args: argparse.Namespace, out_dir: Path, pose_path: Path) -> str:
     """The exact command line that reproduces the full artifact set for a saved pose."""
     spec = resolve_under(SCRIPT_DIR, args.spec)
-    # Paths are absolute container paths: run_synthetic.sh runs with the working directory set to
-    # /workspace/training/synthetic, so a repo-relative script path would not resolve.
     return (
         "training/synthetic/docker/run_synthetic.sh --gpu auto-battlebot-synthetic blenderproc "
         f"run {_workspace(SCRIPT_DIR / 'render_cage_view.py')} -- "
@@ -362,7 +344,7 @@ def main() -> None:
         k_rect_full=k_rect[1.0].tolist(),
         k_rect_cropped=k_rect[0.0].tolist(),
         k_calibrated=scaled.K.tolist(),
-        distortion=[float(v) for v in calibration.distortion],
+        distortion=[float(v) for v in calibration.distortion_k1_k2_p1_p2_k3],
         rectified_fov_full_deg=fov_degrees(k_rect[1.0], *render_size),
         rectified_fov_cropped_deg=fov_degrees(k_rect[0.0], *render_size),
         calibrated_fov_deg=fov_degrees(scaled.K, *render_size),
@@ -419,7 +401,7 @@ def render_loop(
             jpeg, elapsed_ms, size = renderer.render_preview(
                 freefly_cam2world(request.pose), request.view, request.alpha
             )
-        except Exception as error:  # noqa: BLE001 - one bad frame must not end the session
+        except Exception as error:
             logger.exception("preview render failed: %s", error)
             mailbox.set_status(f"render failed: {error}")
             time.sleep(0.25)
@@ -446,7 +428,7 @@ def handle_command(
         mount = mount_from_cam2world(cam2world, scene.wall_half_m, walls=ranges.walls)
         count = mailbox.add_mark(mount)
         mailbox.set_status(
-            f"marked {count} pose(s): {mount.wall} wall, tilt {mount.tilt_deg:.1f} deg"
+            f"marked {count} pose(s): {mount.wall} wall, tilt {mount.tilt_from_down_deg:.1f} deg"
         )
     elif command.kind == "clear_marks":
         mailbox.clear_marks()
@@ -455,8 +437,6 @@ def handle_command(
         mailbox.set_status("rendering at full quality...")
         glass.update(cam2world[:3, 3])
         name = str(command.payload.get("name", "full")) or "full"
-        # Timestamped, so repeated renders of the same name accumulate instead of overwriting each
-        # other. Same format the training scripts use for session directories.
         stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
         path, elapsed_ms = renderer.render_full(
             cam2world,
@@ -487,8 +467,6 @@ def save_outputs(
     pad_deg = float(command.payload.get("pad_deg", 1.0))
 
     pose_path = write_pose(out_dir, name, current.pose, scene.mat_size_m)
-    # The rectified K written here is the alpha that was on screen, so a re-render reproduces the
-    # framing that was actually being judged.
     write_camera_rect(out_dir, renderer.k_rect(current.alpha), renderer.render_size, current.alpha)
     shutil.copy(scene.calibration_path, out_dir / f"{name}_camera.toml")
 

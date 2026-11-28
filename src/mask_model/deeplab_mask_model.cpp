@@ -6,7 +6,10 @@
 #include <filesystem>
 
 namespace auto_battlebot {
-DeepLabMaskModel::DeepLabMaskModel(DeepLabMaskModelConfiguration& config,
+namespace {
+constexpr double kUpdateWarnMs = 1000.0;
+}  // namespace
+DeepLabMaskModel::DeepLabMaskModel(const DeepLabMaskModelConfiguration& config,
                                    std::shared_ptr<EngineSelector> engine_selector)
     : model_type_(config.model_type),
       output_label_(config.output_label),
@@ -46,8 +49,6 @@ bool DeepLabMaskModel::load_model_config() {
 }
 
 bool DeepLabMaskModel::initialize() {
-    // Select before load_model_config: the sidecar .toml path is derived from the engine
-    // path, which is not known until a candidate has been chosen.
     const std::optional<std::string> selected = engine_selector_->select(engine_);
     if (!selected) {
         return false;
@@ -61,7 +62,7 @@ bool DeepLabMaskModel::initialize() {
     spdlog::info("Warming up model with dummy input...");
     std::vector<float> warmup_input(static_cast<size_t>(engine_.getInputNumElements()), 0.0f);
     std::vector<float> warmup_output(static_cast<size_t>(engine_.getOutputNumElements()), 0.0f);
-    if (!engine_.execute(warmup_input.data(), warmup_output.data())) {
+    if (!engine_.execute(warmup_input, warmup_output)) {
         spdlog::error("DeepLab warmup inference failed");
         return false;
     }
@@ -73,7 +74,7 @@ bool DeepLabMaskModel::initialize() {
 }
 
 MaskStamped DeepLabMaskModel::update(RgbImage image) {
-    FunctionTimer timer(diagnostics_logger_, "update", 1000.0);  // Warn if > 1000ms
+    FunctionTimer timer(diagnostics_logger_, "update", kUpdateWarnMs);
 
     if (!initialized_) {
         diagnostics_logger_->error({}, "Model not initialized");
@@ -84,16 +85,16 @@ MaskStamped DeepLabMaskModel::update(RgbImage image) {
     const int original_width = image.image.cols;
 
     std::vector<float> input_buffer;
-    preprocess_image(image.image, input_buffer);
+    preprocess_image_to_nchw_float(image.image, input_buffer);
 
     std::vector<float> output_buffer(static_cast<size_t>(engine_.getOutputNumElements()));
 
-    if (!engine_.execute(input_buffer.data(), output_buffer.data())) {
+    if (!engine_.execute(input_buffer, output_buffer)) {
         diagnostics_logger_->error({}, "DeepLab inference failed");
         return MaskStamped{};
     }
 
-    cv::Mat mask = postprocess_output(output_buffer.data(), original_height, original_width);
+    cv::Mat mask = postprocess_host_output(output_buffer.data(), original_height, original_width);
 
     MaskStamped result;
     result.header = image.header;
@@ -103,63 +104,56 @@ MaskStamped DeepLabMaskModel::update(RgbImage image) {
     return result;
 }
 
-void DeepLabMaskModel::preprocess_image(const cv::Mat& image, std::vector<float>& buffer) {
-    const std::vector<int64_t> in_shape = engine_.getInputShape();
-    if (in_shape.size() < 4 || in_shape[0] != 1 || in_shape[1] != 3) {
-        return;
-    }
-    const int model_h = static_cast<int>(in_shape[2]);
-    const int model_w = static_cast<int>(in_shape[3]);
-
+void deeplab_input_nchw(const cv::Mat& bgr_image, int model_height, int model_width,
+                        int border_padding, std::vector<float>& buffer) {
     cv::Mat rgb_image;
-    if (image.channels() == 3) {
-        rgb_image = image;
-    } else if (image.channels() == 4) {
-        cv::cvtColor(image, rgb_image, cv::COLOR_BGRA2RGB);
+    if (bgr_image.channels() == 4) {
+        cv::cvtColor(bgr_image, rgb_image, cv::COLOR_BGRA2RGB);
+    } else if (bgr_image.channels() == 1) {
+        cv::cvtColor(bgr_image, rgb_image, cv::COLOR_GRAY2RGB);
     } else {
-        cv::cvtColor(image, rgb_image, cv::COLOR_BGR2RGB);
+        cv::cvtColor(bgr_image, rgb_image, cv::COLOR_BGR2RGB);
     }
 
     cv::Mat padded_image;
-    if (border_padding_ > 0) {
-        cv::copyMakeBorder(rgb_image, padded_image, border_padding_, border_padding_,
-                           border_padding_, border_padding_, cv::BORDER_REPLICATE);
+    if (border_padding > 0) {
+        cv::copyMakeBorder(rgb_image, padded_image, border_padding, border_padding, border_padding,
+                           border_padding, cv::BORDER_REPLICATE);
     } else {
         padded_image = rgb_image;
     }
 
     cv::Mat resized;
-    cv::resize(padded_image, resized, cv::Size(model_w, model_h));
-
+    cv::resize(padded_image, resized, cv::Size(model_width, model_height));
     cv::Mat float_image;
     resized.convertTo(float_image, CV_32F, 1.0 / 255.0);
 
-    // ImageNet per-channel normalization - must match transforms.Normalize in training pipeline
-    const std::vector<float> mean = {0.485f, 0.456f, 0.406f};
-    const std::vector<float> std_dev = {0.229f, 0.224f, 0.225f};
-
-    std::vector<cv::Mat> channels(3);
-    cv::split(float_image, channels);
-    for (int i = 0; i < 3; i++) {
-        channels[i] = (channels[i] - mean[i]) / std_dev[i];
-    }
-    cv::merge(channels, float_image);
-
-    // NCHW: 1 * 3 * H * W - size must match engine input
-    const int64_t num_elements = engine_.getInputNumElements();
-    buffer.resize(static_cast<size_t>(num_elements));
-    float* ptr = buffer.data();
-    for (int c = 0; c < 3; c++) {
-        for (int y = 0; y < model_h; y++) {
-            for (int x = 0; x < model_w; x++) {
-                ptr[c * model_h * model_w + y * model_w + x] = float_image.at<cv::Vec3f>(y, x)[c];
+    const size_t plane = static_cast<size_t>(model_height) * static_cast<size_t>(model_width);
+    buffer.resize(3 * plane);
+    for (int y = 0; y < model_height; y++) {
+        const cv::Vec3f* row = float_image.ptr<cv::Vec3f>(y);
+        for (int x = 0; x < model_width; x++) {
+            const size_t offset = static_cast<size_t>(y) * model_width + x;
+            for (int c = 0; c < 3; c++) {
+                buffer[c * plane + offset] =
+                    (row[x][c] - kDeepLabTrainingMeanRgb[c]) / kDeepLabTrainingStdRgb[c];
             }
         }
     }
 }
 
-cv::Mat DeepLabMaskModel::postprocess_output(const float* output, int original_height,
-                                             int original_width) {
+void DeepLabMaskModel::preprocess_image_to_nchw_float(const cv::Mat& image,
+                                                      std::vector<float>& buffer) {
+    const std::vector<int64_t> in_shape = engine_.getInputShape();
+    if (in_shape.size() < 4 || in_shape[0] != 1 || in_shape[1] != 3) {
+        return;
+    }
+    deeplab_input_nchw(image, static_cast<int>(in_shape[2]), static_cast<int>(in_shape[3]),
+                       border_padding_, buffer);
+}
+
+cv::Mat DeepLabMaskModel::postprocess_host_output(const float* output, int original_height,
+                                                  int original_width) {
     const std::vector<int64_t> out_shape = engine_.getOutputShape();
     if (out_shape.size() < 4) {
         return cv::Mat();

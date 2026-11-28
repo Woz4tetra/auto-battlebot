@@ -1,18 +1,4 @@
-"""The toy environment: the viability test for RL navigation (plan step 1).
-
-The grey-box plant (`torch_plant`) drives Mr Stabs Mk2 in a square box against one opponent that
-never moves. Robots are discs. Contact is classified once per engagement by where it lands:
-
-- inside the opponent's front arc (60 degrees either side of its heading): a hit taken
-- outside it, on our wedge (contact normal within `wedge_half_angle_deg` of our heading): a strike,
-  worth more the closer it is to dead rear
-- anywhere else: nothing
-
-That is all of the plan's section 7 reward that needs no contact geometry, plus wall events and
-command smoothing. With `sensing` on, the policy sees our robot through `OurEkfErrorModel` and the
-opponent through `MeasurementModel` and the opponent filter mirror, the same estimators the Warp
-environment and the robot use.
-"""
+"""Toy RL environment: grey-box plant against one static opponent in a square box."""
 
 from __future__ import annotations
 
@@ -103,7 +89,7 @@ class ToyConfig:
     policy_dt_s: float = 0.02
     substep_s: float = 0.002
     gamma: float = 0.99
-    plant_profile: str = "config/mr_stabs_mk2_desktop.toml"
+    plant_profile: str = "config/robots/mr_stabs_mk2.toml"
     sensing: bool = False
     sensing_model: str = "simulation/sensing_models/provisional_rl.toml"
     measurement_period_s: float = 0.01
@@ -198,7 +184,7 @@ class ToyEnv:
                 OpponentFilterConfig(
                     opponent_yaw_accel_psd=30.0,
                     opponent_heading_sigma_rad=0.15,
-                    opponent_max_coast_s=0.1,
+                    max_coast_s=0.2,
                     render_lead_s=self.base_plant.delay_s,
                 ),
                 field_half_extent=half,
@@ -207,12 +193,8 @@ class ToyEnv:
             )
             self.measure_every = max(1, int(round(cfg.measurement_period_s / cfg.substep_s)))
 
-    # ------------------------------------------------------------------ randomness
-
     def _rand(self, *shape: int) -> torch.Tensor:
         return torch.rand(*shape, generator=self.gen, device=self.device, dtype=self.dtype)
-
-    # ------------------------------------------------------------------ episodes
 
     def reset(self, seed: int | None = None) -> tuple[torch.Tensor, torch.Tensor]:
         if seed is not None:
@@ -222,8 +204,7 @@ class ToyEnv:
         return self._observe()
 
     def desynchronize(self) -> None:
-        """Spread the worlds' truncation steps over one episode, so training batches do not all
-        reset on the same step. Evaluation skips this: every scenario plays a full episode."""
+        """Spread the worlds' truncation steps over one episode."""
         offset = (self._rand(self.num_worlds) * self.max_steps).long()
         self.steps = offset
 
@@ -232,8 +213,6 @@ class ToyEnv:
         n = self.num_worlds
         reach = cfg.arena_half_m - cfg.opp_radius_m - 0.05
         opp_xy = (self._rand(n, 2) * 2.0 - 1.0) * reach
-        # Our start: rejection-free, a random direction at a random distance from the opponent,
-        # clamped into the box. Clamping can shorten the separation, so retry a few times.
         our_reach = cfg.arena_half_m - cfg.our_radius_m - 0.05
         our_xy = (self._rand(n, 2) * 2.0 - 1.0) * our_reach
         for _ in range(8):
@@ -277,7 +256,6 @@ class ToyEnv:
         f = self.opp_filter
         f.active = f.active & ~mask
         f.heading_initialized = f.heading_initialized & ~mask
-        f.output_stale = f.output_stale & ~mask
         zero = torch.zeros_like(f.consecutive_flips)
         f.consecutive_flips = torch.where(mask, zero, f.consecutive_flips)
         f.consecutive_rejects = torch.where(mask, zero, f.consecutive_rejects)
@@ -285,8 +263,6 @@ class ToyEnv:
         f.snap_start = torch.where(mask, zero, f.snap_start)
         f.stamp = torch.where(mask, now, f.stamp)
         f.last_measured = torch.where(mask, now - 1.0, f.last_measured)
-
-    # ------------------------------------------------------------------ physics
 
     def _resolve(self) -> torch.Tensor:
         """Push our disc out of the opponent and the walls. Returns the wall-contact mask."""
@@ -313,12 +289,8 @@ class ToyEnv:
         ctx = Context.from_rect_arena(xy, 0.1, half)
         out = self.measure.step(self.t, truth, ctx)
         f = self.opp_filter
-        before = f.output_stale.clone()
         var = torch.full((n,), 0.012**2, device=self.device, dtype=self.dtype)
-        keypoint = torch.ones(n, dtype=torch.bool, device=self.device)
-        f.update(out.stamp, out.measured[:, 1], out.xy[:, 1], out.yaw[:, 1], keypoint, var)
-        # A world with no frame this tick has had no update in the C++ either.
-        f.output_stale = torch.where(out.delivered, f.output_stale, before)
+        f.update(out.stamp, out.measured[:, 1], out.xy[:, 1], out.yaw[:, 1], var)
 
     def step(self, action: torch.Tensor) -> Step:
         cfg = self.cfg
@@ -424,12 +396,7 @@ class ToyEnv:
         potential: torch.Tensor = -(self.our[:, :2] - stage).norm(dim=1)
         return potential
 
-    # ------------------------------------------------------------------ observation
-
     def _our_last_delivery(self) -> torch.Tensor:
-        """When our robot's last measurement reached the filter: its capture stamp plus the
-        latency. `OurEkfErrorModel` starts a gap from this, as the real EKF does from its last
-        update; the capture stamp alone is always a latency old and never leaves the gap."""
         stamp: torch.Tensor = self.measure.last_measured_stamp[:, 0] + self.measure.params.latency_s
         return stamp
 
@@ -459,7 +426,7 @@ class ToyEnv:
             head_sigma = head_sigma.clamp(max=1.0)
             opp_age = (self.t - self.opp_filter.last_measured).clamp(0.0, 0.5)
             known = est.active
-            opp_stale = (est.is_stale | ~known).to(self.dtype)
+            opp_stale = (~known).to(self.dtype)
         else:
             our_xy, our_yaw, our_v, our_w = (
                 self.our[:, :2],

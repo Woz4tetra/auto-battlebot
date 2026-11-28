@@ -1,12 +1,12 @@
-// NetworkPolicy: the self-test gate at load, act() through runtime and decoder, and reset().
-// ConstantPolicy rides along: it is the other policy kind built now.
-
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <string>
 #include <vector>
 
+#include "rl_policy/allocation_counter.hpp"
 #include "rl_policy/bundle_writer.hpp"
 #include "rl_policy/policies/constant_policy.hpp"
 #include "rl_policy/policies/network_policy.hpp"
@@ -19,7 +19,7 @@ using rl_test::tiny_mlp_bundle;
 
 TensorSet observation_of(const std::vector<float> &values) {
     TensorSet set({TensorSpec{"obs.vector", {static_cast<int>(values.size())}}});
-    set[0].data = values;
+    std::ranges::copy(values, set[0].values().begin());
     return set;
 }
 
@@ -38,7 +38,7 @@ TEST(NetworkPolicyTest, ActReproducesThePyTorchActions) {
     NetworkPolicy policy;
     const PolicyBundle bundle = load_policy_bundle(tiny_mlp_bundle());
     policy.load(bundle);
-    const SelftestPairs pairs = read_selftest(bundle.selftest->file);
+    const SelftestPairs pairs = read_selftest(std::get<NetworkBundle>(bundle.policy).selftest.file);
     for (uint32_t p = 0; p < pairs.count; ++p) {
         const std::vector<float> obs(pairs.observations.begin() + p * 4,
                                      pairs.observations.begin() + (p + 1) * 4);
@@ -49,8 +49,10 @@ TEST(NetworkPolicyTest, ActReproducesThePyTorchActions) {
 }
 
 TEST(NetworkPolicyTest, AFailedSelftestRefusesToLoadAndNamesTheWorstPair) {
-    // The linear test bundle's last pair has its angular action off by 0.01.
-    const auto dir = rl_test::write_linear_bundle("selftest_fail", 0, 4, 0.5, 0.01);
+    constexpr double kGain = 0.5;
+    constexpr double kLastAngularSelftestError = 0.01;
+    const auto dir =
+        rl_test::write_linear_bundle("selftest_fail", 0, 4, kGain, kLastAngularSelftestError);
     NetworkPolicy policy;
     try {
         policy.load(load_policy_bundle(dir));
@@ -78,8 +80,26 @@ TEST(NetworkPolicyTest, ASelftestOfTheWrongSizeIsNamed) {
     }
 }
 
-/** A recurrent actor: GRU(2 -> 2) then Dense(2 -> 2). Its output depends on the steps before,
- * which is what reset() has to clear. */
+std::vector<float> rtneural_actions_from_zero_state(const std::filesystem::path &bundle_dir,
+                                                    const std::vector<float> &observations) {
+    RtNeuralRuntime runtime;
+    NetworkSpec spec;
+    spec.name = "actor";
+    spec.file = bundle_dir / "actor.rtneural.json";
+    spec.inputs = {TensorSpec{"obs.vector", {2}}};
+    spec.outputs = {TensorSpec{"action", {2}}};
+    runtime.load(spec);
+    std::vector<float> actions;
+    for (size_t p = 0; p < observations.size() / 2; ++p) {
+        runtime.reset();
+        runtime.inputs()[0].values()[0] = observations[2 * p];
+        runtime.inputs()[0].values()[1] = observations[2 * p + 1];
+        runtime.run();
+        for (float raw : runtime.outputs()[0].values()) actions.push_back(std::tanh(raw));
+    }
+    return actions;
+}
+
 std::filesystem::path write_gru_bundle() {
     const auto dir = rl_test::fresh_dir("gru_bundle");
     rl_test::write_text(
@@ -92,25 +112,21 @@ std::filesystem::path write_gru_bundle() {
         R"({"type": "dense", "activation": "", "shape": [null, null, 2], "weights": [)"
         R"([[1.2, -0.8], [0.6, 1.1]], [0.1, -0.2]]}]})");
 
-    // Expected actions from RTNeural itself, from a zero state, as the self-test runs them.
-    RtNeuralRuntime runtime;
-    NetworkSpec spec;
-    spec.name = "actor";
-    spec.file = dir / "actor.rtneural.json";
-    spec.inputs = {TensorSpec{"obs.vector", {2}}};
-    spec.outputs = {TensorSpec{"action", {2}}};
-    runtime.load(spec);
     const std::vector<float> observations = {0.8f, -0.3f, -0.5f, 0.9f};
-    std::vector<float> actions;
-    for (int p = 0; p < 2; ++p) {
-        runtime.reset();
-        runtime.inputs()[0].data = {observations[2 * p], observations[2 * p + 1]};
-        runtime.run();
-        for (float raw : runtime.outputs()[0].data) actions.push_back(std::tanh(raw));
-    }
+    const std::vector<float> actions = rtneural_actions_from_zero_state(dir, observations);
     rl_test::write_selftest(dir / "selftest.bin", 2, 2, 2, observations, actions);
     rl_test::write_text(dir / "manifest.toml", rl_test::network_manifest(0, 2));
     return dir;
+}
+TEST(NetworkPolicyTest, ActDoesNotAllocate) {
+    NetworkPolicy policy;
+    policy.load(load_policy_bundle(tiny_mlp_bundle()));
+    const TensorSet observation = observation_of({0.1f, -0.2f, 0.3f, 0.4f});
+    policy.act(observation);
+    const long allocations = rl_test::allocations_during([&] {
+        for (int i = 0; i < 100; ++i) policy.act(observation);
+    });
+    EXPECT_EQ(allocations, 0);
 }
 
 TEST(NetworkPolicyTest, ResetClearsRecurrentState) {
@@ -120,7 +136,6 @@ TEST(NetworkPolicyTest, ResetClearsRecurrentState) {
 
     const ActionCommand first = policy.act(observation);
     const ActionCommand second = policy.act(observation);
-    // Same input, different output: the GRU carried state from the first step.
     EXPECT_GT(std::abs(second.linear - first.linear) + std::abs(second.angular - first.angular),
               1e-3);
 
@@ -131,7 +146,6 @@ TEST(NetworkPolicyTest, ResetClearsRecurrentState) {
 }
 
 TEST(NetworkPolicyTest, LoadLeavesTheStateReset) {
-    // The self-test runs pairs through the network; none of that may leak into the first act().
     NetworkPolicy policy;
     const auto dir = write_gru_bundle();
     policy.load(load_policy_bundle(dir));

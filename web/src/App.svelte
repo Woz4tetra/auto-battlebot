@@ -10,6 +10,7 @@
   import Notice from "./components/Notice.svelte";
   import PhoneAccess from "./components/PhoneAccess.svelte";
   import ProfilePicker from "./components/ProfilePicker.svelte";
+  import ResolvedConfig from "./components/ResolvedConfig.svelte";
   import StatusList from "./components/StatusList.svelte";
   import SystemMenu from "./components/SystemMenu.svelte";
   import TopDown from "./components/TopDown.svelte";
@@ -51,11 +52,11 @@
       <div class="split">
         <aside class="controls"><ProfilePicker wide /></aside>
         <main class="main system">
+          <SystemMenu wide />
           <HostInfo wide />
           <PhoneAccess />
           <Appearance wide />
-          <div class="grow"></div>
-          <SystemMenu wide />
+          <ResolvedConfig />
         </main>
       </div>
     {/if}
@@ -78,10 +79,11 @@
       <div class="system-narrow"><CameraSettings wide={false} /></div>
     {:else}
       <div class="system-narrow">
+        <SystemMenu wide={false} />
         <HostInfo wide={false} />
         <ProfilePicker wide={false} />
         <Appearance wide={false} />
-        <SystemMenu wide={false} />
+        <ResolvedConfig />
       </div>
     {/if}
   </div>

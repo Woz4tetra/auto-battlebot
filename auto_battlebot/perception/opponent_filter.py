@@ -1,19 +1,4 @@
-"""Batched mirror of the KalmanMotionEstimator opponent arm.
-
-One filter per batch row, vectorized in torch, so the same code serves the grid search over logged
-measurements, the parity test against the C++ golden fixture, and the RL training environment
-(one filter per simulated world). It mirrors `src/robot_filter/kalman_motion_estimator.cpp` for a
-single non-OURS track: the 6-state model `[px, py, vx, vy, theta, omega]`, the snapshot ring and
-rewind, the gated position update, the ungated heading row with its flip test, reinitialization,
-and the render (wall stop, clip, sigmas).
-
-Any change to the C++ opponent arm lands here in the same commit;
-`tests/test_kalman_motion_estimator.cpp` checks the C++ side and
-`tests/python/test_opponent_filter.py` checks this side against the same fixture.
-
-Config fields accept a float or a per-row tensor, so a grid search can run every candidate as its
-own row of one batch.
-"""
+"""Batched torch mirror of the KalmanMotionEstimator opponent arm."""
 
 from __future__ import annotations
 
@@ -24,7 +9,6 @@ import torch
 
 SNAPSHOT_CAPACITY = 64
 MAX_INTEGRATION_STEP_S = 1.0
-COAST_STALE_AGE_S = 0.1
 MAX_HEADING_VARIANCE = math.pi * math.pi
 FLIP_TEST_MAX_VARIANCE = (math.pi / 4.0) ** 2
 PX, PY, VX, VY, THETA, OMEGA = range(6)
@@ -44,7 +28,8 @@ class OpponentFilterConfig:
     reinit_after_rejects: int = 5
     heading_flip_reinit_count: int = 3
     covariance_floor: float = 1e-6
-    opponent_max_coast_s: float | torch.Tensor = 0.1
+    max_coast_s: float | torch.Tensor = 0.4
+    max_position_sigma_m: float | torch.Tensor = 1.0
     render_lead_s: float = 0.0
 
 
@@ -61,7 +46,6 @@ class RenderedEstimate:
     position_sigma_m: torch.Tensor
     heading_sigma_rad: torch.Tensor
     yaw_rate_sigma_rad_s: torch.Tensor
-    is_stale: torch.Tensor
     active: torch.Tensor
 
 
@@ -88,13 +72,7 @@ def _symmetrize(p: torch.Tensor) -> torch.Tensor:
 
 
 class OpponentFilter:
-    """`batch` independent opponent tracks.
-
-    `field_half_extent` is the field's half size `(B, 2)` or `None` for no field (the C++ skips the
-    clip and the wall stop when the field size is not positive). `margin` is
-    `field_bounds_margin_meters`. `heading_blind` marks rows whose label is in
-    `heading_blind_labels`.
-    """
+    """`batch` independent opponent tracks."""
 
     def __init__(
         self,
@@ -102,7 +80,6 @@ class OpponentFilter:
         config: OpponentFilterConfig,
         field_half_extent: torch.Tensor | None = None,
         margin: float = 0.0,
-        heading_blind: torch.Tensor | None = None,
         device: torch.device | str = "cpu",
         dtype: torch.dtype = torch.float64,
     ) -> None:
@@ -120,21 +97,22 @@ class OpponentFilter:
         self.initial_velocity_sigma = per_row(config.initial_velocity_sigma)
         self.initial_yaw_rate_sigma = per_row(config.initial_yaw_rate_sigma)
         self.gate_nis = per_row(config.gate_nis)
-        self.opponent_max_coast_s = per_row(config.opponent_max_coast_s)
+        self.max_coast_s = per_row(config.max_coast_s)
+        self.max_position_sigma_m = per_row(config.max_position_sigma_m)
         self.reinit_after_rejects = int(config.reinit_after_rejects)
         self.heading_flip_reinit_count = int(config.heading_flip_reinit_count)
         self.covariance_floor = float(config.covariance_floor)
         self.render_lead_s = float(config.render_lead_s)
 
+        if field_half_extent is not None and tuple(field_half_extent.shape) != (batch, 2):
+            raise ValueError(
+                f"field_half_extent must have shape ({batch}, 2), got "
+                f"{tuple(field_half_extent.shape)}"
+            )
         self.bounds = (
             None
             if field_half_extent is None
             else field_half_extent.to(device=self.device, dtype=dtype) + margin
-        )
-        self.heading_blind = (
-            torch.zeros(batch, dtype=torch.bool, device=self.device)
-            if heading_blind is None
-            else heading_blind.to(self.device)
         )
 
         b = batch
@@ -146,9 +124,6 @@ class OpponentFilter:
         self.heading_initialized = torch.zeros(b, dtype=torch.bool, device=self.device)
         self.consecutive_flips = torch.zeros(b, dtype=torch.long, device=self.device)
         self.consecutive_rejects = torch.zeros(b, dtype=torch.long, device=self.device)
-        self.output_stale = torch.zeros(b, dtype=torch.bool, device=self.device)
-        # Yaw of the latest accepted measurement's rotation: what the C++ keeps in
-        # track.description and renders when the heading is unknown.
         self.measured_yaw = torch.zeros(b, device=self.device, dtype=dtype)
 
         c = SNAPSHOT_CAPACITY
@@ -158,8 +133,6 @@ class OpponentFilter:
         self.snap_heading = torch.zeros(b, c, dtype=torch.bool, device=self.device)
         self.snap_start = torch.zeros(b, dtype=torch.long, device=self.device)
         self.snap_count = torch.zeros(b, dtype=torch.long, device=self.device)
-
-    # ---------------------------------------------------------------- helpers
 
     def _rows(self, value: float | torch.Tensor) -> torch.Tensor:
         return torch.as_tensor(value, device=self.device, dtype=self.dtype).expand(self.batch)
@@ -189,7 +162,6 @@ class OpponentFilter:
         stamps = torch.gather(self.snap_stamp, 1, order)
         valid = offsets[None, :] < self.snap_count[:, None]
         ok = valid & (stamps <= target[:, None])
-        # Snapshots are time ordered, and the C++ scan stops at the first one past the target.
         leading = torch.cumprod(ok.long(), dim=1).sum(dim=1)
         rewound = mask & (leading > 0)
         rows = rewound.nonzero(as_tuple=True)[0]
@@ -204,22 +176,18 @@ class OpponentFilter:
         self.snap_count[rows] = found + 1
         return rewound
 
-    def _advance(self, target: torch.Tensor, mask: torch.Tensor) -> None:
+    def _predict(
+        self, target: torch.Tensor, mask: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Rows in `mask` predicted to `target`: (x, p, stamp, moved), filter left unchanged."""
         dt_total = target - self.stamp
         move = mask & (dt_total > 0.0)
         if not bool(move.any()):
-            return
+            return self.x, self.p, self.stamp, move
         dt = torch.clamp(dt_total, max=MAX_INTEGRATION_STEP_S)
         age = self.stamp - self.last_measured
-        # Only the part of the step before the coast horizon moves the state.
-        move_dt = torch.where(
-            dt_total > MAX_INTEGRATION_STEP_S,
-            torch.zeros_like(dt),
-            torch.minimum(dt, torch.clamp(self.opponent_max_coast_s - age, min=0.0)),
-        )
+        move_dt = torch.minimum(dt, torch.clamp(self.max_coast_s - age, min=0.0))
 
-        # The state holds past the horizon; the covariance always propagates through the full
-        # transition, so the position sigma keeps growing with the velocity uncertainty.
         f = torch.eye(N, device=self.device, dtype=self.dtype).repeat(self.batch, 1, 1)
         f[:, PX, VX] = dt
         f[:, PY, VY] = dt
@@ -244,7 +212,6 @@ class OpponentFilter:
         x[:, THETA] = self.x[:, THETA] + move_dt * self.x[:, OMEGA]
         x[:, THETA] = torch.where(move_dt > 0.0, wrap_angle(x[:, THETA]), self.x[:, THETA])
         p = _symmetrize(f @ self.p @ f.transpose(1, 2) + q)
-        # Caps, in the C++ order: velocity, heading, yaw rate. A row and its column scale together.
         velocity_cap = self.initial_velocity_sigma**2
         yaw_rate_cap = self.initial_yaw_rate_sigma**2
         heading_cap = torch.full_like(velocity_cap, MAX_HEADING_VARIANCE)
@@ -261,9 +228,18 @@ class OpponentFilter:
             p[:, index, :] *= scale[:, None]
             p[:, :, index] *= scale[:, None]
 
-        self.x = torch.where(move[:, None], x, self.x)
-        self.p = torch.where(move[:, None, None], p, self.p)
-        self.stamp = torch.where(move, target, self.stamp)
+        return (
+            torch.where(move[:, None], x, self.x),
+            torch.where(move[:, None, None], p, self.p),
+            torch.where(move, target, self.stamp),
+            move,
+        )
+
+    def _advance(self, target: torch.Tensor, mask: torch.Tensor) -> None:
+        x, p, stamp, move = self._predict(target, mask)
+        if not bool(move.any()):
+            return
+        self.x, self.p, self.stamp = x, p, stamp
         self._push_snapshot(move)
 
     def _ekf_update(
@@ -322,7 +298,6 @@ class OpponentFilter:
         mask: torch.Tensor,
         xy: torch.Tensor,
         yaw: torch.Tensor,
-        measures_heading: torch.Tensor,
         position_variance: torch.Tensor,
         stamp: torch.Tensor,
     ) -> None:
@@ -342,45 +317,34 @@ class OpponentFilter:
         self.p[rows, OMEGA, OMEGA] = self.initial_yaw_rate_sigma[rows] ** 2
         self.heading_initialized[rows] = False
         self.consecutive_flips[rows] = 0
-        self._init_heading(mask & measures_heading, yaw)
+        self._init_heading(mask, yaw)
         self.stamp[rows] = stamp[rows]
         self.last_measured[rows] = stamp[rows]
         self.consecutive_rejects[rows] = 0
-        self.output_stale[rows] = False
         self.measured_yaw[rows] = yaw[rows]
         self.active[rows] = True
         self.snap_start[rows] = 0
         self.snap_count[rows] = 0
         self._push_snapshot(mask)
 
-    # ---------------------------------------------------------------- public API
-
     def update(
         self,
         stamp: float | torch.Tensor,
-        measured: torch.Tensor,
+        has_measurement: torch.Tensor,
         xy: torch.Tensor,
         yaw: torch.Tensor,
-        is_keypoint: torch.Tensor,
-        position_variance: torch.Tensor,
+        measurement_position_variance: torch.Tensor,
     ) -> tuple[RenderedEstimate, UpdateStats]:
-        """KalmanMotionEstimator::update for the opponent rows.
-
-        `measured` marks rows with a measurement this frame. `yaw` is the measurement's rotation
-        (0 for a blob, whose rotation is identity), `is_keypoint` marks keypoint poses, and
-        `position_variance` is measurement_noise_for's diagonal.
-        """
+        """KalmanMotionEstimator::update for the opponent rows."""
         t = self._rows(stamp)
         xy = xy.to(device=self.device, dtype=self.dtype)
         yaw = yaw.to(device=self.device, dtype=self.dtype)
-        position_variance = self._rows(position_variance)
-        measured = measured.to(self.device)
-        measures_heading = is_keypoint.to(self.device) & ~self.heading_blind
-        false = torch.zeros(self.batch, dtype=torch.bool, device=self.device)
+        measurement_position_variance = self._rows(measurement_position_variance)
+        has_measurement = has_measurement.to(self.device)
 
-        new = measured & ~self.active
-        self._init_track(new, xy, yaw, measures_heading, position_variance, t)
-        existing = measured & ~new
+        new = has_measurement & ~self.active
+        self._init_track(new, xy, yaw, measurement_position_variance, t)
+        existing = has_measurement & ~new
 
         late = existing & (t < self.stamp)
         rewound = self._rewind(t, late)
@@ -388,16 +352,15 @@ class OpponentFilter:
         self._advance(t, existing)
 
         r = torch.zeros(self.batch, 2, 2, device=self.device, dtype=self.dtype)
-        r[:, 0, 0] = position_variance
-        r[:, 1, 1] = position_variance
+        r[:, 0, 0] = measurement_position_variance
+        r[:, 1, 1] = measurement_position_variance
         h = torch.zeros(2, N, device=self.device, dtype=self.dtype)
         h[0, PX] = 1.0
         h[1, PY] = 1.0
         accepted, position_nis = self._ekf_update(existing, xy, h, r, self.gate_nis, [False, False])
 
-        heading_rows = accepted & measures_heading
-        first_heading = heading_rows & ~self.heading_initialized
-        tracked = heading_rows & self.heading_initialized
+        first_heading = accepted & ~self.heading_initialized
+        tracked = accepted & self.heading_initialized
         within = (wrap_angle(yaw - self.x[:, THETA]).abs() <= math.pi / 2.0) | (
             self.p[:, THETA, THETA] >= FLIP_TEST_MAX_VARIANCE
         )
@@ -424,20 +387,18 @@ class OpponentFilter:
         self.consecutive_rejects = torch.where(
             accepted, torch.zeros_like(self.consecutive_rejects), self.consecutive_rejects
         )
-        self.output_stale = torch.where(accepted, false, self.output_stale)
         self.measured_yaw = torch.where(accepted, yaw, self.measured_yaw)
         self._push_snapshot(accepted)
 
         rejected = existing & ~accepted
-        self.output_stale = self.output_stale | rejected
         self.consecutive_rejects = torch.where(
             rejected, self.consecutive_rejects + 1, self.consecutive_rejects
         )
         reinit = rejected & (self.consecutive_rejects >= self.reinit_after_rejects)
-        self._init_track(reinit, xy, yaw, measures_heading, position_variance, t)
+        self._init_track(reinit, xy, yaw, measurement_position_variance, t)
 
-        self.output_stale = self.output_stale | (self.active & ~measured)
-        self._advance(t, self.active & self.output_stale)
+        self._advance(t, self.active & (~has_measurement | rejected))
+        self.active = self.active & (self._position_sigma(self.p) <= self.max_position_sigma_m)
 
         stats = UpdateStats(
             accepted=accepted,
@@ -449,20 +410,34 @@ class OpponentFilter:
             reinit=reinit,
             rewind_missed=rewind_missed,
         )
-        return self.render(self.output_stale), stats
+        return self.render(), stats
 
     def coast(self, now: float | torch.Tensor) -> RenderedEstimate:
-        """KalmanMotionEstimator::coast for the opponent rows: advance to now + lead, render."""
+        """KalmanMotionEstimator::coast for the opponent rows: render a prediction to now + lead."""
         t = self._rows(now)
-        self._advance(t + self.render_lead_s, self.active)
-        stale = self.output_stale | ((t - self.last_measured) > COAST_STALE_AGE_S)
-        return self.render(stale)
+        x, p, stamp, _ = self._predict(t + self.render_lead_s, self.active)
+        return self._render(x, p, stamp)
 
-    def render(self, stale: torch.Tensor) -> RenderedEstimate:
-        x = self.x[:, PX].clone()
-        y = self.x[:, PY].clone()
-        vx = self.x[:, VX].clone()
-        vy = self.x[:, VY].clone()
+    @staticmethod
+    def _position_sigma(p: torch.Tensor) -> torch.Tensor:
+        a = p[:, PX, PX]
+        c = p[:, PY, PY]
+        b = p[:, PX, PY]
+        largest = 0.5 * (a + c) + torch.sqrt(0.25 * (a - c) ** 2 + b * b)
+        return torch.sqrt(torch.clamp(largest, min=0.0))
+
+    def render(self) -> RenderedEstimate:
+        return self._render(self.x, self.p, self.stamp)
+
+    def _render(
+        self, state: torch.Tensor, p: torch.Tensor, stamp: torch.Tensor
+    ) -> RenderedEstimate:
+        moving = (stamp - self.last_measured) < self.max_coast_s
+        zero = torch.zeros_like(stamp)
+        x = state[:, PX].clone()
+        y = state[:, PY].clone()
+        vx = torch.where(moving, state[:, VX], zero)
+        vy = torch.where(moving, state[:, VY], zero)
         if self.bounds is not None:
             hx = self.bounds[:, 0]
             hy = self.bounds[:, 1]
@@ -471,28 +446,23 @@ class OpponentFilter:
             x = torch.minimum(torch.maximum(x, -hx), hx)
             y = torch.minimum(torch.maximum(y, -hy), hy)
 
-        a = self.p[:, PX, PX]
-        c = self.p[:, PY, PY]
-        b = self.p[:, PX, PY]
-        largest = 0.5 * (a + c) + torch.sqrt(0.25 * (a - c) ** 2 + b * b)
-        position_sigma = torch.sqrt(torch.clamp(largest, min=0.0))
+        position_sigma = self._position_sigma(p)
 
-        known = self.heading_initialized & ~self.heading_blind
+        known = self.heading_initialized
         inf = torch.full_like(x, math.inf)
         return RenderedEstimate(
             x=x,
             y=y,
-            yaw=torch.where(known, self.x[:, THETA], self.measured_yaw),
+            yaw=torch.where(known, state[:, THETA], self.measured_yaw),
             vx=vx,
             vy=vy,
-            omega=torch.where(known, self.x[:, OMEGA], torch.zeros_like(x)),
+            omega=torch.where(known & moving, state[:, OMEGA], torch.zeros_like(x)),
             position_sigma_m=position_sigma,
             heading_sigma_rad=torch.where(
-                known, torch.sqrt(torch.clamp(self.p[:, THETA, THETA], min=0.0)), inf
+                known, torch.sqrt(torch.clamp(p[:, THETA, THETA], min=0.0)), inf
             ),
             yaw_rate_sigma_rad_s=torch.where(
-                known, torch.sqrt(torch.clamp(self.p[:, OMEGA, OMEGA], min=0.0)), inf
+                known, torch.sqrt(torch.clamp(p[:, OMEGA, OMEGA], min=0.0)), inf
             ),
-            is_stale=stale.clone(),
             active=self.active.clone(),
         )

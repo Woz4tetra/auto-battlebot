@@ -1,25 +1,4 @@
-"""Robot telemetry for the sysid monitor: the frame schema, the plant inputs, the robot clock.
-
-``/robot/espnow_telemetry`` is the source. The column list is read from the JSON schema the
-recorder writes (``mcap_write.ESPNOW_TELEMETRY_JSON_SCHEMA``), so a field added there shows up
-here with no edit and a renamed one fails loudly where it is used instead of reading as NaN.
-Integers load as nullable ``Int64`` (``telemetry_seq`` is <NA> in recordings older than it),
-numbers as float with NaN for null, booleans as bool.
-
-Without ESP-NOW telemetry the source is ``/robot/esp32_diagnostics``, the robot's telemetry
-ring polled over WiFi (older recordings: its event stream), with the same drive fields.
-``from_diagnostics`` renames its ``seq`` to ``telemetry_seq`` so drops count the same way; the
-columns it lacks (``espnow_active``, ``autonomy_enabled``) read as False. Its ``backfill`` rows
-waited in the ring, so their ``host_receive_ns`` is late and the live clock skips them.
-
-Plant inputs:
-
-- fit input: ``left_cmd``/``right_cmd``, what the ESCs got after the deadband and the yaw loop,
-  through ``firmware_mixer.motor_to_plant``.
-- prediction input and stick display: ``a_percent``/``b_percent``, the arbitrated sticks before
-  the mixer. ``throttle = -a / 100`` (forward positive) and ``steer = -b / 100`` (left positive),
-  the plant's sign convention.
-"""
+"""Robot telemetry for the sysid monitor: the frame schema, the plant inputs, the robot clock."""
 
 from __future__ import annotations
 
@@ -40,7 +19,6 @@ from auto_battlebot.recording.mcap_write import ESPNOW_TELEMETRY_JSON_SCHEMA
 ESPNOW_TELEMETRY_TOPIC = "/robot/espnow_telemetry"
 ESP32_DIAGNOSTICS_TOPIC = "/robot/esp32_diagnostics"
 
-# crsf_bridge::three_state_switch: the flip switch position that turns the yaw loop on.
 FLIP_SWITCH_DOWN = 0
 
 
@@ -122,11 +100,6 @@ def sticks(a_percent: Any, b_percent: Any) -> tuple[np.ndarray, np.ndarray]:
     )
 
 
-# ---------------------------------------------------------------------------
-# Live robot clock
-# ---------------------------------------------------------------------------
-
-
 @dataclass
 class ClockStatus:
     offset_ms: float
@@ -137,12 +110,7 @@ class ClockStatus:
 
 
 class LiveClock:
-    """Robot ``timestamp_ms`` to host ns, refit over a sliding window.
-
-    Same lower-envelope line as ``esp32_clock.fit_robot_clock``, over the last ``window_s`` of
-    frames and refit every ``refit_s``. A reboot (robot time stepping back) drops the buffer.
-    Until the first fit, frames map through their receive time minus the smallest delay seen.
-    """
+    """Robot ``timestamp_ms`` to host ns, refit over a sliding window."""
 
     def __init__(self, window_s: float = 60.0, refit_s: float = 5.0) -> None:
         self.window_ms = int(window_s * 1000)
@@ -188,7 +156,7 @@ class LiveClock:
         host = np.fromiter(self._host, dtype=np.int64)
         fit = fit_robot_clock(robot, host)
         self._segment = fit.segments[-1]
-        res = fit.residual_ms
+        res = fit.receive_minus_mapped_ms
         self.status = ClockStatus(
             offset_ms=self._segment.offset_s * 1e3,
             drift_ppm=self._segment.drift_ppm,

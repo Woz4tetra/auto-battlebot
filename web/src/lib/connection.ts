@@ -1,8 +1,3 @@
-// Foxglove WebSocket client for viz_relay. One socket per page, reconnecting forever.
-//
-// Components subscribe by topic. The connection keeps the wanted topics across reconnects and
-// channel re-advertisements, so a subscriber never has to resubscribe itself.
-
 import {
   FoxgloveClient,
   type Channel,
@@ -24,8 +19,7 @@ export type ConnectionState = "connecting" | "open" | "closed";
 export interface RawMessage {
   channel: Channel;
   data: Uint8Array;
-  /** Relay log time in nanoseconds. */
-  timestamp: bigint;
+  logTimeNs: bigint;
 }
 export type RawListener = (message: RawMessage) => void;
 
@@ -33,14 +27,14 @@ const ACK_TOPIC = "/status/command_ack";
 const ACK_TIMEOUT_MS = 1000;
 const BACKOFF_MIN_MS = 500;
 const BACKOFF_MAX_MS = 5000;
-// The Foxglove SDK server answers 400 unless "foxglove.sdk.v1" is offered. The client library
-// speaks the same wire protocol, so offer both.
-const SILENCE_MS = 3000;
+export const SILENCE_MS = 3000;
 const PROBE_TIMEOUT_MS = 1500;
-// A handshake that has not opened by now is abandoned. Unplugging the cable mid-attempt leaves the
-// SYN unanswered, and iOS waits over a minute before failing it; nothing else retries meanwhile.
-const CONNECT_TIMEOUT_MS = 2000;
-const SUBPROTOCOLS = ["foxglove.sdk.v1", FoxgloveClient.SUPPORTED_SUBPROTOCOL];
+export const CONNECT_TIMEOUT_MS = 2000;
+export const SUBPROTOCOLS = ["foxglove.sdk.v1", FoxgloveClient.SUPPORTED_SUBPROTOCOL];
+
+export function asFoxgloveSocket(ws: WebSocket): IWebSocket {
+  return ws as unknown as IWebSocket;
+}
 
 export function relayUrl(): string {
   const fromEnv = import.meta.env.VITE_WS_URL as string | undefined;
@@ -56,7 +50,7 @@ interface PendingAck {
   timer: ReturnType<typeof setTimeout>;
 }
 
-class Connection {
+export class Connection {
   #url = relayUrl();
   #client: FoxgloveClient | null = null;
   #state: ConnectionState = "closed";
@@ -101,12 +95,6 @@ class Connection {
     setInterval(() => void this.#checkSilence(), 1000);
   }
 
-  // A socket can say "open" long after its network is gone: the Ethernet link dropping, or
-  // Safari handing back a dead socket after the screen unlocks. No close event comes until TCP
-  // gives up, minutes later. Status arrives at 10 Hz, so after SILENCE_MS with nothing, ask the
-  // relay over plain HTTP whether it has the app. A failed probe, or an app that is connected
-  // while this socket hears nothing, means the socket is dead: drop it and reconnect now. With
-  // the app down the relay is quiet on purpose, and the socket stays.
   async #checkSilence(): Promise<void> {
     if (this.#probing || this.#state !== "open") return;
     if (performance.now() - this.#lastMessageAt < SILENCE_MS) return;
@@ -127,7 +115,6 @@ class Connection {
     } finally {
       this.#probing = false;
     }
-    // Still the same socket, and still silent after the probe.
     if (!dead || this.#client !== client || !client) return;
     if (performance.now() - this.#lastMessageAt < SILENCE_MS) return;
     console.warn("relay socket silent; reconnecting");
@@ -148,7 +135,6 @@ class Connection {
     return () => this.#channelListeners.delete(cb);
   }
 
-  /** Typed subscription to a status topic. Payloads are JSON. */
   subscribe<T extends StatusTopic>(topic: T, cb: (m: StatusMessages[T]) => void): () => void {
     return this.#listen(topic, (m) => {
       const parsed = this.#parse<StatusMessages[T]>(m);
@@ -156,12 +142,10 @@ class Connection {
     });
   }
 
-  /** Subscription to any topic, delivering the raw payload bytes. */
   subscribeRaw(topic: string, cb: RawListener): () => void {
     return this.#listen(topic, cb);
   }
 
-  /** Subscription to any JSON topic. Messages that fail to parse are dropped. */
   subscribeJson<T>(topic: string, cb: (m: T, raw: RawMessage) => void): () => void {
     return this.#listen(topic, (m) => {
       const parsed = this.#parse<T>(m);
@@ -169,7 +153,6 @@ class Connection {
     });
   }
 
-  /** Publishes a command. Resolves on its ack, or rejects with "not delivered" after 1 s. */
   send<T extends CommandTopic>(topic: T, payload: CommandPayloads[T]): Promise<CommandAck> {
     const channelId = this.#clientChannels.get(topic);
     if (!this.#client || this.#state !== "open") {
@@ -224,7 +207,6 @@ class Connection {
     }
   }
 
-  /** Subscribes or unsubscribes one topic so it matches the listener set and the channel list. */
   #syncSubscription(topic: string): void {
     const client = this.#client;
     if (!client || this.#state !== "open") return;
@@ -253,8 +235,7 @@ class Connection {
       this.#scheduleReconnect();
       return;
     }
-    // The DOM send() signature is narrower than IWebSocket's; the client only sends ArrayBuffers.
-    const client = new FoxgloveClient({ ws: ws as unknown as IWebSocket });
+    const client = new FoxgloveClient({ ws: asFoxgloveSocket(ws) });
     this.#client = client;
     this.#connectTimer = setTimeout(() => {
       this.#connectTimer = null;
@@ -309,7 +290,7 @@ class Connection {
       const message: RawMessage = {
         channel,
         data: new Uint8Array(view.buffer, view.byteOffset, view.byteLength),
-        timestamp: event.timestamp,
+        logTimeNs: event.timestamp,
       };
       for (const cb of listeners) {
         try {
@@ -324,9 +305,7 @@ class Connection {
       this.#teardown();
       this.#scheduleReconnect();
     });
-    client.on("error", () => {
-      // "close" always follows, and it does the cleanup.
-    });
+    client.on("error", () => {});
   }
 
   #advertiseCommands(client: FoxgloveClient): void {

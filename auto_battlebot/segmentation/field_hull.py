@@ -1,27 +1,10 @@
-"""Cage floor region for a fixed camera: DeepLab floor mask plus a convex hull.
-
-Lifted out of ``training/model_eval/rembg_field.py``, which holds the same two
-pieces but no longer imports: it depends on ``auto_battlebot.background_subtraction``
-and ``auto_battlebot.floor_background``, both deleted in c4fed999.
-
-The hull matters because a robot standing on the floor punches a hole in the raw
-mask exactly where the robot is, and masking detections by that mask would delete
-the things being counted. The true field is a square seen in perspective, so it is
-convex, and the hull can only ever recover floor the mask lost.
-
-One hull per clip, not per frame. The camera does not move, so the mask is built
-from a per-pixel median over sampled frames: robots are absent from any given pixel
-in most samples, so the median has no robots on it and the hull has no holes to
-repair.
-
-The DeepLab loader lives in ``auto_battlebot.segmentation``, so this imports normally.
-"""
+"""Cage floor region for a fixed camera: DeepLab floor mask plus a convex hull."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import cv2
 import numpy as np
@@ -39,7 +22,7 @@ class FieldSegmenter:
             import torch
 
             from auto_battlebot.segmentation.load_deeplabv3 import common_transforms, load_model
-        except ImportError as error:  # pragma: no cover - environment problem, not logic
+        except ImportError as error:
             raise ImportError(
                 "DeepLab helpers not importable. Install the project with "
                 f"`pip install -e .` so auto_battlebot resolves. Original error: {error}"
@@ -70,35 +53,31 @@ class FieldSegmenter:
         return np.asarray(cv2.resize(mask, (width, height), interpolation=cv2.INTER_NEAREST))
 
 
-def largest_component_hull(mask: np.ndarray) -> tuple[np.ndarray, np.ndarray | None]:
-    """Largest blob in a 0/255 mask, replaced by its convex hull.
+class HullResult(NamedTuple):
+    mask: np.ndarray
+    polygon: np.ndarray | None
 
-    Returns the filled hull mask and its polygon, or (zeros, None) when the mask is
-    empty. The polygon is what gets cached and drawn; the mask is what gates boxes.
-    """
+
+def largest_component_hull(mask: np.ndarray) -> HullResult:
+    """Largest blob in a 0/255 mask, replaced by its convex hull."""
     binary = (mask > 0).astype(np.uint8)
     count, labels, stats, _ = cv2.connectedComponentsWithStats(binary, connectivity=8)
     if count <= 1:
-        return np.zeros_like(mask), None
+        return HullResult(np.zeros_like(mask), None)
 
     largest = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
     points = cv2.findNonZero((labels == largest).astype(np.uint8))
     if points is None:
-        return np.zeros_like(mask), None
+        return HullResult(np.zeros_like(mask), None)
 
     polygon = cv2.convexHull(points)
     hull = np.zeros_like(mask)
     cv2.fillConvexPoly(hull, polygon, 255)
-    return hull, polygon
+    return HullResult(hull, polygon)
 
 
 def median_frame(video_path: Path, samples: int = MEDIAN_SAMPLES) -> np.ndarray:
-    """Per-pixel median over frames spread evenly across the clip.
-
-    Robots move, so any given pixel shows bare floor in most samples and the median
-    is the empty cage. This is also the background model the report's first candidate
-    method is built on.
-    """
+    """Per-pixel median over frames spread evenly across the clip."""
     capture = cv2.VideoCapture(str(video_path))
     if not capture.isOpened():
         raise RuntimeError(f"Cannot open {video_path}")

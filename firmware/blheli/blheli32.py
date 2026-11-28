@@ -1,23 +1,5 @@
 #!/usr/bin/env python3
-"""Read, back up, and edit BLHeli_32 ESC settings through the 4-way passthrough.
-
-Over USB the robot runs firmware/BlHeli-Passthrough. Over WiFi (--url) it runs the Mk2 firmware,
-and the tool enters tuning mode for the command and leaves it after. ESC 0 is pin A2 (right),
-ESC 1 is pin A3 (left).
-
-    venv/bin/python firmware/blheli/blheli32.py read                    # print both ESCs
-    venv/bin/python firmware/blheli/blheli32.py backup out/             # save pages + decoded JSON
-    venv/bin/python firmware/blheli/blheli32.py show backup.json        # print a saved backup
-    venv/bin/python firmware/blheli/blheli32.py set backup.json demag_compensation=High \
-        rampup_power=60 -o new.json                                     # edit offline, validates
-    venv/bin/python firmware/blheli/blheli32.py set backup.json music_notes="A5 1/8 D5 1/4" \
-        name=LEFT -o new.json                                           # startup tune and name
-    venv/bin/python firmware/blheli/blheli32.py write new.json --esc 0  # diff, confirm, write
-    venv/bin/python firmware/blheli/blheli32.py fields                  # every field and range
-    venv/bin/python firmware/blheli/blheli32.py --url http://mr-stabs.local read  # over WiFi
-
-Field reference: firmware/blheli/README.md.
-"""
+"""Read, back up, and edit BLHeli_32 ESC settings through the 4-way passthrough."""
 
 from __future__ import annotations
 
@@ -42,7 +24,7 @@ def open_session(args: argparse.Namespace) -> tuple[Session, Callable[[], None]]
     if args.url:
         http = HttpPort(args.url)
         entered = http.enter_tuning()
-        session = Session(http, msp=False)
+        session = Session(http, switch_from_msp=False)
 
         def close_http() -> None:
             try:
@@ -81,13 +63,13 @@ def snapshot_json(s: EscSnapshot) -> dict[str, Any]:
         "esc": s.index,
         "read_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "signature": s.signature.hex(),
-        "page_b64": base64.b64encode(s.page).decode(),
-        "payload_hex": s.payload.hex(),
+        "page_b64": base64.b64encode(s.encrypted_page).decode(),
+        "payload_hex": s.decrypted_payload.hex(),
         "stats_hex": s.stats.hex(),
         "info_hex": s.info.hex(),
         "good_frames": s.good_frames,
         "bad_frames": s.bad_frames,
-        "settings": layout.decode(s.payload),
+        "settings": layout.decode(s.decrypted_payload),
     }
 
 
@@ -126,7 +108,9 @@ def cmd_read(args: argparse.Namespace) -> None:
     try:
         for esc in args.esc:
             s = session.read(esc)
-            print_settings(s.payload, f"ESC {esc}  frames good={s.good_frames} bad={s.bad_frames}")
+            print_settings(
+                s.decrypted_payload, f"ESC {esc}  frames good={s.good_frames} bad={s.bad_frames}"
+            )
     finally:
         close()
 
@@ -186,16 +170,14 @@ def cmd_write(args: argparse.Namespace) -> None:
             f"{args.file} was read from ESC {doc.get('esc')}, not {args.esc}. Settings such as "
             "direction differ per ESC: back up this ESC and edit that file instead."
         )
-    # An edit made with `set` must land on the settings it was made from. A plain backup is a
-    # restore and overwrites whatever the ESC holds.
     base = bytes.fromhex(doc["base_payload_hex"]) if "base_payload_hex" in doc else None
     session, close = open_session(args)
     try:
         before = session.read(args.esc)
-        if before.payload == payload:
+        if before.decrypted_payload == payload:
             print(f"ESC {args.esc} already holds these settings; nothing written")
             return
-        print_settings(payload, f"writing ESC {args.esc}", compare=before.payload)
+        print_settings(payload, f"writing ESC {args.esc}", compare=before.decrypted_payload)
         if input("write these settings? [y/N] ").strip().lower() != "y":
             raise SystemExit("not written")
         stamp = time.strftime("%Y-%m-%d_%H%M%S")
@@ -210,7 +192,7 @@ def cmd_write(args: argparse.Namespace) -> None:
 
 def cmd_fields(_: argparse.Namespace) -> None:
     for f in layout.FIELDS:
-        rng = f"{f.lo}..{f.hi}" if f.kind in ("int", "enum") else f.kind
+        rng = f"{f.lo}..{f.hi}" if f.kind in ("int", "enum") else f.kind.value
         opts = ""
         if f.options and len(f.options) <= 8:
             opts = "  " + ", ".join(f"{k}={v}" for k, v in f.options.items())

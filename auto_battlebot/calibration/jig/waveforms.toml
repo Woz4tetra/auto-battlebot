@@ -1,0 +1,163 @@
+[defaults]
+hold_s = 2.0
+coast_s = 3.0
+
+angular_cap = 0.24
+
+[waveform.lin_deadzone]
+kind = "staircase"
+channel = "linear"
+role = "fit"
+label = "linear deadzone staircase"
+from = 0.001
+to = 0.030
+step = 0.001
+both_directions = true
+hold_s = 0.5
+
+[waveform.lin_step_full]
+kind = "step"
+channel = "linear"
+role = "fit"
+label = "linear steps"
+amplitudes = [1.0, 0.75, 0.5, 0.25]
+shuttle = true
+reverse_cap = 0.4
+trim = false
+hold_s = 2.0
+
+[waveform.lin_coast]
+kind = "coast"
+channel = "linear"
+role = "fit"
+label = "linear coast tails"
+amplitude = 0.5
+reverse_cap = 0.4
+reps = 10
+shuttle = true
+trim = false
+
+[waveform.ang_deadzone]
+kind = "staircase"
+channel = "angular"
+role = "fit"
+label = "angular deadzone staircase"
+from = 0.001
+to = 0.030
+step = 0.001
+both_directions = true
+hold_s = 2.0
+
+[waveform.ang_step_full]
+kind = "step"
+channel = "angular"
+role = "fit"
+label = "angular steps"
+amplitudes = [0.25, 0.5, 0.75, 1.0]
+cap = 1.0
+hold_s = 3.0
+coast_s = 3.0
+shuttle = true
+
+[waveform.ang_coast]
+kind = "coast"
+channel = "angular"
+role = "fit"
+label = "angular coast tails"
+amplitude = 1.0
+reps = 10
+shuttle = true
+hold_s = 3.0
+
+[waveform.coupling_grid]
+kind = "grid"
+channel = "combined"
+role = "fit"
+label = "coupling grid"
+linear = [0.25, 0.5, 0.7, 0.76]
+angular = [-0.3, -0.2, -0.1, 0.0, 0.1, 0.2, 0.3]
+hold_s = 1.5
+
+[waveform.lin_prbs]
+kind = "prbs"
+channel = "linear"
+role = "holdout"
+label = "linear PRBS"
+amplitude = 0.4
+bit_ms = 60
+duration_s = 30
+seed = 44001
+
+[waveform.ang_prbs]
+kind = "prbs"
+channel = "angular"
+role = "holdout"
+label = "angular PRBS"
+amplitude = 0.5
+bit_ms = 60
+duration_s = 30
+seed = 44002
+
+[waveform.combined_prbs]
+kind = "prbs"
+channel = "combined"
+role = "holdout"
+label = "combined PRBS"
+amplitude = 0.3
+angular_amplitude = 0.5
+bit_ms = 60
+duration_s = 30
+seed = 44003
+
+[waveform.lin_chirp]
+kind = "chirp"
+channel = "linear"
+role = "holdout"
+label = "linear chirp"
+f0_hz = 0.2
+f1_hz = 8.0
+amplitude = 0.4
+duration_s = 30
+
+[waveform.ang_chirp]
+kind = "chirp"
+channel = "angular"
+role = "holdout"
+label = "angular chirp"
+f0_hz = 0.2
+f1_hz = 8.0
+amplitude = 0.5
+duration_s = 30
+
+[waveform.lin_sine]
+kind = "sine"
+channel = "linear"
+role = "holdout"
+label = "linear sine"
+freq_hz = 1.0
+amplitude = 0.4
+cycles = 10
+
+[waveform.lin_triangle]
+kind = "triangle"
+channel = "linear"
+role = "holdout"
+label = "linear triangle"
+freq_hz = 1.0
+amplitude = 0.4
+cycles = 12
+
+[waveform.operator]
+kind = "manual"
+channel = "combined"
+role = "holdout"
+label = "operator driving"
+duration_s = 60
+
+[waveform.trim]
+kind = "trim"
+channel = "linear"
+role = "holdout"
+label = "straight-line trim"
+amplitude = 0.15
+duration_s = 5

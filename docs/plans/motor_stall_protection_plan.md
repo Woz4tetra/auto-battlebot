@@ -34,14 +34,14 @@ Nothing in the current setup limits motor current or motor temperature:
 
 | Quantity | Value | Source |
 | --- | --- | --- |
-| Motor | Repeat Compact 1806, 2300 KV | `docs/plans/mujoco_warp_mr_stabs_plan.md` |
+| Motor | Repeat Compact 1806, 2300 KV | `docs/hardware/mr_stabs_mk2.md` |
 | Kt = Ke | 60 / (2 pi KV) = 4.152e-3 N m/A (V s/rad) | same |
 | Gear ratio N | 22.6 | same |
 | Gearbox efficiency eta | 0.8 | `auto_battlebot/mujoco_sim/actuator.py` default |
 | Wheel radius r | 25 mm | CAD |
 | Robot mass m | about 0.5 kg | mujoco plan |
 | Reflected rotor inertia per wheel | N^2 J_r = 4.77e-4 kg m^2 | mujoco plan |
-| Effective circuit resistance | 0.453 ohm | MuJoCo fit, `playground/calibration/out/mujoco_sysid/fit_2026:10:15_tag/fit.json` |
+| Effective circuit resistance | 0.453 ohm | MuJoCo fit, `data/calibration/mujoco_sysid/fit_2026:10:15_tag/fit.json` |
 | Pack | 4S, 16.8 V full, about 15.2 V under load | `NOMINAL_PACK_V` in actuator.py |
 | Shunt | 0.5 mohm, high side, ahead of both ESCs | `hardware/mr_stabs_mk2_pcb/pcba/design.py` |
 | INA238 conversion | ADC_CONFIG 0xBB69: 1052 us bus + 1052 us shunt, 4 averages, 8.4 ms per result | `vbat_sensor.cpp` |
@@ -467,7 +467,7 @@ and should run before item 4, so the thermal fit uses the fused `I_hat`.
    - **Fused gain.** Replay 2b over items 3 and 5. `g` should settle between 0.9 and 1.25. Outside
      that, fix `R_cold`, `P`, or the duty curve before the thermal fit.
 
-`playground/motor_guard/replay_guard.py` (new, one CLI) does the arithmetic for items 1, 4, 5, and
+`scripts/motor_guard/replay_guard.py` (new, one CLI) does the arithmetic for items 1, 4, 5, and
 6. It takes a dashboard CSV, reconstructs `I_hat_k` the way the firmware would (fused when the CSV
 has eRPM columns, shunt-only otherwise, so the 2026-10-21 CSV still works), runs the thermal model
 open loop, and prints `R_eff`, `P`, `g`, the would-be `dT` trace and scale, and a plot. It mirrors
@@ -650,12 +650,10 @@ add a hold input to `YawController::update` gated on `guard.state() == LIMITING`
   Fill them in all three `diag` literals in `main.cpp` (failsafe, disarmed, armed).
 - `firmware/shared/espnow_protocol/src/espnow_protocol.h` `TelemetryPayload`: add the same fields
   (8 floats, 3 bytes, one uint16). 118 B grows to 155 B before padding, under `AIR_MAX_PAYLOAD`
-  (245 B). Update the `static_assert(sizeof(TelemetryPayload) == ...)` and bump
-  `TELEMETRY_BATCH_VERSION` to 2.
-- Jetson decoder `src/esp32_diagnostics/esp32_telemetry_batch.cpp` rejects any `record_size`
-  mismatch, so update it in the same commit: copy the new fields into its entry struct and whatever
-  Foxglove channel it writes. Update `tests/esp32_diagnostics/test_esp32_wifi_telemetry.cpp` and
-  `tests/test_espnow_transmitter.cpp` fixtures.
+  (245 B). Update the `static_assert(sizeof(TelemetryPayload) == ...)`.
+- `EspNowTransmitter` drops any telemetry frame whose length is not `sizeof(TelemetryPayload)`,
+  so update `to_espnow_telemetry_json` and the `tests/test_espnow_transmitter.cpp` fixture in the
+  same commit.
 - `web/app.js` and `web/index.html`: a motor heat panel showing both rises against `rise_max_c`,
   each motor's speed and `I_hat`, a `STALL` badge per wheel, the scale as a percent, `g`, the
   state, and the sensor mode. Anything other than `FUSED` shows in amber, and `OFF` in red.
@@ -744,7 +742,7 @@ In the EKF arm, commands stay the predict-step input to the plant model, and eRP
 wheel-speed measurement in the update step. Order:
 
 1. Land bidirectional DShot and pass step 0.6.
-2. Measure the eRPM latency from the robot to the Jetson through the ESP-NOW telemetry ring.
+2. Measure the eRPM latency from the robot to the Jetson through the ESP-NOW telemetry.
 3. Record a few matches on the Jetson with telemetry in the MCAP. SVO replay cannot score this,
    since replay commands come from replay nav, not the driver.
 4. A/B command dead-reckoning against eRPM speed plus gyro yaw rate, binned by our-robot dropout

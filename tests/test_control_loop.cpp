@@ -1,32 +1,44 @@
-// SteppedControlLoop with rate_hz = 0 must run exactly one filter/target/navigation/transmit pass
-// per perception frame, matching what a single-threaded pipeline does. SVO replay cannot prove
-// that while playback frame selection stays nondeterministic, so prove it here against an inline
-// reference sequence written independently of the ControlLoop body.
-
 #include <gtest/gtest.h>
 
 #include <Eigen/Dense>
+#include <atomic>
+#include <chrono>
 #include <memory>
 #include <opencv2/core.hpp>
+#include <optional>
+#include <string>
+#include <thread>
 #include <vector>
 
+#include "command_shaper/plant_command_shaper.hpp"
+#include "control_loop/config.hpp"
 #include "control_loop/control_loop.hpp"
 #include "control_loop/stepped_control_loop.hpp"
+#include "control_loop/threaded_control_loop.hpp"
 #include "diagnostics_logger/diagnostics_logger.hpp"
+#include "health/performance_monitor.hpp"
 #include "navigation/navigation_interface.hpp"
-#include "robot_descriptions_cache.hpp"
+#include "plant/mrs_buff_mk3_params.hpp"
 #include "robot_filter/robot_front_back_filter.hpp"
+#include "time/clock_interface.hpp"
 #include "time/manual_clock.hpp"
+#include "time/stepped_clock.hpp"
 #include "transmitter/transmitter_interface.hpp"
 
 namespace auto_battlebot {
 namespace {
+const JigPlantParams kUnitGainPlant{.k_fwd = 1.0, .k_rev = 1.0, .k_ang = 1.0};
 
-// [control_loop] robot_cache_max_age_s default.
-constexpr double kCacheMaxAgeS = 0.25;
+constexpr StickCommand kNormalizedStickFeedback{0.3, 0.0, 0.15};
+constexpr int kOurPeriod = 40;
+constexpr int kOurSeenFrames = 35;
+constexpr int kOpponentPeriod = 25;
+constexpr int kOpponentSeenFrames = 22;
+constexpr double kLoopHz = 240.0;
+constexpr double kFrameHz = 30.0;
+constexpr size_t kCyclesPerFrame = static_cast<size_t>(kLoopHz / kFrameHz);
+constexpr size_t kFloorRoundingLossPerFrame = 1;
 
-/** Records every robot set navigation is asked to steer by, and derives a command from it so a
- *  filter difference shows up in the command stream too. */
 class RecordingNavigation : public NavigationInterface {
    public:
     bool initialize() override {
@@ -37,7 +49,7 @@ class RecordingNavigation : public NavigationInterface {
     VelocityCommand update(RobotDescriptionsStamped robots, FieldDescription field,
                            const TargetSelection &target) override {
         (void)field;
-        (void)target;
+        seen_targets.push_back(target);
         double sum_x = 0.0;
         double sum_y = 0.0;
         for (const auto &robot : robots.descriptions) {
@@ -57,14 +69,13 @@ class RecordingNavigation : public NavigationInterface {
     }
 
     std::vector<RobotDescriptionsStamped> seen_robots;
+    std::vector<TargetSelection> seen_targets;
     int initialize_calls = 0;
 
    private:
     NavigationVisualization last_visualization_;
 };
 
-/** Records commands and reports a fixed stick feedback, so the filter's dead reckoning has an
- *  input. The values are normalized [-1, 1]; consumers scale them by the plant gains. */
 class RecordingTransmitter : public TransmitterInterface {
    public:
     bool initialize() override { return true; }
@@ -72,30 +83,64 @@ class RecordingTransmitter : public TransmitterInterface {
     CommandFeedback update() override {
         update_calls++;
         CommandFeedback feedback;
-        feedback.stick_commands[FrameId::OUR_ROBOT_1] = {0.3, 0.0, 0.15};
+        feedback.stick_commands[FrameId::OUR_ROBOT_1] = kNormalizedStickFeedback;
         return feedback;
     }
 
-    void send(VelocityCommand command) override { sent.push_back(command); }
-    bool did_init_button_press() override { return false; }
+    void send(StickCommand command) override { sent.push_back(command); }
+    bool did_init_button_press() override { return init_button_pressed; }
+    void enable() override { enable_calls++; }
+    void disable() override { disable_calls++; }
     TransmitterStatus get_status() const override {
         return {.connected = true, .receiving_channels = true};
     }
 
-    std::vector<VelocityCommand> sent;
+    std::vector<StickCommand> sent;
     int update_calls = 0;
+    int enable_calls = 0;
+    int disable_calls = 0;
+    bool init_button_pressed = false;
 };
 
-/** Records the mode each get_target() call received; selects nothing. */
+class SlowInitTransmitter : public RecordingTransmitter {
+   public:
+    bool initialize() override {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        initialized = true;
+        return true;
+    }
+    void send(StickCommand command) override {
+        if (!initialized) sent_before_initialize = true;
+        RecordingTransmitter::send(command);
+    }
+
+    std::atomic<bool> initialized{false};
+    std::atomic<bool> sent_before_initialize{false};
+};
+
 class RecordingTargetSelector : public TargetSelectorInterface {
    public:
     std::optional<TargetSelection> get_target(const RobotDescriptionsStamped &,
                                               const FieldDescription &,
                                               BehaviorMode mode) override {
         seen_modes.push_back(mode);
-        return std::nullopt;
+        return next;
     }
     std::vector<BehaviorMode> seen_modes;
+    std::optional<TargetSelection> next;
+};
+
+class OrderRecordingFilter : public RobotFilterInterface {
+   public:
+    bool initialize(int) override { return true; }
+    void predict(double, CommandFeedback) override { calls.push_back("predict"); }
+    void correct(ModelResultStamped keypoints, FieldDescription, CameraInfo) override {
+        calls.push_back("correct");
+        corrected_stamps.push_back(keypoints.header.stamp);
+    }
+    RobotDescriptionsStamped state() const override { return {}; }
+    std::vector<std::string> calls;
+    std::vector<double> corrected_stamps;
 };
 
 CameraInfo make_camera_info() {
@@ -150,17 +195,12 @@ RobotFrontBackFilterConfiguration make_filter_config() {
     config.default_frame_id = FrameId::OUR_ROBOT_1;
     config.max_jump_distance = 1.0;
     config.max_consecutive_jump_rejects = 1;
-    config.blob_overwrite_min_distance_meters = 0.3;
-    config.blob_overwrite_size_scale = 0.5;
-    config.our_robot_hold_window_s = 0.4;
-    config.robot_keypoint_tracker_config.min_length_meters = 0.05;
-    config.robot_keypoint_tracker_config.max_length_meters = 2.0;
-    config.robot_keypoint_tracker_config.min_confidence = 0.2;
-    config.robot_keypoint_tracker_config.max_candidates = 8;
+    auto estimator = std::make_shared<KalmanMotionEstimatorConfiguration>();
+    estimator->plant = mrs_buff_mk3_plant();
+    config.motion_estimator = estimator;
     return config;
 }
 
-/** Frames covering measured tracks, our-robot dropouts, and opponent dropouts. */
 std::vector<ControlMeasurement> make_measurements(int count) {
     const CameraInfo camera_info = make_camera_info();
     const FieldDescription field = make_field();
@@ -171,15 +211,13 @@ std::vector<ControlMeasurement> make_measurements(int count) {
         m.field_description = field;
         m.keypoints.header.frame_id = FrameId::CAMERA;
         m.keypoints.header.stamp = 1.0 + 0.0333 * i;
-        m.robot_blob_keypoints.header.frame_id = FrameId::CAMERA;
-        m.robot_blob_keypoints.header.stamp = m.keypoints.header.stamp;
 
-        if ((i % 40) < 35) {
+        if ((i % kOurPeriod) < kOurSeenFrames) {
             const double x = 260.0 + 40.0 * std::sin(i * 0.05);
             append_pair(m.keypoints, Label::MRS_BUFF_MK3, KeypointLabel::MRS_BUFF_MK3_FRONT,
                         KeypointLabel::MRS_BUFF_MK3_BACK, 1, x, x + 40.0, 220.0, 0.9);
         }
-        if ((i % 25) < 22) {
+        if ((i % kOpponentPeriod) < kOpponentSeenFrames) {
             const double x = 400.0 - 30.0 * std::cos(i * 0.07);
             append_pair(m.keypoints, Label::OPPONENT, KeypointLabel::OPPONENT_FRONT,
                         KeypointLabel::OPPONENT_BACK, 2, x, x + 35.0, 300.0, 0.85);
@@ -195,7 +233,6 @@ void expect_robots_equal(const RobotDescriptionsStamped &a, const RobotDescripti
     for (size_t i = 0; i < a.descriptions.size(); ++i) {
         const std::string where = "frame " + std::to_string(index) + " desc " + std::to_string(i);
         EXPECT_EQ(a.descriptions[i].frame_id, b.descriptions[i].frame_id) << where;
-        EXPECT_EQ(a.descriptions[i].is_stale, b.descriptions[i].is_stale) << where;
         EXPECT_EQ(a.descriptions[i].pose.position.x, b.descriptions[i].pose.position.x) << where;
         EXPECT_EQ(a.descriptions[i].pose.position.y, b.descriptions[i].pose.position.y) << where;
     }
@@ -206,8 +243,7 @@ void expect_robots_equal(const RobotDescriptionsStamped &a, const RobotDescripti
 TEST(ControlLoopTest, SteppedZeroRateMatchesInlineSequence) {
     const auto measurements = make_measurements(200);
 
-    // Reference: the single-threaded order, written out inline.
-    std::vector<VelocityCommand> reference_commands;
+    std::vector<StickCommand> reference_commands;
     std::vector<RobotDescriptionsStamped> reference_robots;
     {
         auto config = make_filter_config();
@@ -215,24 +251,22 @@ TEST(ControlLoopTest, SteppedZeroRateMatchesInlineSequence) {
         ASSERT_TRUE(filter.initialize(1));
         RecordingNavigation navigation;
         RecordingTransmitter transmitter;
-        RobotDescriptionsCache cache(kCacheMaxAgeS);
+        const PlantCommandShaper shaper(kUnitGainPlant, 1.0);
         auto clock = std::make_shared<ManualClock>();
 
         for (const auto &m : measurements) {
             const CommandFeedback feedback = transmitter.update();
             clock->set(m.keypoints.header.stamp);
+            filter.correct(m.keypoints, m.field_description, m.camera_info);
             filter.predict(clock->now(), feedback);
-            filter.correct(m.keypoints, m.field_description, m.camera_info, m.robot_blob_keypoints);
             const RobotDescriptionsStamped robots = filter.state();
-            auto cached = cache.resolve(robots);
-            transmitter.send(navigation.update(cached.robots, m.field_description, {}));
+            transmitter.send(shaper.shape(navigation.update(robots, m.field_description, {})));
             reference_robots.push_back(robots);
         }
         reference_commands = transmitter.sent;
     }
 
-    // Under test: the same components driven through the control loop at rate_hz = 0.
-    std::vector<VelocityCommand> loop_commands;
+    std::vector<StickCommand> loop_commands;
     std::vector<RobotDescriptionsStamped> loop_robots;
     {
         auto config = make_filter_config();
@@ -241,8 +275,9 @@ TEST(ControlLoopTest, SteppedZeroRateMatchesInlineSequence) {
         auto navigation = std::make_shared<RecordingNavigation>();
         auto transmitter = std::make_shared<RecordingTransmitter>();
         auto clock = std::make_shared<ManualClock>();
-        auto loop = std::make_shared<ControlLoop>(filter, nullptr, navigation, transmitter, clock,
-                                                  nullptr, kCacheMaxAgeS);
+        auto loop = std::make_shared<ControlLoop>(
+            filter, nullptr, navigation, std::make_shared<PlantCommandShaper>(kUnitGainPlant, 1.0),
+            transmitter, clock, nullptr);
         SteppedControlLoop driver(loop, 0.0);
         driver.start();
 
@@ -263,14 +298,13 @@ TEST(ControlLoopTest, SteppedZeroRateMatchesInlineSequence) {
     for (size_t i = 0; i < reference_commands.size(); ++i) {
         const int index = static_cast<int>(i);
         ASSERT_NO_FATAL_FAILURE(expect_robots_equal(reference_robots[i], loop_robots[i], index));
-        EXPECT_EQ(reference_commands[i].linear_x, loop_commands[i].linear_x) << "frame " << index;
-        EXPECT_EQ(reference_commands[i].angular_z, loop_commands[i].angular_z) << "frame " << index;
+        EXPECT_EQ(reference_commands[i].forward, loop_commands[i].forward) << "frame " << index;
+        EXPECT_EQ(reference_commands[i].yaw, loop_commands[i].yaw) << "frame " << index;
     }
 
-    // Guard against a scenario that passes by producing nothing.
     const bool any_motion = std::any_of(loop_commands.begin(), loop_commands.end(),
-                                        [](const VelocityCommand &c) { return c.linear_x != 0.0; });
-    EXPECT_TRUE(any_motion);
+                                        [](const StickCommand &c) { return c.forward != 0.0; });
+    ASSERT_TRUE(any_motion) << "scenario produced no motion; equality above would prove nothing";
 }
 
 TEST(ControlLoopTest, ZeroRateRunsExactlyOneCyclePerAdvance) {
@@ -280,19 +314,45 @@ TEST(ControlLoopTest, ZeroRateRunsExactlyOneCyclePerAdvance) {
     auto navigation = std::make_shared<RecordingNavigation>();
     auto transmitter = std::make_shared<RecordingTransmitter>();
     auto clock = std::make_shared<ManualClock>();
-    auto loop = std::make_shared<ControlLoop>(filter, nullptr, navigation, transmitter, clock,
-                                              nullptr, kCacheMaxAgeS);
+    auto loop = std::make_shared<ControlLoop>(
+        filter, nullptr, navigation, std::make_shared<PlantCommandShaper>(kUnitGainPlant, 1.0),
+        transmitter, clock, nullptr);
     SteppedControlLoop driver(loop, 0.0);
 
     const auto measurements = make_measurements(10);
     for (const auto &m : measurements) {
         clock->set(m.keypoints.header.stamp);
         loop->submit_measurement(m);
-        // Deliberately uneven advance times: at rate_hz = 0 the cycle count must not depend on
-        // them, which is why 0 exists rather than setting rate_hz to the camera rate.
         driver.advance_to(m.keypoints.header.stamp * 1.5);
     }
     EXPECT_EQ(transmitter->sent.size(), measurements.size());
+}
+
+class CountingClock : public ClockInterface {
+   public:
+    double now() const override {
+        ++reads;
+        return 0.0;
+    }
+    mutable int reads = 0;
+};
+
+TEST(ControlLoopTest, NoCycleReadsClockBeforeFirstFrame) {
+    auto config = make_filter_config();
+    auto filter = std::make_shared<RobotFrontBackFilter>(config);
+    ASSERT_TRUE(filter->initialize(1));
+    auto navigation = std::make_shared<RecordingNavigation>();
+    auto transmitter = std::make_shared<RecordingTransmitter>();
+    auto clock = std::make_shared<CountingClock>();
+    auto loop = std::make_shared<ControlLoop>(
+        filter, nullptr, navigation, std::make_shared<PlantCommandShaper>(kUnitGainPlant, 1.0),
+        transmitter, clock, nullptr);
+    SteppedControlLoop driver(loop, 0.0);
+
+    for (int i = 0; i < 5; ++i) driver.advance_to(1.0 + i);
+
+    EXPECT_EQ(clock->reads, 0);
+    EXPECT_TRUE(transmitter->sent.empty());
 }
 
 TEST(ControlLoopTest, NonZeroRateRunsMultipleCyclesPerFrame) {
@@ -302,10 +362,10 @@ TEST(ControlLoopTest, NonZeroRateRunsMultipleCyclesPerFrame) {
     auto navigation = std::make_shared<RecordingNavigation>();
     auto transmitter = std::make_shared<RecordingTransmitter>();
     auto clock = std::make_shared<ManualClock>();
-    auto loop = std::make_shared<ControlLoop>(filter, nullptr, navigation, transmitter, clock,
-                                              nullptr, kCacheMaxAgeS);
-    // 240 Hz against 30 Hz frames: 8 cycles per frame after the first.
-    SteppedControlLoop driver(loop, 240.0);
+    auto loop = std::make_shared<ControlLoop>(
+        filter, nullptr, navigation, std::make_shared<PlantCommandShaper>(kUnitGainPlant, 1.0),
+        transmitter, clock, nullptr);
+    SteppedControlLoop driver(loop, kLoopHz);
 
     const auto measurements = make_measurements(10);
     for (const auto &m : measurements) {
@@ -313,13 +373,48 @@ TEST(ControlLoopTest, NonZeroRateRunsMultipleCyclesPerFrame) {
         loop->submit_measurement(m);
         driver.advance_to(m.keypoints.header.stamp);
     }
-    // 240 Hz over a 33.3 ms frame is 7.99 periods, so floor() gives 7 or 8 depending on
-    // accumulated rounding. Assert the rate is tracked, not an exact count that would make the
-    // test a hostage to floating point.
     const size_t cycles = transmitter->sent.size();
     const size_t frames_after_first = measurements.size() - 1;
-    EXPECT_GE(cycles, 1u + 7u * frames_after_first);
-    EXPECT_LE(cycles, 1u + 8u * frames_after_first);
+    EXPECT_GE(cycles, 1u + (kCyclesPerFrame - kFloorRoundingLossPerFrame) * frames_after_first);
+    EXPECT_LE(cycles, 1u + kCyclesPerFrame * frames_after_first);
+}
+
+class PredictTimeFilter : public RobotFilterInterface {
+   public:
+    bool initialize(int) override { return true; }
+    void predict(double now, CommandFeedback) override { times.push_back(now); }
+    void correct(ModelResultStamped, FieldDescription, CameraInfo) override {}
+    RobotDescriptionsStamped state() const override { return {}; }
+    std::vector<double> times;
+};
+
+TEST(ControlLoopTest, SteppedClockGivesEachCatchUpCycleItsOwnTime) {
+    constexpr double kRateHz = 250.0;
+    constexpr double kPeriod = 1.0 / kRateHz;
+    auto filter = std::make_shared<PredictTimeFilter>();
+    auto clock = std::make_shared<SteppedClock>();
+    auto loop =
+        std::make_shared<ControlLoop>(filter, nullptr, std::make_shared<RecordingNavigation>(),
+                                      std::make_shared<PlantCommandShaper>(kUnitGainPlant, 1.0),
+                                      std::make_shared<RecordingTransmitter>(), clock, nullptr);
+    SteppedControlLoop driver(loop, kRateHz);
+
+    const auto measurements = make_measurements(10);
+    for (const auto &m : measurements) {
+        clock->set(m.keypoints.header.stamp);
+        loop->submit_measurement(m);
+        driver.advance_to(m.keypoints.header.stamp);
+    }
+
+    const double first_stamp = measurements.front().keypoints.header.stamp;
+    const double last_stamp = measurements.back().keypoints.header.stamp;
+    ASSERT_GT(filter->times.size(), measurements.size());
+    EXPECT_EQ(filter->times.front(), first_stamp);
+    for (size_t i = 1; i < filter->times.size(); ++i) {
+        EXPECT_NEAR(filter->times[i] - filter->times[i - 1], kPeriod, 1e-9) << "cycle " << i;
+    }
+    EXPECT_LE(filter->times.back(), last_stamp);
+    EXPECT_GT(filter->times.back(), last_stamp - kPeriod);
 }
 
 TEST(ControlLoopTest, MeasurementIsCorrectedExactlyOnce) {
@@ -329,8 +424,9 @@ TEST(ControlLoopTest, MeasurementIsCorrectedExactlyOnce) {
     auto navigation = std::make_shared<RecordingNavigation>();
     auto transmitter = std::make_shared<RecordingTransmitter>();
     auto clock = std::make_shared<ManualClock>();
-    auto loop = std::make_shared<ControlLoop>(filter, nullptr, navigation, transmitter, clock,
-                                              nullptr, kCacheMaxAgeS);
+    auto loop = std::make_shared<ControlLoop>(
+        filter, nullptr, navigation, std::make_shared<PlantCommandShaper>(kUnitGainPlant, 1.0),
+        transmitter, clock, nullptr);
     SteppedControlLoop driver(loop, 0.0);
 
     const auto measurements = make_measurements(2);
@@ -339,15 +435,12 @@ TEST(ControlLoopTest, MeasurementIsCorrectedExactlyOnce) {
     driver.advance_to(measurements[0].keypoints.header.stamp);
     const auto after_first = loop->latest_output().robots;
 
-    // No new measurement: further cycles predict only and must not refold the last correction.
     driver.advance_to(measurements[0].keypoints.header.stamp);
     driver.advance_to(measurements[0].keypoints.header.stamp);
     const auto after_extra_cycles = loop->latest_output().robots;
 
     ASSERT_EQ(after_first.descriptions.size(), after_extra_cycles.descriptions.size());
     for (size_t i = 0; i < after_first.descriptions.size(); ++i) {
-        // Every track is stale now, so a cycle without a measurement must leave poses untouched:
-        // this filter only propagates inside correct().
         EXPECT_EQ(after_first.descriptions[i].pose.position.x,
                   after_extra_cycles.descriptions[i].pose.position.x);
     }
@@ -361,8 +454,9 @@ TEST(ControlLoopTest, BehaviorModeReachesSelectorAndOutput) {
     auto transmitter = std::make_shared<RecordingTransmitter>();
     auto selector = std::make_shared<RecordingTargetSelector>();
     auto clock = std::make_shared<ManualClock>();
-    auto loop = std::make_shared<ControlLoop>(filter, selector, navigation, transmitter, clock,
-                                              nullptr, kCacheMaxAgeS);
+    auto loop = std::make_shared<ControlLoop>(
+        filter, selector, navigation, std::make_shared<PlantCommandShaper>(kUnitGainPlant, 1.0),
+        transmitter, clock, nullptr);
     loop->set_behavior_mode(BehaviorMode::RUN_AWAY);
     SteppedControlLoop driver(loop, 0.0);
     driver.start();
@@ -393,8 +487,9 @@ TEST(ControlLoopTest, BehaviorModeIsLoggedEveryCycle) {
     auto transmitter = std::make_shared<RecordingTransmitter>();
     auto selector = std::make_shared<RecordingTargetSelector>();
     auto clock = std::make_shared<ManualClock>();
-    auto loop = std::make_shared<ControlLoop>(filter, selector, navigation, transmitter, clock,
-                                              nullptr, kCacheMaxAgeS);
+    auto loop = std::make_shared<ControlLoop>(
+        filter, selector, navigation, std::make_shared<PlantCommandShaper>(kUnitGainPlant, 1.0),
+        transmitter, clock, nullptr);
 
     loop->set_behavior_mode(BehaviorMode::RUN_AWAY);
     SteppedControlLoop driver(loop, 0.0);
@@ -428,8 +523,9 @@ TEST(ControlLoopTest, TargetOverrideBypassesSelectorUntilCleared) {
     auto transmitter = std::make_shared<RecordingTransmitter>();
     auto selector = std::make_shared<RecordingTargetSelector>();
     auto clock = std::make_shared<ManualClock>();
-    auto loop = std::make_shared<ControlLoop>(filter, selector, navigation, transmitter, clock,
-                                              nullptr, kCacheMaxAgeS);
+    auto loop = std::make_shared<ControlLoop>(
+        filter, selector, navigation, std::make_shared<PlantCommandShaper>(kUnitGainPlant, 1.0),
+        transmitter, clock, nullptr);
     loop->set_behavior_mode(BehaviorMode::RUN_AWAY);
     loop->set_target_override(Pose2D{.x = 0.4, .y = -0.3, .yaw = 0.0});
     SteppedControlLoop driver(loop, 0.0);
@@ -450,7 +546,6 @@ TEST(ControlLoopTest, TargetOverrideBypassesSelectorUntilCleared) {
     EXPECT_DOUBLE_EQ(held.target.pose.x, 0.4);
     EXPECT_DOUBLE_EQ(held.target.pose.y, -0.3);
     EXPECT_EQ(held.target.label, Label::EMPTY);
-    // The held point still carries the mode navigation steers under.
     EXPECT_EQ(held.target.mode, BehaviorMode::RUN_AWAY);
 
     loop->set_target_override(std::nullopt);
@@ -459,4 +554,418 @@ TEST(ControlLoopTest, TargetOverrideBypassesSelectorUntilCleared) {
     EXPECT_FALSE(loop->latest_output().manual_target);
 }
 
+TEST(ControlLoopTest, HeldTargetResumesAfterAnOverrideClears) {
+    auto config = make_filter_config();
+    auto filter = std::make_shared<RobotFrontBackFilter>(config);
+    ASSERT_TRUE(filter->initialize(1));
+    auto navigation = std::make_shared<RecordingNavigation>();
+    auto selector = std::make_shared<RecordingTargetSelector>();
+    auto clock = std::make_shared<ManualClock>();
+    auto loop = std::make_shared<ControlLoop>(
+        filter, selector, navigation, std::make_shared<PlantCommandShaper>(kUnitGainPlant, 1.0),
+        std::make_shared<RecordingTransmitter>(), clock, nullptr);
+    SteppedControlLoop driver(loop, 0.0);
+    driver.start();
+    const auto measurements = make_measurements(3);
+    auto step = [&](const ControlMeasurement &m) {
+        driver.pump_input();
+        clock->set(m.keypoints.header.stamp);
+        loop->submit_measurement(m);
+        driver.advance_to(m.keypoints.header.stamp);
+    };
+
+    selector->next = TargetSelection{.pose = Pose2D{.x = 0.5, .y = 0.1, .yaw = 0.0}};
+    step(measurements[0]);
+    loop->set_target_override(Pose2D{.x = -0.4, .y = 0.0, .yaw = 0.0});
+    step(measurements[1]);
+    loop->set_target_override(std::nullopt);
+    selector->next = std::nullopt;
+    step(measurements[2]);
+
+    ASSERT_FALSE(navigation->seen_targets.empty());
+    EXPECT_DOUBLE_EQ(navigation->seen_targets.back().pose.x, 0.5);
+}
+
+TEST(ControlLoopTest, ReusedTargetCarriesTheCurrentBehaviorMode) {
+    auto config = make_filter_config();
+    auto filter = std::make_shared<RobotFrontBackFilter>(config);
+    ASSERT_TRUE(filter->initialize(1));
+    auto navigation = std::make_shared<RecordingNavigation>();
+    auto selector = std::make_shared<RecordingTargetSelector>();
+    auto clock = std::make_shared<ManualClock>();
+    auto loop = std::make_shared<ControlLoop>(
+        filter, selector, navigation, std::make_shared<PlantCommandShaper>(kUnitGainPlant, 1.0),
+        std::make_shared<RecordingTransmitter>(), clock, nullptr);
+    SteppedControlLoop driver(loop, 0.0);
+    driver.start();
+    const auto measurements = make_measurements(2);
+    auto step = [&](const ControlMeasurement &m) {
+        driver.pump_input();
+        clock->set(m.keypoints.header.stamp);
+        loop->submit_measurement(m);
+        driver.advance_to(m.keypoints.header.stamp);
+    };
+
+    selector->next = TargetSelection{.pose = Pose2D{.x = 0.5, .y = 0.1, .yaw = 0.0}};
+    step(measurements[0]);
+    selector->next = std::nullopt;
+    loop->set_behavior_mode(BehaviorMode::RUN_AWAY);
+    step(measurements[1]);
+
+    ASSERT_FALSE(navigation->seen_targets.empty());
+    EXPECT_DOUBLE_EQ(navigation->seen_targets.back().pose.x, 0.5);
+    EXPECT_EQ(navigation->seen_targets.back().mode, BehaviorMode::RUN_AWAY);
+}
+
+TEST(ControlLoopTest, WatchdogStampAdvancesWhileWaitingForTheField) {
+    auto config = make_filter_config();
+    auto filter = std::make_shared<RobotFrontBackFilter>(config);
+    ASSERT_TRUE(filter->initialize(1));
+    auto clock = std::make_shared<ManualClock>();
+    auto loop =
+        std::make_shared<ControlLoop>(filter, nullptr, std::make_shared<RecordingNavigation>(),
+                                      std::make_shared<PlantCommandShaper>(kUnitGainPlant, 1.0),
+                                      std::make_shared<RecordingTransmitter>(), clock, nullptr);
+    SteppedControlLoop driver(loop, 0.0);
+    driver.start();
+    const auto before = loop->last_cycle_wall_time();
+    clock->set(1.0);
+    driver.advance_to(1.0);
+    EXPECT_GT(loop->last_cycle_wall_time(), before);
+}
+
+TEST(ControlLoopTest, SubmitMeasurementReplacesUnconsumed) {
+    auto filter = std::make_shared<OrderRecordingFilter>();
+    auto clock = std::make_shared<ManualClock>();
+    auto loop =
+        std::make_shared<ControlLoop>(filter, nullptr, std::make_shared<RecordingNavigation>(),
+                                      std::make_shared<PlantCommandShaper>(kUnitGainPlant, 1.0),
+                                      std::make_shared<RecordingTransmitter>(), clock, nullptr);
+    SteppedControlLoop driver(loop, 0.0);
+    driver.start();
+    const auto measurements = make_measurements(2);
+    loop->submit_measurement(measurements[0]);
+    loop->submit_measurement(measurements[1]);
+    driver.advance_to(1.0);
+    driver.advance_to(1.0);
+    ASSERT_EQ(filter->corrected_stamps.size(), 1u);
+    EXPECT_EQ(filter->corrected_stamps[0], measurements[1].keypoints.header.stamp);
+}
+
+TEST(ControlLoopTest, InitialAutonomyStateReachesTransmitter) {
+    auto make_loop = [](std::shared_ptr<RecordingTransmitter> transmitter) {
+        return std::make_shared<ControlLoop>(
+            std::make_shared<OrderRecordingFilter>(), nullptr,
+            std::make_shared<RecordingNavigation>(),
+            std::make_shared<PlantCommandShaper>(kUnitGainPlant, 1.0), std::move(transmitter),
+            std::make_shared<ManualClock>(), nullptr);
+    };
+
+    auto enabled_transmitter = std::make_shared<RecordingTransmitter>();
+    auto enabled_loop = make_loop(enabled_transmitter);
+    enabled_loop->run_cycle();
+    EXPECT_EQ(enabled_transmitter->enable_calls, 1);
+    EXPECT_EQ(enabled_transmitter->disable_calls, 0);
+    enabled_loop->run_cycle();
+    EXPECT_EQ(enabled_transmitter->enable_calls, 1);
+
+    auto disabled_transmitter = std::make_shared<RecordingTransmitter>();
+    auto disabled_loop = make_loop(disabled_transmitter);
+    disabled_loop->set_autonomy_enabled(false);
+    disabled_loop->run_cycle();
+    EXPECT_EQ(disabled_transmitter->enable_calls, 0);
+    EXPECT_EQ(disabled_transmitter->disable_calls, 1);
+}
+
+TEST(ControlLoopTest, SteppedPumpInputLatchesInitButtonWithoutCycling) {
+    auto transmitter = std::make_shared<RecordingTransmitter>();
+    auto loop = std::make_shared<ControlLoop>(
+        std::make_shared<OrderRecordingFilter>(), nullptr, std::make_shared<RecordingNavigation>(),
+        std::make_shared<PlantCommandShaper>(kUnitGainPlant, 1.0), transmitter,
+        std::make_shared<ManualClock>(), nullptr);
+    SteppedControlLoop driver(loop, 0.0);
+    transmitter->init_button_pressed = true;
+    driver.pump_input();
+    EXPECT_EQ(transmitter->update_calls, 1);
+    EXPECT_TRUE(transmitter->sent.empty());
+    EXPECT_TRUE(driver.take_init_button_press());
+    EXPECT_FALSE(driver.take_init_button_press());
+}
+
+class TimestampingTransmitter : public RecordingTransmitter {
+   public:
+    void send(StickCommand command) override {
+        std::lock_guard<std::mutex> lock(mutex);
+        send_times.push_back(std::chrono::steady_clock::now());
+        if (send_times.size() == 1) std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        RecordingTransmitter::send(command);
+    }
+
+    std::mutex mutex;
+    std::vector<std::chrono::steady_clock::time_point> send_times;
+};
+
+TEST(ControlLoopTest, SteppedCatchUpCappedAfterStall) {
+    auto transmitter = std::make_shared<RecordingTransmitter>();
+    auto loop = std::make_shared<ControlLoop>(
+        std::make_shared<OrderRecordingFilter>(), nullptr, std::make_shared<RecordingNavigation>(),
+        std::make_shared<PlantCommandShaper>(kUnitGainPlant, 1.0), transmitter,
+        std::make_shared<ManualClock>(), nullptr);
+    constexpr int kCap = 5;
+    SteppedControlLoop driver(loop, 240.0, kCap);
+
+    loop->submit_measurement(make_measurements(1)[0]);
+    driver.advance_to(0.0);
+    ASSERT_EQ(transmitter->sent.size(), 1u);
+    driver.advance_to(10.0);
+    EXPECT_EQ(transmitter->sent.size(), 1u + kCap) << "a 10 s stall replayed more than the cap";
+}
+
+TEST(ControlLoopTest, ThreadedResyncsAfterOverrun) {
+    auto transmitter = std::make_shared<TimestampingTransmitter>();
+    auto loop = std::make_shared<ControlLoop>(
+        std::make_shared<OrderRecordingFilter>(), nullptr, std::make_shared<RecordingNavigation>(),
+        std::make_shared<PlantCommandShaper>(kUnitGainPlant, 1.0), transmitter,
+        std::make_shared<ManualClock>(), nullptr);
+    ThreadedControlLoop driver(loop, 250.0, 20.0);
+    loop->submit_measurement(make_measurements(1)[0]);
+    ASSERT_TRUE(driver.start());
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    driver.stop();
+
+    std::lock_guard<std::mutex> lock(transmitter->mutex);
+    ASSERT_GE(transmitter->send_times.size(), 6u);
+    for (size_t i = 2; i < 6; ++i) {
+        const auto gap = transmitter->send_times[i] - transmitter->send_times[i - 1];
+        EXPECT_GE(gap, std::chrono::milliseconds(2)) << "cycle " << i << " ran back to back";
+    }
+}
+
+TEST(ControlLoopTest, ThreadedPumpInputLeavesTheTransmitterToTheControlThread) {
+    auto transmitter = std::make_shared<RecordingTransmitter>();
+    auto loop = std::make_shared<ControlLoop>(
+        std::make_shared<OrderRecordingFilter>(), nullptr, std::make_shared<RecordingNavigation>(),
+        std::make_shared<PlantCommandShaper>(kUnitGainPlant, 1.0), transmitter,
+        std::make_shared<ManualClock>(), nullptr);
+    ThreadedControlLoop driver(loop, 250.0, 20.0);
+    driver.pump_input();
+    EXPECT_EQ(transmitter->update_calls, 0);
+}
+
+TEST(ControlLoopTest, ThreadedStartInitializesTransmitterBeforeFirstCycle) {
+    auto transmitter = std::make_shared<SlowInitTransmitter>();
+    auto loop = std::make_shared<ControlLoop>(
+        std::make_shared<OrderRecordingFilter>(), nullptr, std::make_shared<RecordingNavigation>(),
+        std::make_shared<PlantCommandShaper>(kUnitGainPlant, 1.0), transmitter,
+        std::make_shared<ManualClock>(), nullptr);
+    ThreadedControlLoop driver(loop, 250.0, 20.0);
+    loop->submit_measurement(make_measurements(1)[0]);
+    EXPECT_TRUE(driver.start());
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    driver.stop();
+    EXPECT_TRUE(transmitter->initialized);
+    EXPECT_FALSE(transmitter->sent.empty());
+    EXPECT_FALSE(transmitter->sent_before_initialize);
+}
+
+TEST(ControlLoopTest, ThreadedForwardersSurviveConcurrentCallers) {
+    auto transmitter = std::make_shared<RecordingTransmitter>();
+    auto loop = std::make_shared<ControlLoop>(
+        std::make_shared<OrderRecordingFilter>(), nullptr, std::make_shared<RecordingNavigation>(),
+        std::make_shared<PlantCommandShaper>(kUnitGainPlant, 1.0), transmitter,
+        std::make_shared<ManualClock>(), nullptr);
+    ThreadedControlLoop driver(loop, 250.0, 20.0);
+    loop->submit_measurement(make_measurements(1)[0]);
+    ASSERT_TRUE(driver.start());
+
+    std::atomic<bool> done{false};
+    std::vector<std::thread> callers;
+    for (int t = 0; t < 4; ++t) {
+        callers.emplace_back([&driver, &done, t] {
+            while (!done) {
+                driver.set_autonomy_enabled(t % 2 == 0);
+                driver.set_target_override(std::nullopt);
+                driver.request_filter_reinit(t);
+                (void)driver.latest_output();
+                (void)driver.transmitter_status();
+                (void)driver.last_visualization();
+                (void)driver.take_init_button_press();
+            }
+        });
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    done = true;
+    for (auto &caller : callers) caller.join();
+    driver.stop();
+    EXPECT_FALSE(transmitter->sent.empty());
+}
+
+TEST(ControlLoopTest, FilterCorrectsBeforeItPredicts) {
+    auto filter = std::make_shared<OrderRecordingFilter>();
+    auto clock = std::make_shared<ManualClock>();
+    auto loop =
+        std::make_shared<ControlLoop>(filter, nullptr, std::make_shared<RecordingNavigation>(),
+                                      std::make_shared<PlantCommandShaper>(kUnitGainPlant, 1.0),
+                                      std::make_shared<RecordingTransmitter>(), clock, nullptr);
+    SteppedControlLoop driver(loop, 0.0);
+    driver.start();
+    const auto measurements = make_measurements(1);
+    clock->set(measurements[0].keypoints.header.stamp);
+    loop->submit_measurement(measurements[0]);
+    driver.advance_to(measurements[0].keypoints.header.stamp);
+    ASSERT_GE(filter->calls.size(), 2u);
+    EXPECT_EQ(filter->calls[0], "correct");
+    EXPECT_EQ(filter->calls[1], "predict");
+}
+
+TEST(ControlLoopInterfaceTest, ForwardersAreSafeToCallFromSeveralThreadsWhileTheLoopCycles) {
+    auto config = make_filter_config();
+    auto filter = std::make_shared<RobotFrontBackFilter>(config);
+    ASSERT_TRUE(filter->initialize(1));
+    auto navigation = std::make_shared<RecordingNavigation>();
+    auto transmitter = std::make_shared<RecordingTransmitter>();
+    auto clock = std::make_shared<ManualClock>();
+    auto loop = std::make_shared<ControlLoop>(
+        filter, nullptr, navigation, std::make_shared<PlantCommandShaper>(kUnitGainPlant, 1.0),
+        transmitter, clock, nullptr);
+    SteppedControlLoop driver(loop, 0.0);
+    ControlLoopInterface &forwarders = driver;
+    forwarders.start();
+
+    const auto measurements = make_measurements(60);
+    std::atomic<bool> done{false};
+    std::atomic<bool> submitted{false};
+    std::thread submitter([&] {
+        for (int round = 0; round < 20; ++round) {
+            for (const auto &m : measurements) {
+                forwarders.submit_measurement(m);
+                forwarders.set_target_override(Pose2D{});
+                forwarders.set_target_override(std::nullopt);
+            }
+        }
+        submitted.store(true);
+    });
+    std::thread setter([&] {
+        while (!done.load()) {
+            forwarders.set_autonomy_enabled(true);
+            forwarders.set_behavior_mode(BehaviorMode::ATTACK);
+            forwarders.request_filter_reinit(1);
+            forwarders.take_init_button_press();
+        }
+    });
+    std::thread reader([&] {
+        while (!done.load()) {
+            forwarders.latest_output();
+            forwarders.last_visualization();
+            forwarders.transmitter_status();
+        }
+    });
+    int cycle = 0;
+    const auto run_one_cycle = [&] {
+        forwarders.pump_input();
+        clock->set(1.0 + 0.0333 * cycle);
+        forwarders.advance_to(1.0 + 0.0333 * cycle);
+        ++cycle;
+    };
+    while (cycle < 400 || !submitted.load()) run_one_cycle();
+    submitter.join();
+    run_one_cycle();
+    done.store(true);
+    setter.join();
+    reader.join();
+    EXPECT_FALSE(transmitter->sent.empty());
+}
+
+}  // namespace auto_battlebot
+
+namespace auto_battlebot {
+namespace {
+
+class FixedStateFilter : public RobotFilterInterface {
+   public:
+    bool initialize(int) override { return true; }
+    void predict(double, CommandFeedback) override {}
+    void correct(ModelResultStamped, FieldDescription, CameraInfo) override {}
+    RobotDescriptionsStamped state() const override { return robots; }
+    RobotDescriptionsStamped robots;
+};
+
+class SilentEspNowTransmitter : public RecordingTransmitter {
+   public:
+    TransmitterLinkReport link_report() const override {
+        TransmitterLinkReport report;
+        report.links = {MonitorLink::ESPNOW};
+        report.telemetry_frames = 12;
+        return report;
+    }
+};
+
+std::optional<DiagnosticStatusSnapshot> monitor_snapshot(const std::string &subsection) {
+    std::optional<DiagnosticStatusSnapshot> found;
+    for (const auto &snapshot :
+         DiagnosticsLogger::get_logger("performance_monitor")->get_snapshots()) {
+        if (snapshot.subsection == subsection) found = snapshot;
+    }
+    return found;
+}
+
+TEST(ControlLoopMonitorTest, CycleFeedsTheMonitorAndPublishesItsWarnings) {
+    auto filter = std::make_shared<FixedStateFilter>();
+    RobotDescription ours;
+    ours.frame_id = FrameId::OUR_ROBOT_1;
+    ours.group = Group::OURS;
+    ours.pose.position.x = 1.5;
+    RobotDescription phantom;
+    phantom.frame_id = FrameId::NEUTRAL_ROBOT_1;
+    phantom.group = Group::THEIRS;
+    phantom.uncertainty.position_sigma_major_axis_m = 122.0;
+    filter->robots.descriptions = {ours, phantom};
+
+    auto clock = std::make_shared<ManualClock>();
+    auto loop =
+        std::make_shared<ControlLoop>(filter, nullptr, std::make_shared<RecordingNavigation>(),
+                                      std::make_shared<PlantCommandShaper>(kUnitGainPlant, 1.0),
+                                      std::make_shared<SilentEspNowTransmitter>(), clock, nullptr);
+    DiagnosticsLogger::remove_logger("performance_monitor");
+    loop->set_performance_monitor(
+        std::make_shared<PerformanceMonitor>(PerformanceMonitorConfiguration{}));
+    ASSERT_TRUE(loop->initialize());
+    loop->request_filter_reinit(1);
+
+    const auto measurements = make_measurements(1);
+    for (int i = 0; i < 1000; ++i) {
+        clock->set(1.0 + i * 0.005);
+        if (i % 7 == 0) {
+            loop->note_camera_frame();
+            loop->submit_measurement(measurements[0]);
+        }
+        loop->run_cycle();
+    }
+
+    const auto espnow = monitor_snapshot("espnow_link");
+    ASSERT_TRUE(espnow);
+    EXPECT_EQ(espnow->level, DiagnosticLevel::ERROR);
+    const auto calibration = monitor_snapshot("calibration");
+    ASSERT_TRUE(calibration);
+    EXPECT_EQ(calibration->level, DiagnosticLevel::WARN);
+    const auto phantom_warning = monitor_snapshot("phantom_track");
+    ASSERT_TRUE(phantom_warning);
+    EXPECT_NE(phantom_warning->message.find("neutral_robot_1"), std::string::npos);
+    const auto camera = monitor_snapshot("camera_frames_link");
+    ASSERT_TRUE(camera);
+    EXPECT_EQ(camera->level, DiagnosticLevel::OK) << camera->message;
+}
+
+TEST(ControlLoopMonitorTest, NoMonitorMeansNoMonitorDiagnostics) {
+    auto loop = std::make_shared<ControlLoop>(
+        std::make_shared<OrderRecordingFilter>(), nullptr, std::make_shared<RecordingNavigation>(),
+        std::make_shared<PlantCommandShaper>(kUnitGainPlant, 1.0),
+        std::make_shared<SilentEspNowTransmitter>(), std::make_shared<ManualClock>(), nullptr);
+    DiagnosticsLogger::remove_logger("performance_monitor");
+    loop->note_camera_frame();
+    loop->run_cycle();
+    EXPECT_TRUE(DiagnosticsLogger::get_logger("performance_monitor")->get_snapshots().empty());
+}
+
+}  // namespace
 }  // namespace auto_battlebot

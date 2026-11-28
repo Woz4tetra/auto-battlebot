@@ -2,11 +2,15 @@
 
 #include <toml++/toml.h>
 
+#include <cstdint>
 #include <iostream>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+#include "config/config_provenance.hpp"
 
 namespace auto_battlebot {
 class ConfigValidationError : public std::runtime_error {
@@ -14,9 +18,6 @@ class ConfigValidationError : public std::runtime_error {
     explicit ConfigValidationError(const std::string &message) : std::runtime_error(message) {}
 };
 
-/**
- * Validate that a TOML table only contains expected sections
- */
 inline void validate_no_extra_sections(const toml::table &toml_data,
                                        const std::vector<std::string> &expected_sections,
                                        const std::string &config_name) {
@@ -42,17 +43,18 @@ inline void validate_no_extra_sections(const toml::table &toml_data,
     }
 }
 
-/**
- * Helper class for parsing and validating TOML configuration sections
- */
+inline void require_positive_if_set(const std::optional<double> &value, const std::string &key) {
+    if (value && *value <= 0.0) {
+        throw ConfigValidationError("'" + key +
+                                    "' must be > 0 when set; leave it out to turn it off");
+    }
+}
+
 class ConfigParser {
    public:
     ConfigParser(const toml::table &table, const std::string &section_name)
         : table_(table), section_name_(section_name) {}
 
-    /**
-     * Get a required string field
-     */
     std::string get_required_string(const std::string &key) {
         mark_accessed(key);
         auto value = table_[key].value<std::string>();
@@ -63,17 +65,12 @@ class ConfigParser {
         return *value;
     }
 
-    /**
-     * Get an optional string field with default value
-     */
     std::string get_optional_string(const std::string &key, const std::string &default_value) {
         mark_accessed(key);
+        record_default_if_absent(key, toml::value<std::string>(default_value));
         return table_[key].value_or(default_value);
     }
 
-    /**
-     * Get a required integer field
-     */
     int64_t get_required_int(const std::string &key) {
         mark_accessed(key);
         auto value = table_[key].value<int64_t>();
@@ -84,17 +81,12 @@ class ConfigParser {
         return *value;
     }
 
-    /**
-     * Get an optional integer field with default value
-     */
     int64_t get_optional_int(const std::string &key, int64_t default_value) {
         mark_accessed(key);
+        record_default_if_absent(key, toml::value<int64_t>(default_value));
         return table_[key].value_or(default_value);
     }
 
-    /**
-     * Get a required double field
-     */
     double get_required_double(const std::string &key) {
         mark_accessed(key);
         auto value = table_[key].value<double>();
@@ -105,17 +97,12 @@ class ConfigParser {
         return *value;
     }
 
-    /**
-     * Get an optional double field with default value
-     */
     double get_optional_double(const std::string &key, double default_value) {
         mark_accessed(key);
+        record_default_if_absent(key, toml::value<double>(default_value));
         return table_[key].value_or(default_value);
     }
 
-    /**
-     * Get a required boolean field
-     */
     bool get_required_bool(const std::string &key) {
         mark_accessed(key);
         auto value = table_[key].value<bool>();
@@ -126,18 +113,29 @@ class ConfigParser {
         return *value;
     }
 
-    /**
-     * Get an optional boolean field with default value
-     */
     bool get_optional_bool(const std::string &key, bool default_value) {
         mark_accessed(key);
+        record_default_if_absent(key, toml::value<bool>(default_value));
         return table_[key].value_or(default_value);
     }
 
-    /**
-     * Get a required array field as std::vector<T>.
-     * Each array element must be convertible to T (e.g. string, int64_t, double).
-     */
+    std::optional<double> get_nullable_double(const std::string &key,
+                                              std::optional<double> default_value) {
+        return get_nullable<double>(key, default_value, "a number");
+    }
+
+    std::optional<int64_t> get_nullable_int(const std::string &key,
+                                            std::optional<int64_t> default_value) {
+        return get_nullable<int64_t>(key, default_value, "an integer");
+    }
+
+    void reject_renamed(const std::string &old_key, const std::string &new_key) const {
+        if (table_.contains(old_key)) {
+            throw ConfigValidationError("Field '" + old_key + "' in section [" + section_name_ +
+                                        "] is renamed to '" + new_key + "'");
+        }
+    }
+
     template <typename T>
     std::vector<T> get_required_vector(const std::string &key) {
         mark_accessed(key);
@@ -160,14 +158,16 @@ class ConfigParser {
         return result;
     }
 
-    /**
-     * Get an optional array field as std::vector<T>, or default_value if missing/not array.
-     */
     template <typename T>
     std::vector<T> get_optional_vector(const std::string &key, std::vector<T> default_value = {}) {
         mark_accessed(key);
         const toml::array *arr = table_[key].as_array();
         if (!arr) {
+            toml::array recorded;
+            for (const auto &element : default_value) {
+                recorded.push_back(element);
+            }
+            record_default_if_absent(key, recorded);
             return default_value;
         }
         std::vector<T> result;
@@ -184,26 +184,16 @@ class ConfigParser {
         return result;
     }
 
-    /**
-     * Get a nested table (for nested configuration sections)
-     */
     const toml::table *get_table(const std::string &key) {
         mark_accessed(key);
         return table_[key].as_table();
     }
 
-    /**
-     * Get a nested array
-     */
     const toml::array *get_array(const std::string &key) {
         mark_accessed(key);
         return table_[key].as_array();
     }
 
-    /**
-     * Check if all fields in the table were accessed
-     * Throws if there are unrecognized fields
-     */
     void validate_no_extra_fields() {
         std::vector<std::string> extra_fields;
         for (const auto &[key, value] : table_) {
@@ -227,6 +217,31 @@ class ConfigParser {
 
    private:
     void mark_accessed(const std::string &key) { accessed_keys_.insert(key); }
+
+    void record_default_if_absent(const std::string &key, const toml::node &value) {
+        if (!table_.contains(key)) {
+            record_config_default(table_, section_name_, key, format_toml_value(value));
+        }
+    }
+
+    template <typename T>
+    std::optional<T> get_nullable(const std::string &key, std::optional<T> default_value,
+                                  const char *expected) {
+        mark_accessed(key);
+        const toml::node *node = table_.get(key);
+        if (!node) {
+            record_config_default(table_, section_name_, key,
+                                  default_value ? format_toml_value(toml::value<T>(*default_value))
+                                                : std::string(kUnsetValue));
+            return default_value;
+        }
+        std::optional<T> value = node->value<T>();
+        if (!value) {
+            throw ConfigValidationError("Field '" + key + "' in section [" + section_name_ +
+                                        "] must be " + expected);
+        }
+        return value;
+    }
 
     const toml::table &table_;
     std::string section_name_;

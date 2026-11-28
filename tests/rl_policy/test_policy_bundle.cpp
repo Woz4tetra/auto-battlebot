@@ -1,5 +1,3 @@
-// Manifest parsing and the checks that need no network library. Every bad bundle must fail with
-// an error that names what is wrong, so a bad bundle stops the app at startup with a reason.
 
 #include <gtest/gtest.h>
 
@@ -17,7 +15,6 @@ using rl_test::copy_bundle;
 using rl_test::replace_in_file;
 using rl_test::tiny_mlp_bundle;
 
-/** The error load_policy_bundle throws for `dir`, or "" when it loads. */
 std::string load_error(const std::filesystem::path &dir) {
     try {
         load_policy_bundle(dir);
@@ -41,12 +38,12 @@ TEST(PolicyBundleTest, LoadsTheExportedTinyMlp) {
     EXPECT_EQ(bundle.policy_kind, PolicyKind::NETWORK);
     EXPECT_EQ(bundle.obs_spec_version, 0);
     EXPECT_EQ(bundle.execution, PolicyExecution::INLINE);
-    EXPECT_EQ(bundle.policy_period_ticks, 5);
-    ASSERT_TRUE(bundle.decoder.has_value());
-    EXPECT_EQ(bundle.decoder->kind, ActionDecoderKind::SQUASHED);
-    EXPECT_EQ(bundle.decoder->scale, (std::vector<double>{1.0, 1.0}));
-    ASSERT_EQ(bundle.networks.size(), 1u);
-    const NetworkSpec &actor = bundle.networks.front();
+    EXPECT_EQ(bundle.policy_period_control_ticks, 5);
+    const auto &network_bundle = std::get<NetworkBundle>(bundle.policy);
+    EXPECT_EQ(network_bundle.decoder.kind, ActionDecoderKind::SQUASHED);
+    EXPECT_EQ(network_bundle.decoder.scale, (std::vector<double>{1.0, 1.0}));
+    ASSERT_EQ(network_bundle.networks.size(), 1u);
+    const NetworkSpec &actor = network_bundle.actor();
     EXPECT_EQ(actor.name, "actor");
     EXPECT_EQ(actor.runtime, NetworkRuntimeKind::RTNEURAL);
     EXPECT_EQ(actor.file, tiny_mlp_bundle() / "actor.rtneural.json");
@@ -54,24 +51,27 @@ TEST(PolicyBundleTest, LoadsTheExportedTinyMlp) {
     EXPECT_EQ(actor.inputs.front(), (TensorSpec{"obs.vector", {4}}));
     ASSERT_EQ(actor.outputs.size(), 1u);
     EXPECT_EQ(actor.outputs.front(), (TensorSpec{"action", {2}}));
-    ASSERT_TRUE(bundle.selftest.has_value());
-    EXPECT_DOUBLE_EQ(bundle.selftest->tolerance, 1e-4);
-    EXPECT_FALSE(bundle.constant_action.has_value());
+    EXPECT_DOUBLE_EQ(network_bundle.selftest.tolerance, 1e-4);
 }
 
 TEST(PolicyBundleTest, LoadsAConstantBundle) {
     const PolicyBundle bundle = load_policy_bundle(constant_bundle());
     EXPECT_EQ(bundle.policy_kind, PolicyKind::CONSTANT);
     EXPECT_EQ(bundle.obs_spec_version, 1);
-    ASSERT_TRUE(bundle.constant_action.has_value());
-    EXPECT_EQ(*bundle.constant_action, (std::vector<double>{0.3, -0.1}));
-    EXPECT_TRUE(bundle.networks.empty());
-    EXPECT_FALSE(bundle.decoder.has_value());
-    EXPECT_FALSE(bundle.selftest.has_value());
+    const auto &constant = std::get<ConstantBundle>(bundle.policy);
+    EXPECT_DOUBLE_EQ(constant.linear, 0.3);
+    EXPECT_DOUBLE_EQ(constant.angular, -0.1);
 }
 
 TEST(PolicyBundleTest, AWrongFormatVersionNamesBoth) {
     const auto dir = broken_tiny_mlp("format_version", "format_version = 1", "format_version = 2");
+    const std::string error = load_error(dir);
+    EXPECT_NE(error.find("format_version 2, this build reads 1"), std::string::npos) << error;
+}
+
+TEST(PolicyBundleTest, ANewerFormatFailsOnItsVersionNotOnAChangedKey) {
+    const auto dir = broken_tiny_mlp("newer_format", "format_version = 1", "format_version = 2");
+    replace_in_file(dir / "manifest.toml", "policy_period_ticks = 5", "policy_period_tick = 5");
     const std::string error = load_error(dir);
     EXPECT_NE(error.find("format_version 2, this build reads 1"), std::string::npos) << error;
 }
@@ -147,6 +147,35 @@ TEST(PolicyBundleTest, AConstantBundleMustBeNormalizedLinearAndAngular) {
     EXPECT_NE(load_error(dir).find("[-1, 1]"), std::string::npos);
     replace_in_file(dir / "manifest.toml", "action = [1.5, 0.0]", "action = [0.5]");
     EXPECT_NE(load_error(dir).find("constant.action has 1 values"), std::string::npos);
+}
+
+}  // namespace
+}  // namespace auto_battlebot::rl_policy
+
+namespace auto_battlebot::rl_policy {
+namespace {
+
+TEST(PolicyBundleCommandChainTest, ReadsTheCommandChainTable) {
+    const auto dir = rl_test::copy_bundle(rl_test::constant_bundle(), "bundle_chain");
+    rl_test::write_text(dir / "manifest.toml",
+                        rl_test::read_text(dir / "manifest.toml") +
+                            "\n[command_chain]\nmax_motor_rpm_per_s = \"0\"\n"
+                            "transmitter = \"EspNowTransmitter\"\n");
+    const PolicyBundle bundle = load_policy_bundle(dir);
+    ASSERT_TRUE(bundle.command_chain);
+    EXPECT_EQ(bundle.command_chain->at("max_motor_rpm_per_s"), "0");
+    EXPECT_EQ(bundle.command_chain->at("transmitter"), "EspNowTransmitter");
+}
+
+TEST(PolicyBundleCommandChainTest, OlderBundlesHaveNoChain) {
+    EXPECT_FALSE(load_policy_bundle(rl_test::constant_bundle()).command_chain);
+}
+
+TEST(PolicyBundleCommandChainTest, ANonStringValueIsRefused) {
+    const auto dir = rl_test::copy_bundle(rl_test::constant_bundle(), "bundle_chain_number");
+    rl_test::write_text(dir / "manifest.toml", rl_test::read_text(dir / "manifest.toml") +
+                                                   "\n[command_chain]\nmax_motor_rpm_per_s = 0\n");
+    EXPECT_THROW(load_policy_bundle(dir), PolicyBundleError);
 }
 
 }  // namespace

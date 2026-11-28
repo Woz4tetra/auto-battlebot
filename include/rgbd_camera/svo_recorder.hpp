@@ -3,88 +3,76 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <mutex>
 #include <sl/Camera.hpp>
 #include <string>
 
 namespace auto_battlebot {
 
-/**
- * @brief Manages SVO recording for an open ZED camera.
- *
- * Owns the recording lifecycle: filename generation, enabling/disabling
- * recording on the SDK, evicting old files when the holding directory grows too
- * large, and rolling the active file over once it exceeds the size cap.
- *
- * Threading: set_desired()/start()/stop() are driven from the runner thread;
- * on_frame_grabbed() runs on the capture thread. Both call into the same sl::Camera
- * handle. lifecycle_mutex_ serializes start, stop and the size rollover, so a toggle
- * cannot land between the rollover's stop and its start.
- */
+std::filesystem::path unused_svo_path(const std::filesystem::path &dir, const std::string &stamp);
+
+class SvoRecordingTarget {
+   public:
+    virtual ~SvoRecordingTarget() = default;
+    virtual bool is_open() const = 0;
+    virtual bool start_recording(const std::string &path, std::string &error) = 0;
+    virtual void stop_recording() = 0;
+};
+
+class ZedSvoRecordingTarget : public SvoRecordingTarget {
+   public:
+    explicit ZedSvoRecordingTarget(sl::Camera &camera) : camera_(camera) {}
+    bool is_open() const override;
+    bool start_recording(const std::string &path, std::string &error) override;
+    void stop_recording() override;
+
+   private:
+    sl::Camera &camera_;
+};
+
 class SvoRecorder {
    public:
+    SvoRecorder(std::unique_ptr<SvoRecordingTarget> target, std::filesystem::path holding_dir,
+                uint64_t max_size_bytes, uint64_t holding_dir_max_size_bytes);
     SvoRecorder(sl::Camera &camera, std::filesystem::path holding_dir, uint64_t max_size_bytes,
                 uint64_t holding_dir_max_size_bytes);
 
-    /// Set the desired recording state (used before the camera is open).
     void set_desired(bool enabled);
 
-    /// Desired recording state.
     bool desired() const;
 
-    /**
-     * @brief Start recording now. The camera must already be open.
-     *
-     * Creates the holding directory, evicts old files to stay under the cap,
-     * then enables SDK recording. Returns false on SDK failure.
-     */
     bool start();
 
-    /// Stop recording if active.
     void stop();
 
-    /// True when actively writing a file and recording is desired.
     bool is_recording() const;
 
-    /// Path of the file currently being written, or "" if not recording.
     std::string current_path() const;
 
-    /// Identifies one recorded SVO frame. Empty path and index -1 when recording is off.
     struct FrameRef {
         std::string path;
         int64_t index = -1;
     };
 
-    /**
-     * @brief Called once per successful grab; rolls the file over past the size cap.
-     *
-     * Returns where the frame that was just grabbed landed. The return value is captured
-     * before any rollover, so it names the file the frame actually went into rather than
-     * the fresh one the next frame will use.
-     */
     FrameRef on_frame_grabbed();
 
    private:
     std::string generate_filename() const;
     void enforce_holding_dir_size();
-    /** Caller holds lifecycle_mutex_. */
-    bool start_locked();
-    void stop_locked();
+    bool start_locked(const std::unique_lock<std::mutex> &lifecycle_lock);
+    void stop_locked(const std::unique_lock<std::mutex> &lifecycle_lock);
 
-    sl::Camera &camera_;
+    std::unique_ptr<SvoRecordingTarget> target_;
     std::filesystem::path holding_dir_;
     uint64_t max_size_bytes_;
     uint64_t holding_dir_max_size_bytes_;
 
     std::atomic<bool> desired_{false};
-    /** Held across the SDK calls in start, stop and rollover. Never taken per frame. */
     std::mutex lifecycle_mutex_;
-    /** Guards current_path_ and frame_index_; held briefly, never across an SDK call. */
     mutable std::mutex mutex_;
     std::filesystem::path current_path_;
-    /** Capture thread only. */
-    uint64_t frames_since_size_check_ = 0;
-    /// Index of the last frame written to current_path_; -1 before the first frame of a file.
+    uint64_t capture_thread_frames_since_size_check_ = 0;
     int64_t frame_index_ = -1;
 };
 

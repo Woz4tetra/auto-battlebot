@@ -30,9 +30,9 @@ void ThreadedControlLoop::join_thread() {
 }
 
 bool ThreadedControlLoop::is_healthy() const {
-    if (!running_.load()) return true;  // not started yet, or deliberately stopped
+    if (!running_.load()) return true;
     if (cycles_.load() == 0) return true;
-    const auto age = std::chrono::steady_clock::now() - loop_->last_cycle_time();
+    const auto age = std::chrono::steady_clock::now() - loop_->last_cycle_wall_time();
     return age <= watchdog_timeout_;
 }
 
@@ -59,8 +59,6 @@ void ThreadedControlLoop::thread_main() {
 
         next += period_;
         if (cycle_end > next) {
-            // Overran the period. Count it and resync rather than accumulating debt, which would
-            // otherwise make the loop sprint to catch up after any one slow cycle.
             deadline_misses_.fetch_add(1);
             report_misses++;
             next = cycle_end;

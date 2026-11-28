@@ -16,44 +16,75 @@ namespace {
 constexpr uint64_t kSizeCheckIntervalFrames = 100;
 }  // namespace
 
-SvoRecorder::SvoRecorder(sl::Camera &camera, std::filesystem::path holding_dir,
-                         uint64_t max_size_bytes, uint64_t holding_dir_max_size_bytes)
-    : camera_(camera),
+std::filesystem::path unused_svo_path(const std::filesystem::path &dir, const std::string &stamp) {
+    std::filesystem::path path = dir / (stamp + ".svo2");
+    std::error_code ec;
+    for (int part = 1; std::filesystem::exists(path, ec); ++part) {
+        std::ostringstream name;
+        name << stamp << "_part" << std::setfill('0') << std::setw(2) << part << ".svo2";
+        path = dir / name.str();
+    }
+    return path;
+}
+
+bool ZedSvoRecordingTarget::is_open() const { return camera_.isOpened(); }
+
+bool ZedSvoRecordingTarget::start_recording(const std::string &path, std::string &error) {
+    sl::RecordingParameters rec_params;
+    rec_params.video_filename = sl::String(path.c_str());
+    rec_params.compression_mode = sl::SVO_COMPRESSION_MODE::H264;
+    const sl::ERROR_CODE err = camera_.enableRecording(rec_params);
+    if (err == sl::ERROR_CODE::SUCCESS) return true;
+    error = sl::toString(err).c_str();
+    return false;
+}
+
+void ZedSvoRecordingTarget::stop_recording() { camera_.disableRecording(); }
+
+SvoRecorder::SvoRecorder(std::unique_ptr<SvoRecordingTarget> target,
+                         std::filesystem::path holding_dir, uint64_t max_size_bytes,
+                         uint64_t holding_dir_max_size_bytes)
+    : target_(std::move(target)),
       holding_dir_(std::move(holding_dir)),
       max_size_bytes_(max_size_bytes),
       holding_dir_max_size_bytes_(holding_dir_max_size_bytes) {}
+
+SvoRecorder::SvoRecorder(sl::Camera &camera, std::filesystem::path holding_dir,
+                         uint64_t max_size_bytes, uint64_t holding_dir_max_size_bytes)
+    : SvoRecorder(std::make_unique<ZedSvoRecordingTarget>(camera), std::move(holding_dir),
+                  max_size_bytes, holding_dir_max_size_bytes) {}
 
 void SvoRecorder::set_desired(bool enabled) { desired_.store(enabled); }
 
 bool SvoRecorder::desired() const { return desired_.load(); }
 
 bool SvoRecorder::start() {
-    std::lock_guard<std::mutex> lifecycle(lifecycle_mutex_);
-    return start_locked();
+    std::unique_lock<std::mutex> lifecycle(lifecycle_mutex_);
+    return start_locked(lifecycle);
 }
 
 void SvoRecorder::stop() {
-    std::lock_guard<std::mutex> lifecycle(lifecycle_mutex_);
-    stop_locked();
+    std::unique_lock<std::mutex> lifecycle(lifecycle_mutex_);
+    stop_locked(lifecycle);
 }
 
-bool SvoRecorder::start_locked() {
+bool SvoRecorder::start_locked(const std::unique_lock<std::mutex> &) {
+    if (!target_->is_open()) {
+        spdlog::error("Cannot start SVO recording: the camera is not open");
+        return false;
+    }
     std::filesystem::create_directories(holding_dir_);
     enforce_holding_dir_size();
 
     std::string path = generate_filename();
-    sl::RecordingParameters rec_params;
-    rec_params.video_filename = sl::String(path.c_str());
-    rec_params.compression_mode = sl::SVO_COMPRESSION_MODE::H264;
-    sl::ERROR_CODE err = camera_.enableRecording(rec_params);
-    if (err != sl::ERROR_CODE::SUCCESS) {
-        spdlog::error("Failed to start SVO recording: {}", sl::toString(err).c_str());
+    std::string error;
+    if (!target_->start_recording(path, error)) {
+        spdlog::error("Failed to start SVO recording: {}", error);
         return false;
     }
     {
         std::lock_guard<std::mutex> lock(mutex_);
         current_path_ = path;
-        // Fresh file, so the next frame grabbed is its frame 0.
         frame_index_ = -1;
     }
     desired_.store(true);
@@ -61,7 +92,7 @@ bool SvoRecorder::start_locked() {
     return true;
 }
 
-void SvoRecorder::stop_locked() {
+void SvoRecorder::stop_locked(const std::unique_lock<std::mutex> &) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (current_path_.empty()) {
@@ -69,7 +100,7 @@ void SvoRecorder::stop_locked() {
             return;
         }
     }
-    camera_.disableRecording();
+    target_->stop_recording();
     {
         std::lock_guard<std::mutex> lock(mutex_);
         spdlog::info("SVO recording stopped: {}", current_path_.string());
@@ -97,30 +128,25 @@ SvoRecorder::FrameRef SvoRecorder::on_frame_grabbed() {
         std::lock_guard<std::mutex> lock(mutex_);
         active_path = current_path_;
         if (desired_.load() && !active_path.empty()) {
-            // The SDK wrote this frame to the file that is open right now. Claim its index
-            // before the size check below can roll the file over.
             frame.path = active_path.string();
             frame.index = ++frame_index_;
         }
     }
     if (!desired_.load() || active_path.empty()) return frame;
 
-    frames_since_size_check_++;
-    if (frames_since_size_check_ < kSizeCheckIntervalFrames) return frame;
-    frames_since_size_check_ = 0;
+    capture_thread_frames_since_size_check_++;
+    if (capture_thread_frames_since_size_check_ < kSizeCheckIntervalFrames) return frame;
+    capture_thread_frames_since_size_check_ = 0;
 
     std::error_code ec;
     auto file_size = std::filesystem::file_size(active_path, ec);
     if (ec || file_size < max_size_bytes_) return frame;
 
-    // A toggle in progress owns the file; check again at the next interval rather than block
-    // the capture thread on it.
     std::unique_lock<std::mutex> lifecycle(lifecycle_mutex_, std::try_to_lock);
     if (!lifecycle.owns_lock()) return frame;
-    // Turned off, or already cut, since the size check: rolling over would restart it.
     if (!desired_.load() || current_path() != active_path.string()) return frame;
-    stop_locked();
-    start_locked();
+    stop_locked(lifecycle);
+    start_locked(lifecycle);
     return frame;
 }
 
@@ -131,16 +157,7 @@ std::string SvoRecorder::generate_filename() const {
     localtime_r(&t, &tm);
     std::ostringstream stamp;
     stamp << std::put_time(&tm, "%Y-%m-%dT%H-%M-%S");
-    // Second resolution, so an off and on within one second named the new file after the old
-    // one, and the SDK overwrote it. A suffix keeps both, as McapRecorder does.
-    std::filesystem::path path = holding_dir_ / (stamp.str() + ".svo2");
-    std::error_code ec;
-    for (int part = 1; std::filesystem::exists(path, ec); ++part) {
-        std::ostringstream name;
-        name << stamp.str() << "_part" << std::setfill('0') << std::setw(2) << part << ".svo2";
-        path = holding_dir_ / name.str();
-    }
-    return path.string();
+    return unused_svo_path(holding_dir_, stamp.str()).string();
 }
 
 void SvoRecorder::enforce_holding_dir_size() {

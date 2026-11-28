@@ -6,11 +6,8 @@
 #include <string_view>
 #include <system_error>
 
-// Static file serving for the web dashboard in viz_relay. Header-only because viz_relay does not
-// link auto_battlebot_lib and the tests do.
 namespace auto_battlebot::viz {
 
-/** Decodes %XX escapes. Returns nullopt on a malformed escape or an encoded NUL. */
 inline std::optional<std::string> percent_decode(std::string_view text) {
     std::string out;
     out.reserve(text.size());
@@ -37,16 +34,9 @@ inline std::optional<std::string> percent_decode(std::string_view text) {
     return out;
 }
 
-/**
- * Maps a URL path to a regular file under `root`, or nullopt. `/` maps to `index.html`.
- *
- * Rejects `..` and `.` segments (also when percent-encoded), backslashes, empty segments such as
- * `//etc/passwd`, and anything whose real path lands outside the root, which catches symlinks
- * that point out of it. A query string must already be stripped.
- */
-inline std::optional<std::filesystem::path> resolve_static_path(const std::filesystem::path &root,
-                                                                std::string_view url_path) {
-    auto decoded = percent_decode(url_path);
+inline std::optional<std::filesystem::path> resolve_static_path(
+    const std::filesystem::path &root, std::string_view url_path_without_query) {
+    auto decoded = percent_decode(url_path_without_query);
     if (!decoded) return std::nullopt;
     std::string_view rel = *decoded;
     if (!rel.starts_with('/')) return std::nullopt;
@@ -80,7 +70,6 @@ inline std::optional<std::filesystem::path> resolve_static_path(const std::files
     return real;
 }
 
-/** Content-Type for the files Vite emits. */
 inline std::string_view content_type_for(const std::filesystem::path &path) {
     const std::string ext = path.extension().string();
     if (ext == ".html") return "text/html; charset=utf-8";
@@ -96,6 +85,10 @@ inline std::string_view content_type_for(const std::filesystem::path &path) {
     if (ext == ".ttf") return "font/ttf";
     if (ext == ".txt") return "text/plain; charset=utf-8";
     return "application/octet-stream";
+}
+
+inline std::string_view cache_control_for(std::string_view url) {
+    return url.starts_with("/assets/") ? "public, max-age=31536000, immutable" : "no-cache";
 }
 
 }  // namespace auto_battlebot::viz

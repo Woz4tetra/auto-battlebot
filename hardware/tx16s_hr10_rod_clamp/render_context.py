@@ -1,18 +1,10 @@
-"""Render the HR10 rod clamp, receptacle and mated plug on the full scanned TX16S.
-
-Writes context_*.png into the check_assembly.py output directory and adds them to its
-report.json, so page_assembly.py embeds them with the other drawings. Run
-check_assembly.py first.
-
-    ~/.local/share/build123d-part/venv/bin/python \
-        hardware/tx16s_hr10_rod_clamp/render_context.py \
-        ~/Downloads/radiomaster-tx16-1.snapshot.2.zip
-"""
+"""Render the rod clamp on the scanned TX16S for the assembly report."""
 
 import argparse
 import importlib.util
 import json
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 import pyvista as pv
@@ -31,13 +23,21 @@ def _load(name: str, path: Path):
 clamp = _load("tx16s_hr10_rod_clamp", HERE / "tx16s_hr10_rod_clamp.py")
 mount_render = _load("mount_render_context", HERE.parent / "tx16s_hr10_mount" / "render_context.py")
 
-# name, label, camera direction from the focus, focus target, distance
+
+class View(NamedTuple):
+    name: str
+    label: str
+    direction: tuple[float, float, float]
+    focus: str
+    distance: float
+
+
 VIEWS = [
-    ("context_pilot", "pilot's view, front right", (0.55, -1.0, 0.75), "radio", 600),
-    ("context_back", "back right", (0.85, 1.0, 0.65), "radio", 600),
-    ("context_right", "right side", (1.0, 0.0, 0.1), "radio", 760),
-    ("context_top", "top, pilot at the bottom", (0.0, -0.25, 1.0), "radio", 560),
-    ("context_closeup", "close-up, back right", (0.9, 1.0, 0.6), "clamp", 170),
+    View("context_pilot", "pilot's view, front right", (0.55, -1.0, 0.75), "radio", 600),
+    View("context_back", "back right", (0.85, 1.0, 0.65), "radio", 600),
+    View("context_right", "right side", (1.0, 0.0, 0.1), "radio", 760),
+    View("context_top", "top, pilot at the bottom", (0.0, -0.25, 1.0), "radio", 560),
+    View("context_closeup", "close-up, back right", (0.9, 1.0, 0.6), "clamp", 170),
 ]
 
 
@@ -55,11 +55,10 @@ def main() -> None:
     receptacle = mount_render.to_mesh(clamp.receptacle_radio(p))
     plug = mount_render.to_mesh(clamp.plug_radio(p))
     radio = mount_render.radio_mesh(args.scan_zip)
-    # The scan still has the handle sheath; cut it away and show the bare rod instead.
     o, u, v, n = clamp.rod_axes()
     w = (np.asarray(radio.points) - o) @ np.stack([u, v, n], axis=1)
-    run_end = p.run_len + 8  # where the drawn rod stops; the sheath stays on past it
-    flat = (np.abs(w[:, 2]) < 7.5) & (w[:, 0] > -3.5) & (w[:, 0] < run_end)
+    drawn_rod_end_u = p.run_len + 8
+    flat = (np.abs(w[:, 2]) < 7.5) & (w[:, 0] > -3.5) & (w[:, 0] < drawn_rod_end_u)
     sheath = flat & (((w[:, 1] > -7.5) & (w[:, 1] < 13)) | ((w[:, 1] <= 17) & (w[:, 0] < 7)))
     radio = radio.extract_points(~sheath, adjacent_cells=False).extract_surface(
         algorithm="dataset_surface"

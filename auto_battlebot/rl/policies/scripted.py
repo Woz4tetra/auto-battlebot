@@ -1,11 +1,4 @@
-"""`pursuit`: `PursuitNavigation`'s control law as a policy, the toy's scripted baseline.
-
-It reads the opponent's body-frame position from the observation and steers at it with the same
-PD heading loop, angle threshold, distance ramp, turn scale and steer brake as
-`src/navigation/pursuit_navigation.cpp`. Defaults are the Mr Stabs Mk2 profile's
-(`config/mr_stabs_mk2_desktop.toml`), except `max_linear_command`, which the evaluation sets per
-arm because 0.25 is a bench setting, not a fighting one.
-"""
+"""`pursuit`: a scripted PD heading-pursuit policy."""
 
 from __future__ import annotations
 
@@ -27,7 +20,7 @@ class PursuitConfig:
     velocity_ramp_far_distance: float = 1.5
     velocity_ramp_near_distance: float = 1.0
     velocity_ramp_min_scale: float = 0.35
-    stop_distance: float = 0.0
+    stop_distance_m: float = 0.0
 
 
 @POLICIES.register("pursuit")
@@ -48,7 +41,6 @@ class PursuitPolicy:
         known = obs[:, self.iknown] > 0.5
         error = torch.atan2(y, x)
         distance = torch.hypot(x, y)
-        # NaN marks a world with no previous error yet (episode start), as prev_timestamp_ = 0 does.
         prev = state["prev_error"] if state is not None else torch.full_like(error, math.nan)
         prev = torch.where(torch.isnan(prev), error, prev)
         d_term = c.angular_kd * (torch.remainder(error - prev + math.pi, 2 * math.pi) - math.pi)
@@ -72,7 +64,7 @@ class PursuitPolicy:
         )
         if c.max_linear_command > 0.0:
             linear = linear.clamp(-c.max_linear_command, c.max_linear_command)
-        stop = distance < c.stop_distance
+        stop = distance < c.stop_distance_m
         linear = torch.where(known & ~stop, linear, torch.zeros_like(linear))
         angular = torch.where(known & ~stop, angular, torch.zeros_like(angular))
         action = torch.stack([linear, angular], dim=1).clamp(-1.0, 1.0)

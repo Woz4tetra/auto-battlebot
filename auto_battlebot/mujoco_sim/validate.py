@@ -1,20 +1,9 @@
-"""Held-out validation of a MuJoCo plant fit (the plan's six acceptance checks).
-
-1. MuJoCo beats or matches the grey-box plant at 0.4 and 1.0 s on flat windows.
-2. Errors as multiples of the noise floor.
-3. Physical numbers inside physical ranges; coast tau near the measured 0.078 s.
-4. Nose lift on the same held-out windows as the real robot, and not on the others.
-5. The firmware layer in closed loop tracks the logged pid_output and per-motor commands on
-   straight holds.
-6. Restart agreement and the parameter pairs that trade off.
-7. Errors per drive direction, open loop and with the firmware yaw loop closed around the sim.
-
-Every function returns plain dicts so the CLI can dump them to JSON.
-"""
+"""Held-out validation of a MuJoCo plant fit (the plan's six acceptance checks)."""
 
 from __future__ import annotations
 
-from typing import Any
+from datetime import datetime, timezone
+from typing import Any, NamedTuple
 
 import mujoco
 import numpy as np
@@ -56,14 +45,14 @@ PLAUSIBLE = {
 def _horizon_table(err: WindowErrors, batch: WindowBatch, mask: np.ndarray) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for j, h in enumerate(batch.horizons):
-        pos = err.position[mask, j]
-        yaw = err.heading[mask, j]
+        pos = err.position_err_m[mask, j]
+        yaw = err.heading_err_rad[mask, j]
         ok = np.isfinite(pos)
         if not ok.any():
             continue
         yaw_ok = np.isfinite(yaw)
-        pos_floor = pos[ok] / err.position_sigma[mask, j][ok]
-        yaw_floor = np.abs(yaw[yaw_ok]) / err.heading_sigma[mask, j][yaw_ok]
+        pos_floor = pos[ok] / err.position_sigma_m[mask, j][ok]
+        yaw_floor = np.abs(yaw[yaw_ok]) / err.heading_sigma_rad[mask, j][yaw_ok]
         out[f"{h:.1f}s"] = {
             "windows": int(ok.sum()),
             "position_median_m": float(np.median(pos[ok])),
@@ -75,12 +64,18 @@ def _horizon_table(err: WindowErrors, batch: WindowBatch, mask: np.ndarray) -> d
     return out
 
 
+class ModelComparison(NamedTuple):
+    errors: dict[str, Any]
+    qpos: np.ndarray
+    record_dt: float
+
+
 def compare_models(
     simulate: Simulator,
     batch: WindowBatch,
     params: PlantParams,
     grey: plant.PlantParams,
-) -> dict[str, Any]:
+) -> ModelComparison:
     """Checks 1 and 2 on flat windows, plus the MuJoCo errors on nose-lift windows."""
     qpos, record_dt = simulate(batch, [params] * len(batch))
     mj = window_errors(batch, qpos, record_dt)
@@ -103,9 +98,7 @@ def compare_models(
                 "mujoco_beats_or_matches": m["position_median_m"] <= 1.05 * g["position_median_m"],
             }
     out["check1_vs_greybox"] = verdict
-    out["_qpos"] = qpos  # for the nose-lift check; the CLI drops it before writing JSON
-    out["_record_dt"] = record_dt
-    return out
+    return ModelComparison(out, qpos, record_dt)
 
 
 def nose_lift_agreement(batch: WindowBatch, qpos: np.ndarray, record_dt: float) -> dict[str, Any]:
@@ -115,7 +108,7 @@ def nose_lift_agreement(batch: WindowBatch, qpos: np.ndarray, record_dt: float) 
     for i in range(len(batch)):
         if len(batch.meas_pitch[i]) == 0:
             continue
-        start = batch.state.pitch[i]
+        start = batch.state.pitch_nose_down_rad[i]
         real.append(bool(np.degrees(start - np.min(batch.meas_pitch[i])) > LIFT_DEG))
         sim.append(bool(np.degrees(start - np.min(pose["pitch"][i])) > LIFT_DEG))
     r, s = np.array(real), np.array(sim)
@@ -140,7 +133,7 @@ def plausibility(
     for name, (lo, hi) in PLAUSIBLE.items():
         value = float(getattr(params, name))
         out[name] = {"value": value, "range": [lo, hi], "ok": lo <= value <= hi}
-    motor = MotorConstants(gear_ratio=mp.gear_ratio, kt=mp.motor_kt)
+    motor = MotorConstants(gear_ratio=mp.gear_ratio, kt_nm_per_a=mp.motor_kt)
     tau = simulated_decel_tau(*make(mp, params, collision, timestep), params=params, motor=motor)
     out["coast_tau_s"] = {"value": tau, "measured": MEASURED_COAST_TAU_S}
     total = params.delay_s + (radio_delay_s or 0.0)
@@ -161,13 +154,7 @@ def firmware_closed_loop(
     height: float,
     max_windows: int = 20,
 ) -> dict[str, Any]:
-    """Check 5, on CPU MuJoCo: drive the fitted drivetrain from the logged sticks through the
-    firmware mixer with the sim's heading, and compare its outputs with the logged ones.
-
-    Only windows where the turn stick stays inside the 1% threshold (straight holds, where the
-    heading hold acts) are used. The sim heading is offset to match the logged BNO055 heading at
-    the window start, so only the change in heading drives the PID.
-    """
+    """Check 5, on CPU MuJoCo: the firmware mixer's outputs against the logged ones."""
     if batch.firmware.size == 0:
         return {"windows": 0}
     fw = batch.firmware[:, batch.pad :]
@@ -176,7 +163,7 @@ def firmware_closed_loop(
         for i in range(len(batch))
         if np.all(np.abs(fw[i, :, 1]) <= 1.0) and np.isfinite(fw[i]).all()
     ][:max_windows]
-    motor = MotorConstants(gear_ratio=mp.gear_ratio, kt=mp.motor_kt)
+    motor = MotorConstants(gear_ratio=mp.gear_ratio, kt_nm_per_a=mp.motor_kt)
     model = mujoco.MjModel.from_xml_string(build_mjcf(mp, params, collision, batch.dt))
     data = mujoco.MjData(model)
     index = ModelIndex.of(model)
@@ -189,7 +176,6 @@ def firmware_closed_loop(
             model, index, batch.take(np.array([i])).state, height, mp.gear_ratio
         )
         data.qpos[:], data.qvel[:] = qpos[0], qvel[0]
-        # The recordings predate the 2026-10-05 heading hold rework.
         mixer = FirmwareMixer(legacy=True)
         heading_offset = fw[i, 0, 5] - heading_from_yaw(batch.state.yaw[i])
         queue = [(0.0, 0.0)] * delay_steps
@@ -236,8 +222,7 @@ def identification(results: list[FitResult]) -> dict[str, Any]:
     }
 
 
-# The yaw-rate loop replaced heading hold on this date (2026-10-05 00:00 UTC).
-YAW_LOOP_SINCE_NS = 1_791_158_400_000_000_000
+YAW_LOOP_SINCE_NS = int(datetime(2026, 10, 5, tzinfo=timezone.utc).timestamp()) * 1_000_000_000
 
 
 def closed_loop_replay(
@@ -248,22 +233,11 @@ def closed_loop_replay(
     height: float,
     record_every: int = 5,
 ) -> tuple[np.ndarray, float]:
-    """Check 7, on CPU MuJoCo: replay each window from the logged sticks through the current
-    firmware mixer, with the yaw loop fed the sim's heading and gyro.
-
-    Open-loop replay drives the plant with the logged per-motor commands, which the yaw loop
-    computed against the real robot. Where the loop was holding a heading against a disturbance
-    the plant does not have, the replayed correction turns the sim instead: on 2026-10-15 the
-    heading hold backed up straight with 1.12 to 1.6x more left than right command, and the
-    sim spun up to 400 deg. Here the loop corrects the sim's own heading, as it did the robot's.
-
-    Windows recorded before the yaw loop, or without firmware columns, replay open loop.
-    Returns (N, S, 7) chassis qpos sampled every `record_every` steps and the sample interval.
-    """
+    """Check 7, on CPU MuJoCo: replay windows with the yaw loop closed."""
     model = mujoco.MjModel.from_xml_string(build_mjcf(mp, params, collision, batch.dt))
     data = mujoco.MjData(model)
     index = ModelIndex.of(model)
-    motor = MotorConstants(gear_ratio=mp.gear_ratio, kt=mp.motor_kt)
+    motor = MotorConstants(gear_ratio=mp.gear_ratio, kt_nm_per_a=mp.motor_kt)
     gains = np.array(side_gains(params.lr_gain_ratio), dtype=float)
     deadzone = np.array([params.deadzone_left, params.deadzone_right])
     delay = int(round(params.delay_s / batch.dt))
@@ -290,7 +264,6 @@ def closed_loop_replay(
             offset = fw[0, 5] - heading_from_yaw(float(batch.state.yaw[i]))
             rate = gyro_from_yaw_rate(float(batch.state.yaw_rate[i]))
             mixer.resume(fw[0, 0], fw[0, 1], fw[0, 5], rate, fw[0, 2])
-        # Commands already in flight at the window start are the logged ones.
         queue = [tuple(batch.u_raw[i, batch.pad - delay + k]) for k in range(delay)]
         for t in range(batch.steps):
             if t % record_every == 0:

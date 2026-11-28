@@ -1,12 +1,14 @@
 #include "crsf/crsf_parser.hpp"
 
+#include <cmath>
 #include <cstring>
+#include <type_traits>
+#include <variant>
 
 namespace auto_battlebot {
 
-// CRC8 lookup table: polynomial x^8 + x^7 + x^6 + x^4 + x^2 + 1 (0xD5)
 // clang-format off
-static constexpr uint8_t kCrc8Table[256] = {
+static constexpr uint8_t kCrc8Poly0xD5Table[256] = {
     0x00, 0xD5, 0x7F, 0xAA, 0xFE, 0x2B, 0x81, 0x54,
     0x29, 0xFC, 0x56, 0x83, 0xD7, 0x02, 0xA8, 0x7D,
     0x52, 0x87, 0x2D, 0xF8, 0xAC, 0x79, 0xD3, 0x06,
@@ -49,7 +51,7 @@ static constexpr size_t kMaxFrameLength = 64;
 uint8_t crsf_crc8(const uint8_t* data, size_t length) {
     uint8_t crc = 0;
     for (size_t i = 0; i < length; ++i) {
-        crc = kCrc8Table[crc ^ data[i]];
+        crc = kCrc8Poly0xD5Table[crc ^ data[i]];
     }
     return crc;
 }
@@ -61,19 +63,27 @@ static bool is_start_byte(uint8_t b) {
     return false;
 }
 
-CrsfParseResult CrsfParser::parse_single_packet(const uint8_t* frame, size_t frame_len) {
-    // frame: [start][length][type][payload...][crc8]
-    uint8_t received_crc = frame[frame_len - 1];
-    // CRC covers [type][payload] = frame[2 .. frame_len-2]
-    uint8_t calc_crc = crsf_crc8(frame + 2, frame_len - 3);
-    if (received_crc != calc_crc) {
-        return {std::nullopt, CrsfParseError{"CRC mismatch: expected " + std::to_string(calc_crc) +
-                                             " got " + std::to_string(received_crc)}};
-    }
+namespace {
 
-    uint8_t frame_type = frame[2];
-    const uint8_t* payload = frame + 3;
-    size_t payload_len = frame_len - 4;  // exclude start, length, type, crc
+struct CrsfFrameView {
+    const uint8_t* frame;
+    size_t frame_len;
+
+    uint8_t type() const { return frame[2]; }
+    const uint8_t* payload() const { return frame + 3; }
+    size_t payload_len() const { return frame_len - 4; }
+    uint8_t crc() const { return frame[frame_len - 1]; }
+    uint8_t computed_crc() const { return crsf_crc8(frame + 2, frame_len - 3); }
+};
+
+}  // namespace
+
+CrsfParseResult CrsfParser::parse_single_packet(const uint8_t* frame, size_t frame_len) {
+    const CrsfFrameView view{frame, frame_len};
+
+    uint8_t frame_type = view.type();
+    const uint8_t* payload = view.payload();
+    size_t payload_len = view.payload_len();
 
     switch (static_cast<CrsfFrameType>(frame_type)) {
         case CrsfFrameType::BATTERY: {
@@ -81,10 +91,11 @@ CrsfParseResult CrsfParser::parse_single_packet(const uint8_t* frame, size_t fra
                 return {std::nullopt, CrsfParseError{"Battery payload too short"}};
             }
             CrsfBattery pkt;
-            pkt.voltage = static_cast<float>((uint16_t(payload[0]) << 8) | payload[1]) / 10.0f;
-            pkt.current = static_cast<float>((uint16_t(payload[2]) << 8) | payload[3]) / 10.0f;
-            pkt.consumption = static_cast<float>((uint32_t(payload[4]) << 16) |
-                                                 (uint32_t(payload[5]) << 8) | payload[6]);
+            pkt.voltage_v = static_cast<float>((uint16_t(payload[0]) << 8) | payload[1]) / 10.0f;
+            pkt.current_a = static_cast<float>((uint16_t(payload[2]) << 8) | payload[3]) / 10.0f;
+            pkt.consumption_mah = static_cast<float>((uint32_t(payload[4]) << 16) |
+                                                     (uint32_t(payload[5]) << 8) | payload[6]);
+            if (payload_len >= 8) pkt.remaining_pct = payload[7];
             return {pkt, std::nullopt};
         }
         case CrsfFrameType::LINK_STATISTICS: {
@@ -92,16 +103,16 @@ CrsfParseResult CrsfParser::parse_single_packet(const uint8_t* frame, size_t fra
                 return {std::nullopt, CrsfParseError{"LinkStatistics payload too short"}};
             }
             CrsfLinkStatistics pkt;
-            pkt.up_rssi_ant1 = payload[0];
-            pkt.up_rssi_ant2 = payload[1];
-            pkt.up_link_quality = payload[2];
-            pkt.up_snr = static_cast<int8_t>(payload[3]);
+            pkt.up_rssi_ant1_neg_dbm = payload[0];
+            pkt.up_rssi_ant2_neg_dbm = payload[1];
+            pkt.up_link_quality_pct = payload[2];
+            pkt.up_snr_db = static_cast<int8_t>(payload[3]);
             pkt.active_antenna = payload[4];
-            pkt.rf_profile = payload[5];
-            pkt.up_rf_power = payload[6];
-            pkt.down_rssi = payload[7];
-            pkt.down_link_quality = payload[8];
-            pkt.down_snr = static_cast<int8_t>(payload[9]);
+            pkt.rf_profile = static_cast<CrsfRfProfile>(payload[5]);
+            pkt.up_rf_power = static_cast<CrsfRfPower>(payload[6]);
+            pkt.down_rssi_neg_dbm = payload[7];
+            pkt.down_link_quality_pct = payload[8];
+            pkt.down_snr_db = static_cast<int8_t>(payload[9]);
             return {pkt, std::nullopt};
         }
         case CrsfFrameType::ATTITUDE: {
@@ -109,13 +120,13 @@ CrsfParseResult CrsfParser::parse_single_packet(const uint8_t* frame, size_t fra
                 return {std::nullopt, CrsfParseError{"Attitude payload too short"}};
             }
             CrsfAttitude pkt;
-            pkt.roll =
+            pkt.pitch_rad =
                 static_cast<float>(static_cast<int16_t>((uint16_t(payload[0]) << 8) | payload[1])) /
                 10000.0f;
-            pkt.pitch =
+            pkt.roll_rad =
                 static_cast<float>(static_cast<int16_t>((uint16_t(payload[2]) << 8) | payload[3])) /
                 10000.0f;
-            pkt.yaw =
+            pkt.yaw_rad =
                 static_cast<float>(static_cast<int16_t>((uint16_t(payload[4]) << 8) | payload[5])) /
                 10000.0f;
             return {pkt, std::nullopt};
@@ -154,6 +165,15 @@ std::vector<CrsfParseResult> CrsfParser::parse(const uint8_t* data, size_t lengt
         if (pos + total_len > buffer_.size()) {
             break;
         }
+        const CrsfFrameView view{buffer_.data() + pos, total_len};
+        if (view.crc() != view.computed_crc()) {
+            results.push_back({std::nullopt, CrsfParseError{"CRC mismatch: expected " +
+                                                            std::to_string(view.computed_crc()) +
+                                                            " got " + std::to_string(view.crc())}});
+            ++pos;
+            continue;
+        }
+        ++crc_valid_frames_;
         results.push_back(parse_single_packet(buffer_.data() + pos, total_len));
         pos += total_len;
     }
@@ -164,6 +184,81 @@ std::vector<CrsfParseResult> CrsfParser::parse(const uint8_t* data, size_t lengt
 
 std::vector<CrsfParseResult> CrsfParser::parse(const std::vector<uint8_t>& data) {
     return parse(data.data(), data.size());
+}
+
+namespace {
+
+void put_u16(std::vector<uint8_t>& out, uint16_t value) {
+    out.push_back(static_cast<uint8_t>(value >> 8));
+    out.push_back(static_cast<uint8_t>(value & 0xFF));
+}
+
+void put_i16(std::vector<uint8_t>& out, int16_t value) {
+    put_u16(out, static_cast<uint16_t>(value));
+}
+
+uint16_t scaled_u16(float value, float scale) {
+    return static_cast<uint16_t>(std::lround(static_cast<double>(value) * scale));
+}
+
+int16_t scaled_i16(float value, float scale) {
+    return static_cast<int16_t>(std::lround(static_cast<double>(value) * scale));
+}
+
+std::vector<uint8_t> payload_of(const CrsfBattery& pkt) {
+    std::vector<uint8_t> out;
+    put_u16(out, scaled_u16(pkt.voltage_v, 10.0f));
+    put_u16(out, scaled_u16(pkt.current_a, 10.0f));
+    const auto mah = static_cast<uint32_t>(std::lround(static_cast<double>(pkt.consumption_mah)));
+    out.push_back(static_cast<uint8_t>((mah >> 16) & 0xFF));
+    out.push_back(static_cast<uint8_t>((mah >> 8) & 0xFF));
+    out.push_back(static_cast<uint8_t>(mah & 0xFF));
+    out.push_back(pkt.remaining_pct);
+    return out;
+}
+
+std::vector<uint8_t> payload_of(const CrsfLinkStatistics& pkt) {
+    return {pkt.up_rssi_ant1_neg_dbm,
+            pkt.up_rssi_ant2_neg_dbm,
+            pkt.up_link_quality_pct,
+            static_cast<uint8_t>(pkt.up_snr_db),
+            pkt.active_antenna,
+            static_cast<uint8_t>(pkt.rf_profile),
+            static_cast<uint8_t>(pkt.up_rf_power),
+            pkt.down_rssi_neg_dbm,
+            pkt.down_link_quality_pct,
+            static_cast<uint8_t>(pkt.down_snr_db)};
+}
+
+std::vector<uint8_t> payload_of(const CrsfAttitude& pkt) {
+    std::vector<uint8_t> out;
+    put_i16(out, scaled_i16(pkt.pitch_rad, 10000.0f));
+    put_i16(out, scaled_i16(pkt.roll_rad, 10000.0f));
+    put_i16(out, scaled_i16(pkt.yaw_rad, 10000.0f));
+    return out;
+}
+
+std::vector<uint8_t> payload_of(const CrsfFlightMode& pkt) {
+    std::vector<uint8_t> out(pkt.flight_mode.begin(), pkt.flight_mode.end());
+    out.push_back(0x00);
+    return out;
+}
+
+}  // namespace
+
+std::vector<uint8_t> encode_crsf_packet(const CrsfPacket& packet, uint8_t address) {
+    return std::visit(
+        [address](const auto& pkt) {
+            const std::vector<uint8_t> payload = payload_of(pkt);
+            std::vector<uint8_t> frame;
+            frame.push_back(address);
+            frame.push_back(static_cast<uint8_t>(payload.size() + 2));
+            frame.push_back(static_cast<uint8_t>(std::decay_t<decltype(pkt)>::frame_type));
+            frame.insert(frame.end(), payload.begin(), payload.end());
+            frame.push_back(crsf_crc8(frame.data() + 2, frame.size() - 2));
+            return frame;
+        },
+        packet);
 }
 
 }  // namespace auto_battlebot

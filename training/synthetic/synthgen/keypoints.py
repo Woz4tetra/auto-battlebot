@@ -1,8 +1,4 @@
-"""Keypoint projection and annotation building (requires Blender).
-
-Pixel statistics are measured here; the keep/drop decisions themselves live in
-the pure ``synthgen.gating`` module so they stay unit-testable.
-"""
+"""Keypoint projection and annotation building (requires Blender)."""
 
 import bpy
 import mathutils
@@ -11,6 +7,7 @@ from bpy_extras.object_utils import world_to_camera_view
 
 from synthgen.annotations import (
     YoloAnnotation,
+    YoloBox,
     bbox_from_category_segmap,
     check_keypoint_visibility,
 )
@@ -37,17 +34,7 @@ logger = get_logger(__name__)
 def project_keypoint_to_2d(
     kp_local: np.ndarray, world_mat: np.ndarray
 ) -> tuple[float, float, float] | None:
-    """Project a 3D model-space keypoint to normalized 2D image coordinates.
-
-    Uses Blender's built-in projection which handles all camera conventions.
-
-    Args:
-        kp_local: Keypoint in the object's local (Blender) frame.
-        world_mat: The object's 4x4 world matrix.
-
-    Returns:
-        ``(x_norm, y_norm, depth)`` or None if behind the camera.
-    """
+    """Project a local-frame keypoint to normalized image coordinates and depth, or None."""
     kp_world = world_mat @ np.append(kp_local, 1.0)
     point_3d = mathutils.Vector(kp_world[:3])
 
@@ -59,7 +46,7 @@ def project_keypoint_to_2d(
         return None
 
     x_norm = co_2d.x
-    y_norm = 1.0 - co_2d.y  # Blender is bottom-left origin, YOLO is top-left
+    y_norm = 1.0 - co_2d.y
     return (x_norm, y_norm, co_2d.z)
 
 
@@ -73,11 +60,7 @@ def _project_keypoint_pair(
     ignore_occlusion: bool,
     lens: LensView | None = None,
 ) -> list[tuple[float, float, int]]:
-    """Project a front/back keypoint pair to image space with visibility flags.
-
-    Blender projects into the render. With a warped *lens* that is the wide render, so the point
-    is mapped into the written view, and one the view cannot see is out of frame.
-    """
+    """Project a front/back keypoint pair to the written view with visibility flags."""
     keypoints_2d: list[tuple[float, float, int]] = []
     for kp_local in (kp_front, kp_back):
         proj = project_keypoint_to_2d(kp_local, world_mat)
@@ -102,23 +85,11 @@ def measure_robot_pixels(
     robot: RobotInstance,
     cat_seg: np.ndarray,
     inst_seg: np.ndarray | None,
-    clean_inst_seg: np.ndarray | None,
+    distractor_free_inst_seg: np.ndarray | None,
     img_w: int,
     img_h: int,
-) -> tuple[RobotPixelStats, tuple[float, float, float, float] | None]:
-    """Measure one robot's pixel statistics for the gate.
-
-    Args:
-        robot: The robot to measure.
-        cat_seg: Category-id segmap (fallback when no instance segmap exists).
-        inst_seg: Instance-id segmap, or None.
-        clean_inst_seg: Distractor-free instance segmap, or None.
-        img_w: Image width in pixels.
-        img_h: Image height in pixels.
-
-    Returns:
-        ``(stats, bbox)`` where bbox is the normalized YOLO box or None.
-    """
+) -> tuple[RobotPixelStats, YoloBox | None]:
+    """Measure one robot's pixel statistics for the gate."""
     if inst_seg is not None:
         seg_for_bbox = inst_seg
         seg_id = robot.instance_id
@@ -134,8 +105,8 @@ def measure_robot_pixels(
     bbox_h_px = int(bbox[3] * img_h) if bbox is not None else 0
 
     unobstructed_px: int | None = None
-    if clean_inst_seg is not None and inst_seg is not None:
-        unobstructed_px = int(np.sum(clean_inst_seg.squeeze() == seg_id))
+    if distractor_free_inst_seg is not None and inst_seg is not None:
+        unobstructed_px = int(np.sum(distractor_free_inst_seg.squeeze() == seg_id))
 
     stats = RobotPixelStats(
         instance_id=robot.instance_id,
@@ -153,7 +124,7 @@ def build_robot_keypoint_annotations(
     scene_robots: list[RobotInstance],
     cat_seg: np.ndarray,
     inst_seg: np.ndarray | None,
-    clean_inst_seg: np.ndarray | None,
+    distractor_free_inst_seg: np.ndarray | None,
     depth_map: np.ndarray,
     img_w: int,
     img_h: int,
@@ -161,16 +132,13 @@ def build_robot_keypoint_annotations(
     ignore_obstructions: bool,
     lens: LensView | None = None,
 ) -> tuple[list[YoloAnnotation], list[RobotGateVerdict]]:
-    """Build keypoint annotations for every robot that passes its gate.
-
-    Returns:
-        ``(annotations, verdicts)`` — one verdict per scene robot; the frame
-        decision from the verdicts is made by ``gating.decide_keypoint_frame``.
-    """
+    """Build keypoint annotations for every robot that passes its gate."""
     annotations: list[YoloAnnotation] = []
     verdicts: list[RobotGateVerdict] = []
     for robot in scene_robots:
-        stats, bbox = measure_robot_pixels(robot, cat_seg, inst_seg, clean_inst_seg, img_w, img_h)
+        stats, bbox = measure_robot_pixels(
+            robot, cat_seg, inst_seg, distractor_free_inst_seg, img_w, img_h
+        )
         verdict = evaluate_robot_gate(stats, min_vis, ignore_obstructions)
         verdicts.append(verdict)
         if not verdict.annotate or bbox is None:
@@ -201,15 +169,7 @@ def build_house_bot_annotation(
     ignore_occlusion: bool,
     lens: LensView | None = None,
 ) -> YoloAnnotation | None:
-    """Annotate the cage's house bot, boxed from the pixels of its own category.
-
-    There is exactly one house bot in a scene and it never moves, so it is boxed from the
-    category segmap rather than an instance id. A robot standing in front of it shrinks the
-    box to what is still visible, and hides it entirely once nothing is left.
-
-    Returns:
-        The annotation, or None when the house bot is out of frame or too small to label.
-    """
+    """Annotate the cage's house bot, boxed from the pixels of its own category."""
     bbox = bbox_from_category_segmap(cat_seg, HOUSE_BOT_CATEGORY_ID, img_w, img_h)
     if bbox is None:
         return None
@@ -233,12 +193,7 @@ def build_distractor_keypoint_annotations(
     stats: RunStats,
     lens: LensView | None = None,
 ) -> list[YoloAnnotation]:
-    """Keypoint+bbox annotations for CAD distractors carrying keypoint sidecars.
-
-    Distractors never trigger a frame discard: the clean segmentation pass
-    hides them, so there is no unobstructed reference to gate visibility on.
-    Only the (occluded) instance bbox size and per-keypoint depth checks apply.
-    """
+    """Keypoint+bbox annotations for CAD distractors carrying keypoint sidecars."""
     annotations: list[YoloAnnotation] = []
     if inst_seg is None:
         return annotations

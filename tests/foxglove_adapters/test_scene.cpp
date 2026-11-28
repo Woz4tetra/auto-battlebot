@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 
 #include "foxglove_adapters/scene.hpp"
@@ -61,10 +63,12 @@ TEST_F(SceneAdapterTest, FieldBorderIsClosedLineStrip) {
     EXPECT_EQ(line.type, foxglove::schemas::LinePrimitive::LineType::LINE_STRIP);
     EXPECT_DOUBLE_EQ(line.thickness, 0.01);
     ASSERT_EQ(line.points.size(), 5u);
-    // First corner (-1, -1.5, 0) translated by (1, 2, 3)
-    EXPECT_DOUBLE_EQ(line.points[0].x, 0.0);
-    EXPECT_DOUBLE_EQ(line.points[0].y, 0.5);
-    EXPECT_DOUBLE_EQ(line.points[0].z, 3.0);
+    const double kFirstCornerX = -field_desc.size.size.x / 2.0;
+    const double kFirstCornerY = -field_desc.size.size.y / 2.0;
+    const auto &tf = field_desc.tf_camera_from_fieldcenter.tf;
+    EXPECT_DOUBLE_EQ(line.points[0].x, kFirstCornerX + tf(0, 3));
+    EXPECT_DOUBLE_EQ(line.points[0].y, kFirstCornerY + tf(1, 3));
+    EXPECT_DOUBLE_EQ(line.points[0].z, tf(2, 3));
     EXPECT_DOUBLE_EQ(line.points[4].x, line.points[0].x);
     ASSERT_TRUE(line.color.has_value());
     EXPECT_DOUBLE_EQ(line.color->g, 1.0);
@@ -98,8 +102,10 @@ TEST_F(SceneAdapterTest, NoCloudNoPointCloud) {
 TEST_F(SceneAdapterTest, RobotEntitiesUseFrameIndexIds) {
     auto update = foxglove_adapters::to_robot_scene(robots);
 
-    // robot1: cube, arrow, text. robot2: cube, arrow, text, 2 keypoints, keypoint line.
-    ASSERT_EQ(update.entities.size(), 9u);
+    constexpr size_t kEntitiesPerRobot = 3;
+    constexpr size_t kKeypointEntities = 2 + 1;
+    constexpr size_t kRobotCount = 2;
+    ASSERT_EQ(update.entities.size(), kRobotCount * kEntitiesPerRobot + kKeypointEntities);
     EXPECT_EQ(update.entities[0].id, "robot_bounds/4");
     ASSERT_EQ(update.entities[0].cubes.size(), 1u);
     EXPECT_DOUBLE_EQ(update.entities[0].cubes[0].pose->position->x, 1.0);
@@ -120,6 +126,72 @@ TEST_F(SceneAdapterTest, RobotEntitiesUseFrameIndexIds) {
     EXPECT_EQ(update.entities[8].id, "robot_keypoint_lines/6");
     ASSERT_EQ(update.entities[8].lines.size(), 1u);
     EXPECT_EQ(update.entities[8].lines[0].points.size(), 2u);
+}
+
+const foxglove::schemas::LinePrimitive *uncertainty_ring(
+    const foxglove::schemas::SceneUpdate &&update) = delete;
+
+const foxglove::schemas::LinePrimitive *uncertainty_ring(
+    const foxglove::schemas::SceneUpdate &update) {
+    for (const auto &entity : update.entities) {
+        if (entity.id.rfind("robot_uncertainty/", 0) == 0 && !entity.lines.empty()) {
+            return &entity.lines[0];
+        }
+    }
+    return nullptr;
+}
+
+TEST_F(SceneAdapterTest, UncertaintyRingIsTheTwoSigmaCovarianceEllipse) {
+    RobotDescriptionsStamped one;
+    one.header = test_header;
+    RobotDescription robot = robots.descriptions[0];
+    const double major_sigma = 0.2;
+    const double minor_sigma = 0.05;
+    const double angle = M_PI / 6.0;
+    const double c = std::cos(angle);
+    const double s = std::sin(angle);
+    const double major_var = major_sigma * major_sigma;
+    const double minor_var = minor_sigma * minor_sigma;
+    robot.uncertainty.position_covariance_m2 =
+        PositionCovariance{major_var * c * c + minor_var * s * s, (major_var - minor_var) * c * s,
+                           major_var * s * s + minor_var * c * c};
+    robot.uncertainty.position_sigma_major_axis_m = major_sigma;
+    one.descriptions.push_back(robot);
+
+    const auto update = foxglove_adapters::to_robot_scene(one);
+    const auto *ring = uncertainty_ring(update);
+    ASSERT_NE(ring, nullptr);
+    double farthest = 0.0;
+    double nearest = 1e9;
+    double farthest_angle = 0.0;
+    for (const auto &point : ring->points) {
+        const double dx = point.x - robot.pose.position.x;
+        const double dy = point.y - robot.pose.position.y;
+        const double r = std::hypot(dx, dy);
+        if (r > farthest) {
+            farthest = r;
+            farthest_angle = std::atan2(dy, dx);
+        }
+        nearest = std::min(nearest, r);
+    }
+    EXPECT_NEAR(farthest, 2.0 * major_sigma, 1e-6);
+    EXPECT_NEAR(nearest, 2.0 * minor_sigma, 1e-3);
+    EXPECT_NEAR(std::remainder(farthest_angle - angle, M_PI), 0.0, 1e-6);
+}
+
+TEST_F(SceneAdapterTest, UncertaintyRingFallsBackToACircleWithoutCovariance) {
+    RobotDescriptionsStamped one;
+    one.header = test_header;
+    RobotDescription robot = robots.descriptions[0];
+    robot.uncertainty.position_sigma_major_axis_m = 0.1;
+    one.descriptions.push_back(robot);
+
+    const auto update = foxglove_adapters::to_robot_scene(one);
+    const auto *ring = uncertainty_ring(update);
+    ASSERT_NE(ring, nullptr);
+    for (const auto &point : ring->points) {
+        EXPECT_NEAR(std::hypot(point.x - 1.0, point.y - 2.0), 0.2, 1e-6);
+    }
 }
 
 TEST_F(SceneAdapterTest, EmptyRobotsStillClearsTheScene) {
@@ -179,8 +251,8 @@ TEST_F(SceneAdapterTest, NavigationDrawsPathAndVelocity) {
     nav.path->our_y = 0.0;
     nav.path->target_x = 1.0;
     nav.path->target_y = 0.0;
-    nav.command.linear_x = 1.0;
-    nav.command.angular_z = 1.0;
+    nav.command.forward_mps = 1.0;
+    nav.command.yaw_rate_radps = 1.0;
     nav.robots = robots;
 
     auto update = foxglove_adapters::to_navigation_scene(nav);
@@ -191,8 +263,8 @@ TEST_F(SceneAdapterTest, NavigationDrawsPathAndVelocity) {
     ASSERT_EQ(update.entities[2].arrows.size(), 1u);
     ASSERT_TRUE(update.entities[2].lifetime.has_value());
     EXPECT_EQ(update.entities[2].lifetime->nsec, 100000000u);
-    // Velocity arrow points along +x from the robot at (1, 2)
-    EXPECT_NEAR(update.entities[2].arrows[0].pose->orientation->w, 1.0, 1e-9);
+    EXPECT_NEAR(update.entities[2].arrows[0].pose->orientation->w, 1.0, 1e-9)
+        << "velocity arrow points along +x";
     EXPECT_NEAR(
         update.entities[2].arrows[0].shaft_length + update.entities[2].arrows[0].head_length, 0.15,
         1e-9);

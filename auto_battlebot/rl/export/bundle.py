@@ -1,36 +1,32 @@
-"""Write a model bundle directory for `RlPolicyNavigation` (plan section 12).
-
-    <dir>/manifest.toml        policy kind, observation spec, decoder, execution, networks
-    <dir>/actor.rtneural.json  the actor, input normalization folded into its first layer
-    <dir>/selftest.bin         observation and decoded-action pairs from PyTorch
-
-`selftest.bin` is little-endian: the bytes `RLST`, then uint32 format version (1), pair count N,
-observation size D and action size A, then N x D float32 observations, then N x A float32
-actions after the decoder (`scale * tanh(network output)`). The C++ loader runs every
-observation through its runtime and decoder and requires agreement within the manifest's
-tolerance.
-
-Before writing, the exporter evaluates the JSON it is about to write in numpy and compares it
-with PyTorch, so a layout mistake fails here rather than on the robot.
-"""
+"""Write a model bundle directory for `RlPolicyNavigation` (plan section 12)."""
 
 from __future__ import annotations
 
 import json
 import struct
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
+import numpy.typing as npt
 import torch
 
 from auto_battlebot.rl.export.rtneural import dense_layers, fold_normalization, run_json, to_json
 from auto_battlebot.rl.policies.mlp import MlpGaussianPolicy
 
 FORMAT_VERSION = 1
+ESPNOW_PROTOCOL_VERSION = 1
+MK2_ESPNOW_COMMAND_CHAIN: dict[str, str] = {
+    "transmitter": "EspNowTransmitter",
+    "drive_processor": "DifferentialDriveProcessor",
+    "max_motor_rpm_per_s": "0",
+    "protocol_version": str(ESPNOW_PROTOCOL_VERSION),
+}
 SELFTEST_MAGIC = b"RLST"
 SELFTEST_VERSION = 1
+
+Float32Matrix = npt.NDArray[np.float32]
 
 
 @dataclass
@@ -40,11 +36,22 @@ class BundleSpec:
     obs_dim: int
     action_dim: int
     model: dict[str, object]
-    selftest_obs: np.ndarray  # [N, D] float32
-    selftest_actions: np.ndarray  # [N, A] float32
+    selftest_obs: Float32Matrix
+    selftest_actions: Float32Matrix
     decoder_scale: tuple[float, ...] = (1.0, 1.0)
     policy_period_ticks: int = 5
     tolerance: float = 1e-4
+    command_chain: dict[str, str] = field(default_factory=lambda: dict(MK2_ESPNOW_COMMAND_CHAIN))
+
+    def __post_init__(self) -> None:
+        for name, array, width in (
+            ("selftest_obs", self.selftest_obs, self.obs_dim),
+            ("selftest_actions", self.selftest_actions, self.action_dim),
+        ):
+            if array.dtype != np.float32 or array.ndim != 2 or array.shape[1] != width:
+                raise ValueError(
+                    f"{name} must be float32 [N, {width}], got {array.dtype} {array.shape}"
+                )
 
 
 def git_hash(repo: Path) -> str:
@@ -67,8 +74,7 @@ def spec_from_policy(
     sample_obs: torch.Tensor,
     count: int = 16,
 ) -> BundleSpec:
-    """Fold the frozen normalization into the actor and take `count` self-test pairs from
-    `sample_obs` (real observations, so the test exercises the inputs the policy will see)."""
+    """Fold frozen normalization into the actor and take self-test pairs from real observations."""
     norm = policy.norm
     layers = fold_normalization(
         dense_layers(policy.actor),
@@ -91,6 +97,11 @@ def spec_from_policy(
         selftest_obs=obs.numpy().astype(np.float32),
         selftest_actions=torch_actions.astype(np.float32),
     )
+
+
+def format_command_chain(chain: dict[str, str]) -> str:
+    """TOML body of a [command_chain] table, one quoted string per key in sorted order."""
+    return "".join(f'{key} = "{chain[key]}"\n' for key in sorted(chain))
 
 
 def write_bundle(spec: BundleSpec, out_dir: Path, repo: Path) -> Path:
@@ -125,7 +136,9 @@ outputs = [{{ name = "action", shape = [{spec.action_dim}] }}]
 [selftest]
 file = "selftest.bin"
 tolerance = {spec.tolerance:g}
-"""
+
+[command_chain]
+{format_command_chain(spec.command_chain)}"""
     (out_dir / "manifest.toml").write_text(manifest)
     return out_dir
 

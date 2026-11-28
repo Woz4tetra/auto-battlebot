@@ -1,22 +1,14 @@
-"""Render the assembled board: every part's 3D model, plus the parts KiCad has none for.
-
-    SKILL/scripts/kicad python3 render_3d.py      (after make_fab.sh; reads mk2_routed.kicad_pcb)
-
-Stock models come from SKILL/scripts/fetch_3dmodels.py; the rest are build123d models in
-art/models/ (checked with the build123d skill's check.py, STEPs copied to lib/mk2.3dshapes/):
-    L1   FNR4030S100MT inductor, the footprint KiCad ships without a model
-    H2   the Crossfire Nano RX on its right-angle header
-    ESP1 the U.FL plug and Molex 146153-0050 lead on the module's socket
-Writes render_3d_{top,bottom,iso_top,iso_bottom}.png. The fab board is not modified.
-"""
+"""Render the assembled Mk2 board with custom models for parts KiCad lacks."""
 
 import os
 import subprocess
+import tempfile
 
 import pcbnew
 
 board = pcbnew.LoadBoard("mk2_routed.kicad_pcb")
-SHAPES = "${KIPRJMOD}/lib/mk2.3dshapes/"
+HERE = os.path.dirname(os.path.abspath(__file__))
+SHAPES = os.path.join(HERE, "lib", "mk2.3dshapes") + "/"
 
 
 def add_model(fp, name, offset=(0, 0, 0), rotate=(0, 0, 0)):
@@ -27,23 +19,36 @@ def add_model(fp, name, offset=(0, 0, 0), rotate=(0, 0, 0)):
     fp.Models().push_back(m)
 
 
+NANO_RX_OFFSET = (0, -6.65, -2.45)
+NANO_RX_ROTATION = (0, 0, 180)
+UFL_SOCKET_OFFSET = (-4.6, 5.1, 0)
+PLAN_ZOOM = "1.9"
+ISO_ZOOM = "1.05"
+
 for fp in board.GetFootprints():
     v = fp.GetValue()
     if v in ("10uH", "15uH"):
         fp.Models().clear()
         add_model(fp, "fnr4030_inductor.step")
     elif v == "NANO_RX":
-        # Slid onto the right-angle pins against the insulator's far face (model y -6.1), its
-        # 11 mm edge resting on the board, standing 18 mm away from it, parts facing forward.
-        add_model(fp, "nano_rx.step", (0, -6.65, -2.45), (0, 0, 180))
+        add_model(fp, "nano_rx.step", NANO_RX_OFFSET, NANO_RX_ROTATION)
     elif v.startswith("ESP32-S3-MINI-1U"):
-        # U.FL socket centre, from the module footprint's own model: (-4.6, +5.1) mm, y up.
-        add_model(fp, "ufl_plug.step", (-4.6, 5.1, 0))
+        add_model(fp, "ufl_plug.step", UFL_SOCKET_OFFSET)
 
-# Drill origin at the hole-pattern centre (KiCad 100, 100), the board frame of
-# ../mr_stabs_mk2_pcb.py and the chassis CAD, so the STEP drops into the robot assembly.
 board.GetDesignSettings().SetAuxOrigin(pcbnew.VECTOR2I(pcbnew.FromMM(100), pcbnew.FromMM(100)))
-out = "mk2_render.kicad_pcb"  # beside the project, so KIPRJMOD resolves
+for fp in board.GetFootprints():
+    old_models = list(fp.Models())
+    fp.Models().clear()
+    for old in old_models:
+        m = pcbnew.FP_3DMODEL()
+        m.m_Filename = old.m_Filename.replace("${KIPRJMOD}", HERE)
+        m.m_Offset = old.m_Offset
+        m.m_Rotation = old.m_Rotation
+        m.m_Scale = old.m_Scale
+        m.m_Opacity = old.m_Opacity
+        m.m_Show = old.m_Show
+        fp.Models().push_back(m)
+out = os.path.join(tempfile.mkdtemp(), "mk2_render.kicad_pcb")
 board.Save(out)
 views = {
     "top": ["--side", "top"],
@@ -51,8 +56,12 @@ views = {
     "iso_top": ["--side", "top", "--rotate", "-40,0,25"],
     "iso_bottom": ["--side", "bottom", "--rotate", "-40,0,-25"],
 }
-# Plan views fill the frame at 1.9; the tilted views need 1.0 to keep the ear tips in.
-ZOOM = {"top": "1.9", "bottom": "1.9", "iso_top": "1.05", "iso_bottom": "1.05"}
+ZOOM = {
+    "top": PLAN_ZOOM,
+    "bottom": PLAN_ZOOM,
+    "iso_top": ISO_ZOOM,
+    "iso_bottom": ISO_ZOOM,
+}
 for name, args in views.items():
     subprocess.run(
         [

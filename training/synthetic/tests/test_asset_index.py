@@ -62,6 +62,16 @@ class TestDiscoverModelFiles:
         groups = discover_model_files(sources, _identity_resolve)
         assert groups[0].kind == "objaverse"
 
+    def test_rejected_sidecar_excludes_the_model(self, tmp_path: Path) -> None:
+        d = tmp_path / "robots"
+        d.mkdir()
+        for name in ("keep.glb", "drop.glb", "plain.glb"):
+            (d / name).touch()
+        (d / "keep.json").write_text(json.dumps({"rejected": False}))
+        (d / "drop.json").write_text(json.dumps({"rejected": True}))
+        groups = discover_model_files((DistractorSource(path=d),), _identity_resolve)
+        assert sorted(f.name for f in groups[0].files) == ["keep.glb", "plain.glb"]
+
 
 class TestComputeSourceBudgets:
     def test_proportional_split(self) -> None:
@@ -143,6 +153,15 @@ class TestSegmentationLabels:
         assert ids == {}
         assert names == {}
         assert next_id == SEG_ROBOT_CLASS_ID + 1
+
+    def test_result_fields_are_named(self) -> None:
+        maps = setup_segmentation_labels(self.ROBOTS, True)
+        assert maps.robot_instance_to_class == {
+            1: SEG_ROBOT_CLASS_ID + 1,
+            2: SEG_ROBOT_CLASS_ID + 2,
+        }
+        assert maps.class_names[SEG_ROBOT_CLASS_ID + 2] == "beta"
+        assert maps.next_free_class_id == SEG_ROBOT_CLASS_ID + 3
 
     def test_segmentation_mode_scheme(self) -> None:
         ids, names, next_id = setup_segmentation_labels(self.ROBOTS, True)

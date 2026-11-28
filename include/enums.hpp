@@ -1,11 +1,10 @@
 #pragma once
 
-// Convenience header that includes all enum types
 #include "enums/action_decoder_kind.hpp"
 #include "enums/anti_banding.hpp"
-#include "enums/battery_source.hpp"
 #include "enums/camera_profile_action.hpp"
 #include "enums/depth_mode.hpp"
+#include "enums/empty_circle_constraint.hpp"
 #include "enums/field_corner.hpp"
 #include "enums/frame_id.hpp"
 #include "enums/group.hpp"

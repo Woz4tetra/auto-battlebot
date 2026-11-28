@@ -26,21 +26,16 @@ FrontBackKeypointConverter::convert(const ModelResultStamped &model_results,
         return {};
     }
 
-    // Group model_results by (label, detection_index), each group becomes one FrontBackAssignment
-    // with confidence
-    using GroupKey = std::pair<Label, int>;
-    std::map<GroupKey, FrontBackAssignment> group_assignments;
-    std::map<GroupKey, double> group_confidence;
-    std::map<GroupKey, bool> group_has_front;
-    std::map<GroupKey, bool> group_has_back;
+    using LabelAndDetectionIndex = std::pair<Label, int>;
+    std::map<LabelAndDetectionIndex, FrontBackAssignment> group_assignments;
+    std::map<LabelAndDetectionIndex, double> group_confidence;
+    std::map<LabelAndDetectionIndex, bool> group_has_front;
+    std::map<LabelAndDetectionIndex, bool> group_has_back;
 
     for (const Keypoint &keypoint : model_results.keypoints) {
         Eigen::Vector3d projected_keypoint;
-        // Prefer the height KeypointHeightGate measured from depth; the configured constant is
-        // the fallback for model_results it could not measure.
-        const double height = std::isfinite(keypoint.height_above_plane)
-                                  ? keypoint.height_above_plane
-                                  : config_.keypoint_heights.height_for(keypoint.label);
+        const double height = keypoint.height_above_plane_m.value_or(
+            config_.keypoint_heights.height_for(keypoint.label));
         if (!project_keypoint_onto_plane(keypoint, plane_center, plane_normal, camera_info, height,
                                          projected_keypoint)) {
             continue;
@@ -51,7 +46,7 @@ FrontBackKeypointConverter::convert(const ModelResultStamped &model_results,
                                                         {"y", projected_keypoint[1]},
                                                         {"z", projected_keypoint[2]}});
 
-        GroupKey key(keypoint.label, keypoint.detection_index);
+        LabelAndDetectionIndex key(keypoint.label, keypoint.detection_index);
         if (group_assignments.find(key) == group_assignments.end())
             group_assignments[key] = FrontBackAssignment{};
         group_assignments[key].reference_offset_m = keypoint.reference_offset_m;
@@ -78,8 +73,6 @@ FrontBackKeypointConverter::convert(const ModelResultStamped &model_results,
                       std::string(magic_enum::enum_name(keypoint.keypoint_label)));
     }
 
-    // Build result: map Label -> vector of (assignment, confidence), only include groups with valid
-    // pose (front and back set)
     std::map<Label, std::vector<std::pair<FrontBackAssignment, double>>> result;
     for (const auto &[group_key, assignment] : group_assignments) {
         if (!group_has_front[group_key] || !group_has_back[group_key]) {
@@ -97,28 +90,15 @@ bool FrontBackKeypointConverter::get_pose_from_points(const Eigen::Vector3d &fro
                                                       double reference_offset_m,
                                                       Transform &out_transform) {
     constexpr double EPSILON = 1e-6;
-    Eigen::Vector3d origin_vec(1.0, 0.0, 0.0);
-    // Pose +X points toward front: direction from back to front
     Eigen::Vector3d offset_vector = front_point - back_point;
     double magnitude = offset_vector.norm();
     if (magnitude <= EPSILON) {
         return false;
     }
     Eigen::Vector3d direction = offset_vector / magnitude;
-    // The reference point, shifted from the midpoint along the heading
     Eigen::Vector3d center = 0.5 * (front_point + back_point) + reference_offset_m * direction;
-    // Compute rotation matrix that aligns origin_vec to direction
-#ifndef __clang__
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
-#endif
-    // Use Eigen's Quaternion for rotation between two vectors
-    Eigen::Quaterniond q = Eigen::Quaterniond::FromTwoVectors(origin_vec, direction);
-#ifndef __clang__
-#pragma GCC diagnostic pop
-#endif
-    Eigen::Matrix3d rot = q.toRotationMatrix();
-    // Build 4x4 transform matrix
+    const double yaw = std::atan2(direction.y(), direction.x());
+    Eigen::Matrix3d rot = Eigen::AngleAxisd(yaw, Eigen::Vector3d::UnitZ()).toRotationMatrix();
     Eigen::Matrix4d tf = Eigen::Matrix4d::Identity();
     tf.block<3, 3>(0, 0) = rot;
     tf.block<3, 1>(0, 3) = center;

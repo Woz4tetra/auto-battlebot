@@ -1,0 +1,14 @@
+name: push
+on: push
+jobs:
+  jetson:
+    uses: ./.forgejo/workflows/verify.yml
+    with:
+      runs-on: jetson
+      args: --fast --target jetson
+      jetson-data: true
+  x86:
+    uses: ./.forgejo/workflows/verify.yml
+    with:
+      runs-on: x86
+      args: --fast --target x86

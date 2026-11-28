@@ -1,20 +1,4 @@
-"""Subscribe-only client for the Foxglove WebSocket protocol, as ``viz_relay`` serves it.
-
-Yields the same ``(topic, log_time_ns, MessageBytes)`` tuples as ``mcap_io.iter_messages``, so
-one consumer serves a live relay and a recording. The relay advertises channels with their
-schemas; protobuf schemas are registered with ``mcap_io`` so ``decode_tf_message`` and friends
-work on live payloads unchanged.
-
-There is no publish path: the client never advertises a client channel and never sends a
-message frame. It sends ``subscribe`` and ``unsubscribe`` and nothing else.
-
-Wire format (foxglove.websocket.v1, which the SDK's ``foxglove.sdk.v1`` shares):
-
-- server text frames: JSON ``{"op": "serverInfo" | "advertise" | "unadvertise" | ...}``
-- client text frames: ``{"op": "subscribe", "subscriptions": [{"id", "channelId"}]}``
-- server binary frames, opcode 0x01: ``u8 opcode, u32 subscription id, u64 log time ns``
-  (little endian), then the payload.
-"""
+"""Subscribe-only client for the Foxglove WebSocket protocol, as ``viz_relay`` serves it."""
 
 from __future__ import annotations
 
@@ -48,11 +32,7 @@ class _Channel:
 
 
 class FoxgloveSubscriber:
-    """Connects, subscribes to ``topics`` as they are advertised, and yields their messages.
-
-    ``messages`` reconnects forever with a backoff; stop it by breaking out of the loop or
-    calling ``close``.
-    """
+    """Connect, subscribe to topics as advertised, and yield their messages."""
 
     def __init__(self, url: str, topics: list[str], open_timeout_s: float = 3.0) -> None:
         self.url = url
@@ -95,16 +75,16 @@ class FoxgloveSubscriber:
             backoff = min(backoff * 2, 5.0)
 
     def _session(self, ws: Any) -> Iterator[tuple[str, int, MessageBytes]]:
-        subs: dict[int, _Channel] = {}  # subscription id -> channel
+        channel_by_subscription_id: dict[int, _Channel] = {}
         for frame in ws:
             if isinstance(frame, str):
-                self._control(ws, json.loads(frame), subs)
+                self._control(ws, json.loads(frame), channel_by_subscription_id)
                 continue
             data = bytes(frame)
             if not data or data[0] != OP_MESSAGE_DATA or len(data) < _HEADER.size:
                 continue
             _op, sub_id, log_time_ns = _HEADER.unpack_from(data)
-            chan = subs.get(sub_id)
+            chan = channel_by_subscription_id.get(sub_id)
             if chan is None:
                 continue
             payload = MessageBytes(
@@ -112,25 +92,27 @@ class FoxgloveSubscriber:
             )
             yield chan.topic, int(log_time_ns), payload
 
-    def _control(self, ws: Any, msg: dict[str, Any], subs: dict[int, _Channel]) -> None:
+    def _control(
+        self, ws: Any, msg: dict[str, Any], channel_by_subscription_id: dict[int, _Channel]
+    ) -> None:
         """Subscribe to wanted channels as they are advertised; forget withdrawn ones."""
         op = msg.get("op")
         if op == "advertise":
-            have = {c.id for c in subs.values()}
+            have = {c.id for c in channel_by_subscription_id.values()}
             wanted = []
             for ch in msg.get("channels", []):
                 chan = self._advertised(ch)
                 if chan.topic in self.topics and chan.id not in have:
-                    sub_id = max(subs, default=0) + 1
-                    subs[sub_id] = chan
+                    sub_id = max(channel_by_subscription_id, default=0) + 1
+                    channel_by_subscription_id[sub_id] = chan
                     have.add(chan.id)
                     wanted.append({"id": sub_id, "channelId": chan.id})
             if wanted:
                 ws.send(json.dumps({"op": "subscribe", "subscriptions": wanted}))
         elif op == "unadvertise":
             gone = set(msg.get("channelIds", []))
-            for sub_id in [s for s, c in subs.items() if c.id in gone]:
-                del subs[sub_id]
+            for sub_id in [s for s, c in channel_by_subscription_id.items() if c.id in gone]:
+                del channel_by_subscription_id[sub_id]
 
     @staticmethod
     def _advertised(ch: dict[str, Any]) -> _Channel:

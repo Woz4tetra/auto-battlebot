@@ -17,11 +17,6 @@
 
 namespace auto_battlebot {
 
-/**
- * Publishes pipeline output as Foxglove schemas to the live relay (via VizSink) and the MCAP
- * recorder. Each message is encoded once and fanned out by OutputChannel. Either sink may be
- * null: with no relay the app still records, with no recorder it still streams.
- */
 class FoxglovePublisher : public PublisherInterface {
    public:
     FoxglovePublisher(std::shared_ptr<VizSink> sink, std::shared_ptr<McapRecorder> mcap_recorder,
@@ -36,16 +31,13 @@ class FoxglovePublisher : public PublisherInterface {
         const FieldDescriptionWithInlierPoints &initial_field_description) override;
     void publish_hazards(const FieldDescription &field_description) override;
     void publish_robots(const RobotDescriptionsStamped &robots) override;
-    void publish_blob_detections(const DetectionsStamped &detections) override;
     void publish_keypoint_detections(const DetectionsStamped &detections) override;
     void publish_navigation(const NavigationVisualization &nav) override;
 
    private:
-    // Shared impl for /blob_detections and /keypoint_detections plus their annotation topics.
+    friend struct FoxglovePublisherTestAccess;
     void publish_detections_on(OutputChannel &json_channel, OutputChannel &annotations_channel,
                                const DetectionsStamped &detections);
-    /** Loop-side half of /camera/preview and /camera/preview_video: rate limit, then one resize
-     *  into a fresh buffer shared by both. */
     void submit_previews(const RgbImage &rgb, uint64_t log_time);
     cv::Mat resize_for_preview(const cv::Mat &image) const;
     void submit_preview_video(const cv::Mat &frame, uint64_t log_time);
@@ -65,14 +57,9 @@ class FoxglovePublisher : public PublisherInterface {
     OutputChannel hazard_markers_;
     OutputChannel robot_markers_;
     OutputChannel nav_markers_;
-    OutputChannel blob_detections_;
-    OutputChannel blob_annotations_;
     OutputChannel keypoint_detections_;
     OutputChannel keypoint_annotations_;
-    /** Downscaled JPEG for the web dashboard. Live only, never recorded. */
     OutputChannel preview_image_;
-    /** H.264 preview: NVENC where the box has it, libx264 at ultrafast on one thread where it does
-     *  not (the Orin Nano). Created when either can open. */
     std::unique_ptr<OutputChannel> preview_video_;
 
     FoxglovePublisherConfiguration config_;
@@ -83,7 +70,6 @@ class FoxglovePublisher : public PublisherInterface {
     bool preview_video_failed_ = false;
     std::shared_ptr<DiagnosticsModuleLogger> diagnostics_logger_;
 
-    // Declared last so they stop before the channels they log to are destroyed.
     std::unique_ptr<ImageEncoderWorker> image_worker_;
     std::unique_ptr<ImageEncoderWorker> preview_worker_;
     VideoEncoder preview_video_encoder_;

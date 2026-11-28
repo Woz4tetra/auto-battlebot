@@ -1,0 +1,15 @@
+[encoder]
+meters_per_count = 4.183811e-05
+r_enc_perp = 0.156
+rate_limit = 8.0
+
+[gyro]
+scale = 0.9987
+bias_dps = [0.27216, -0.27925, -0.46824]
+arw_deg_sqrt_hr = 0.5102
+bias_instability_dps = 0.00241
+bias_tau_s = 57.6
+rrw_deg_per_s_sqrt_s = 1.862e-04
+
+[imu]
+r_imu = 0.022

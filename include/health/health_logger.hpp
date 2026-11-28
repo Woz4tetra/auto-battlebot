@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -12,16 +13,15 @@
 
 namespace auto_battlebot {
 
+std::optional<std::string> parse_nvpmodel_mode(const std::string& output);
+
 class HealthLogger {
    public:
     explicit HealthLogger(const HealthConfiguration& config);
     void maybe_log();
     void record_tick(double tick_ms);
 
-    /** Most-recently collected Jetson SoC temperature (degrees C). 0 = not yet available. */
-    double get_last_temp_c() const { return last_temp_c_; }
-    /** Most-recently collected nvpmodel compute mode string (e.g. "MAXN"). Empty = not available.
-     */
+    std::optional<double> soc_temperature_c() const { return soc_temperature_c_; }
     const std::string& get_last_compute_mode() const { return last_compute_mode_; }
 
    private:
@@ -33,7 +33,7 @@ class HealthLogger {
     bool tegrastats_unavailable_ = false;
     bool compute_mode_initialized_ = false;
 
-    double last_temp_c_ = 0.0;
+    std::optional<double> soc_temperature_c_;
     std::string last_compute_mode_;
 
     std::chrono::steady_clock::time_point heartbeat_window_start_;
@@ -41,8 +41,6 @@ class HealthLogger {
     uint64_t heartbeat_ticks_ = 0;
     double max_tick_ms_ = 0.0;
 
-    // Jetson power telemetry: INA3221 VDD_IN rail + soctherm over-current event counters.
-    // Paths are discovered once by hwmon name (indices shift across boots); empty = unavailable.
     bool power_hwmon_scanned_ = false;
     std::string vdd_in_voltage_path_;
     std::string vdd_in_current_path_;

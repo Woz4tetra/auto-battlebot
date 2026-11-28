@@ -1,24 +1,4 @@
-"""MJCF for a drive robot, built from its mass-property table and convex collision pieces.
-
-The chassis on a free joint with the full CAD inertia tensor, two driven wheels on hinges about
-y, and one rotor body per gearmotor, coupled to its wheel at the gear ratio by a joint equality.
-A robot with belt-driven front wheels (Mrs Buff Mk3) adds two follower wheels, each held to its
-side's driven wheel 1:1 by another joint equality; the motors drive only the back pair.
-
-The rotor is a body rather than wheel-joint `armature`. Armature adds N^2 J_r to the wheel's
-joint inertia, which is right for how hard the motor must push, but passes no reaction to the
-parent body. The chassis does react to the rotor spinning up, by the rate of change of the
-rotor's angular momentum, N J_r alpha (not N^2 J_r alpha, which is 22.6 times larger). A rotor
-body keeps both right, and the gyroscopic coupling in yaw with it. The planetary gearbox turns
-the rotor the same way as the wheel, so the coupling coefficient is +N.
-
-The chassis collides through its CoACD pieces, and Mr Stabs Mk2 adds a small sphere at the nose
-skid, where she rests (the COM sits ahead of the axle). A four-wheeled robot has no skid. Robot
-geoms carry the friction; the floor's is zero, so MuJoCo's max-combination rule leaves the
-robot's value in charge of each contact.
-
-Geom and joint names are stable: the rollout looks them up to batch per-world parameters.
-"""
+"""MJCF for a drive robot, built from its mass-property table and convex collision pieces."""
 
 from __future__ import annotations
 
@@ -34,6 +14,8 @@ from auto_battlebot.mujoco_sim.mass_properties import ASSET_DIR, MassProperties
 
 COLLISION_DIR = ASSET_DIR / "collision"
 SKID_RADIUS_M = 0.0015
+SKID_FALLBACK_X_M = 0.07
+CHASSIS_BOX_BOTTOM_Z_M = -0.018
 WHEEL_JOINTS = ("wheel_left", "wheel_right")
 WHEEL_GEOMS = ("wheel_left_tread", "wheel_right_tread")
 FOLLOWER_JOINTS = ("follower_left", "follower_right")
@@ -41,21 +23,21 @@ FOLLOWER_GEOMS = ("follower_left_tread", "follower_right_tread")
 BELT_EQUALITIES = ("belt_left", "belt_right")
 ROTOR_BODIES = ("rotor_left", "rotor_right")
 GEAR_EQUALITIES = ("gear_left", "gear_right")
-# The rotor's mass is already in the CAD chassis; the body only needs to carry inertia.
 ROTOR_MASS_KG = 1e-4
-# Gear-coupling stiffness: time constant at the 2-step minimum for a 1 ms step.
-GEAR_SOLREF = (0.002, 1.0)
+FIT_TIMESTEP_S = 1e-3
+GEAR_SOLREF = (2 * FIT_TIMESTEP_S, 1.0)
 SKID_GEOM = "nose_skid"
 CHASSIS_GEOM_PREFIX = "chassis_hull_"
-ROBOT_CONTYPE = 2  # robot geoms touch the floor but not each other
+ROBOT_CONTYPE = 2
 FLOOR_CONTYPE = 1
+HULL_GEOM_GROUP = 3
 
 
 @dataclass(frozen=True)
 class CollisionSet:
-    pieces: tuple[Path, ...]  # convex OBJ pieces in the body frame
-    skid_point: np.ndarray | None  # lowest nose point, body frame; None on four wheels
-    rest_pitch_rad: float  # nose-down pitch with both wheels and the skid on the floor
+    pieces: tuple[Path, ...]
+    skid_point: np.ndarray | None
+    rest_pitch_rad: float
 
     @classmethod
     def load(cls, directory: Path = COLLISION_DIR) -> CollisionSet:
@@ -70,8 +52,7 @@ class CollisionSet:
 
 
 def rotor_diaginertia(axial: float) -> tuple[float, float, float]:
-    """Rotor principal inertias. Only the axial one matters; the radial ones sit clear of the
-    triangle-inequality limit (a thin disc's J/2 lands on it and fails to compile)."""
+    """Rotor principal inertias, radial ones at 0.6 of the axial."""
     return (0.6 * axial, axial, 0.6 * axial)
 
 
@@ -103,11 +84,11 @@ def build_mjcf(
     mp: MassProperties,
     params: PlantParams,
     collision: CollisionSet | None = None,
-    timestep: float = 1e-3,
+    timestep: float = FIT_TIMESTEP_S,
     model_name: str = "mr_stabs_mk2",
 ) -> str:
     """The model XML. `collision=None` leaves out the hull (skid sphere only), for tests."""
-    motor = MotorConstants(gear_ratio=mp.gear_ratio, kt=mp.motor_kt)
+    motor = MotorConstants(gear_ratio=mp.gear_ratio, kt_nm_per_a=mp.motor_kt)
     gain = motor.gain(params)
     bias = motor.bias(params)
     force = motor.force_limit(params)
@@ -123,7 +104,7 @@ def build_mjcf(
             hull_geoms.append(
                 f'      <geom name="{CHASSIS_GEOM_PREFIX}{i}" type="mesh" mesh="hull_{i}" '
                 f'contype="{ROBOT_CONTYPE}" conaffinity="{FLOOR_CONTYPE}" condim="3" '
-                f'friction="{_vec(skid_friction(params))}" group="3"/>'
+                f'friction="{_vec(skid_friction(params))}" group="{HULL_GEOM_GROUP}"/>'
             )
         skid = (
             None
@@ -131,8 +112,7 @@ def build_mjcf(
             else collision.skid_point + np.array([0.0, 0.0, SKID_RADIUS_M])
         )
     else:
-        # No hull: put the skid at the bottom-front of the chassis COM box.
-        skid = np.array([0.07, 0.0, -0.018 + SKID_RADIUS_M])
+        skid = np.array([SKID_FALLBACK_X_M, 0.0, CHASSIS_BOX_BOTTOM_Z_M + SKID_RADIUS_M])
 
     wheels = []
     sides = [

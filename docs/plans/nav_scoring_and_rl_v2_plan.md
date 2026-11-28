@@ -6,7 +6,7 @@ arc. Every change is decided by a navigation scoring pipeline built the same way
 eval in `auto_battlebot/eval/`: one scorer, hand-validated ground truth, and a paired bootstrap.
 The lessons then carry to Mrs Buff Mk3 and Mk4.
 
-This plan follows `docs/plans/rl_policy_navigation_plan.md`. That plan built the RL stack. This one
+This plan follows `docs/plans/rl_policy_navigation_plan.md` (deleted 2026-11-18, in git history). That plan built the RL stack. This one
 fixes what broke when the stack met the field, and adds the measurement that was missing.
 
 The decisions come from a grilling session on 2026-11-14. The full question and answer log is in
@@ -17,9 +17,10 @@ statistics and parts of phase 5; every change is listed in
 The work is split into packages that separate agents can pick up. See
 [Work packages](#work-packages).
 
-## Status (2026-11-14)
+## Status (2026-11-21)
 
-Not started. The order of work is in [Order of work](#order-of-work): bench checks, then cheap
+1.4 PerformanceMonitor built (WP-07) on 2026-11-21; see [1.4](#14-performancemonitor). The
+2026-11-14 status for the other packages was "not started". The order of work is in [Order of work](#order-of-work): bench checks, then cheap
 field fixes.
 
 ## What went wrong on 2026-10-25
@@ -67,11 +68,11 @@ steps, so the wall rays read 0. A phantom `neutral_robot_1` with 122 m sigma sat
 the later two sessions; it didn't reach the observation.
 
 **Nothing could score any of this.** The sim scorer (`auto_battlebot/rl/metrics.py`) and the field
-scorer (`playground/rl/score_field_session.py`) are separate implementations. The field scorer's
+scorer (`auto_battlebot/rl/score_field_session.py`) are separate implementations. The field scorer's
 docstring calls its thresholds "unvalidated against video". The two `review.csv` files it wrote
 for 00-28 (12 hits) and 00-49 (36 hits) have an empty `confirmed` column. Warp eval is not
 reproducible: the same 128 scenarios gave 3.0-5.2 hits per hit taken across runs
-(`docs/experiments/control_improvement/rl_navigation_report.md:188-191`). No navigation decision
+(`docs/experiments/control/rl_navigation_report.md:188-191`). No navigation decision
 so far used a significance test.
 
 ## Requirements
@@ -125,7 +126,7 @@ say which one caused the reverse freezes. Lockstep can.
 - Pass: the arm with both stages lands near the field number and the arm with neither does not.
   That is attribution, and the first fidelity result. If the freezes do not reproduce, the
   command path is not the whole story and phase 1 needs another look before the session.
-- Write it up in `docs/experiments/nav_eval/`.
+- Write it up in `docs/experiments/control/nav_eval/`.
 
 ### 0.2 Forward step test
 
@@ -157,9 +158,8 @@ No retraining. `rl_nav_p4` stays as it is.
 
 ### 1.1 Slew limit off for RL
 
-- Set `max_motor_rpm_per_sec = 0` in `config/mr_stabs_mk2_fid_rl_zed_box.toml` and
-  `config/mrs_buff_mk3_fid_rl_zed_box.toml`. `_common.toml` already defaults it to 0, so this
-  overrides the inherited 2000.
+- Set `max_motor_rpm_per_sec = 0` in every profile that loads `navigation/mr_stabs_mk2_rl.toml`
+  or `navigation/mrs_buff_mk3_rl.toml`. `_common.toml` already defaults it to 0.
 - Blocked on the step test (0.2). The policy trained with no slew limit and a -0.05
   `command_change` penalty, so removing the limit matches training, but only if the real robot
   survives the steps the policy sends. If 0.2 says keep a limit, set that value here and in the
@@ -223,6 +223,33 @@ MCAP. It replaces a pre-session checklist: there's no time for one at competitio
 - The 22-09 calibration problem and the phantom `neutral_robot_1` are the first test cases: replay
   those MCAPs' tracks through the checks and confirm both warnings fire.
 
+The single `Link` row is a per-link table, from the verification plan's phase 2
+(`docs/plans/verification_plan.md`):
+
+| Link | Measured as |
+| --- | --- |
+| Camera frames | frame rate and age |
+| Perception output | result rate |
+| Filter output | output rate |
+| Transmit | command send rate |
+| CRSF telemetry rx | frame rate and age |
+| ESP-NOW | ack rate and command age |
+| IMU | sample rate and age |
+| Relay publish | publish rate |
+
+A configured link silent past its max age is red, not a warning.
+
+**Outcome (2026-11-21).** WP-07 built. How it works: `docs/reference/control/performance_monitor.md`.
+
+- The command chain hashed at load is `transmitter`, `drive_processor`, `max_motor_rpm_per_s` and
+  `protocol_version`. `drive_mode` and a guard mode join it when 5.4 and WP-02 add them. A bundle
+  with a differing `[command_chain]` does not load and the error lists each key; `rl_nav_p4` has no
+  table, so it loads with an "unchecked" warning.
+- The firmware sends its build hash and protocol version in a new `MSG_FIRMWARE_INFO` frame once a
+  second; a protocol mismatch is red.
+- The 22-09 calibration and phantom `neutral_robot_1` checks fire on synthetic tracks shaped like
+  those sessions. Replaying the real 10/25 MCAPs waits on U10.
+
 ### 1.5 Baseline field session
 
 Run a session with `rl_nav_p4` and the fixes above. Score it with the existing
@@ -230,8 +257,8 @@ Run a session with `rl_nav_p4` and the fixes above. Score it with the existing
 `rl_nav_p4` field baseline that phase 5 must beat.
 
 The same session also runs two **calibration controllers**, interleaved with `rl_nav_p4`:
-`rl_nav_d_v2_8k` and one classical navigation (MotionProfile, or pursuit if that is the one with
-a working Mk2 field profile), each on the command chain it was built for. They are not
+`rl_nav_d_v2_8k` and one classical navigation (MotionProfile), each on the command chain it was
+built for. They are not
 candidates. Phase 4 needs at least three controllers with both a sim score and a field score to
 check that the sim ranks them the way the field does; two points cannot show that.
 
@@ -242,7 +269,7 @@ comparison, so its bout count sets the width of every later interval.
 
 ### 2.1 Shared metric library
 
-- Lives in `auto_battlebot/eval/nav/`, so both `auto_battlebot/rl/` and `playground/` import it.
+- Lives in `auto_battlebot/eval/nav/`, so both `auto_battlebot/rl/` and `scripts/` import it.
 - **One code path for sim and field.** It takes time series of tracked poses and our own commands
   from either lockstep output or an MCAP. `metrics.py` and `score_field_session.py` become
   callers instead of keeping their own copies.
@@ -285,7 +312,7 @@ comparison, so its bout count sets the width of every later interval.
 
 ### 2.3 Event labeler
 
-A playground web app in `playground/nav_eval/labeler/`. It follows the in-repo editor convention
+A web app in `auto_battlebot/nav/labeler/`. It follows the in-repo editor convention
 (no Label Studio).
 
 - **Views:** overhead video from the MCAP camera frames; a top-down track view with the opponent's
@@ -305,7 +332,7 @@ A playground web app in `playground/nav_eval/labeler/`. It follows the in-repo e
 For each event type, compute the automatic detector's precision and recall against the hand
 labels, the way the detector GT validated the engines. Tune the weapon arc, contact distance and
 merge window until precision and recall are acceptable on 00-49. Hold out 00-28 to confirm.
-Report the numbers in `docs/experiments/nav_eval/`.
+Report the numbers in `docs/experiments/control/nav_eval/`.
 
 Two more sources, because 10/25 alone is too thin:
 - **Sim contact truth.** In lockstep, MuJoCo knows every wedge contact. Run the pose-only
@@ -322,7 +349,7 @@ held-out session. An event type that cannot reach it is reported but not gated.
 
 ### 2.5 Field session app and bout scoring
 
-A separate playground web app, `playground/nav_eval/field_session/`, to set up and score field
+A separate web app, `auto_battlebot/nav/field_session/`, to set up and score field
 bouts.
 
 **Setup:**
@@ -387,7 +414,7 @@ marked provisional.
 
 ### 3.3 Lockstep runner
 
-- `playground/rl/lockstep_eval.py` is the gate. It runs the real `build/auto_battlebot` against
+- `auto_battlebot/rl/lockstep_eval.py` is the gate. It runs the real `build/auto_battlebot` against
   CPU MuJoCo (`auto_battlebot/rl/lockstep_world.py`), seeded per scenario. It already works with
   any C++ navigation type through `--nav`.
 - Change it to read scenarios from the manifest and write rows to the results store.
@@ -420,7 +447,7 @@ marked provisional.
 - **Smoke tier:** a ~5 min lockstep subset (64-128 short episodes) on every navigation,
   firmware-mixer or config commit. A script runs it, manually or from a hook.
 - **Full suite:** on demand for any field candidate, through the GPU queue if it's heavy.
-- **Results record:** `docs/experiments/nav_eval/results.md` is generated from the store. It has
+- **Results record:** `docs/experiments/control/nav_eval/results.md` is generated from the store. It has
   one row per run (git hash, controller, suite version, headline ± CI, guardrails), plus a short
   report with plots for each candidate. Never under `runs/`.
 
@@ -525,6 +552,12 @@ One spec change, so it means one retrain:
 - per-wheel speed from eRPM (`motor_speed_left/right`), with the telemetry rate, delay and
   quantization measured on the robot
 - the history grows from 8 steps (160 ms) to 0.5-1 s
+- `our_age`, `our_stale`, `opp_age` and `opp_stale` come out. The estimator no longer tracks
+  measurement age or staleness, so `observation_v1` writes the constants the policy trained on
+  (0, false). A track now drops when its position sigma passes `max_position_sigma_m`, and past
+  `max_coast_s` it reports zero velocity and yaw rate; train on that
+- the three opponent sigma inputs have the same zero-in-training problem: v2 either trains on
+  real values or drops them
 - bump the spec version in `auto_battlebot/rl/obs_spec.py` and the C++ mirror; the bundle
   self-test covers the parity
 
@@ -662,7 +695,7 @@ else is assumed.
   `data/`, no `venv/` and no `third_party/foxglove`: symlink them from the main checkout.
 - Stay inside your package's "Owns" paths. If you need a change in another package's paths, say
   so in your hand-back instead of making it.
-- Never modify anything under `data/`. Analysis output goes in `docs/experiments/nav_eval/` or
+- Never modify anything under `data/`. Analysis output goes in `docs/experiments/control/nav_eval/` or
   the scratchpad, never `runs/`.
 - Never send drive commands to a robot. Anything that needs the robot to move, a firmware flash,
   a measurement or a label is a user task (table below): prepare the tool and the instructions,
@@ -679,21 +712,21 @@ else is assumed.
 
 | ID | Package | Plan | Owns | Depends on | Done when |
 | --- | --- | --- | --- | --- | --- |
-| WP-01 | Lockstep reproduction of 10/25 | 0.1 | `auto_battlebot/rl/lockstep_world.py` (slew and guard-scale stages), a new `playground/nav_eval/repro_1025.py`, report | none | Four-arm table of reverse-window duty against the field's -12%, written up |
+| WP-01 | Lockstep reproduction of 10/25 | 0.1 | `auto_battlebot/rl/lockstep_world.py` (slew and guard-scale stages), a new `auto_battlebot/nav/repro_1025.py`, report | none | Four-arm table of reverse-window duty against the field's -12%, written up |
 | WP-02 | Thermal trip and loosened guard | 0.3, 1.2 | `firmware/mr_stabs_mk2/`, guard fields in `firmware/shared/espnow_protocol/` | U2 for the threshold | Firmware builds; trip latches in a bench test with the threshold forced low; trip state in telemetry |
-| WP-03 | Step-test analysis and armature refit | 0.2 | `playground/nav_eval/step_test.py`, armature in `auto_battlebot/mujoco_sim/` | U1 | Pitch response per step size, refit armature, a keep-or-remove verdict on the slew limit |
-| WP-04 | RL profile slew setting | 1.1 | `config/*_fid_rl_zed_box.toml` | WP-03 | Value set per the WP-03 verdict; sim matches it |
+| WP-03 | Step-test analysis and armature refit | 0.2 | `auto_battlebot/nav/step_test.py`, armature in `auto_battlebot/mujoco_sim/` | U1 | Pitch response per step size, refit armature, a keep-or-remove verdict on the slew limit |
+| WP-04 | RL profile slew setting | 1.1 | profiles loading `navigation/*_rl.toml` | WP-03 | Value set per the WP-03 verdict; sim matches it |
 | WP-05 | IMU yaw-rate fusion in the our-robot filter | 1.3 | `include/robot_filter/`, `src/robot_filter/`, the filter's Python mirror and fixture, tests | none | Correlation at least 0.7 on the three 10/25 MCAPs replayed; p99 inside the IMU's range; tests pass |
 | WP-06 | Fitted plant in the our-robot filter | 1.3 | same as WP-05, `include/plant/` | WP-05 merged, WP-14 | Paired lockstep A/B of `rl_nav_p4` with a ship or wait verdict |
 | WP-07 | PerformanceMonitor | 1.4 | new component (check `include/health/` first and extend it if it fits), `include/remote/protocol.hpp` rows, bundle hash in `auto_battlebot/rl/export/` | none | Mismatch blocks policy load and lists keys; both 10/25 setup problems fire in replay; warnings land in `/diagnostics` |
-| WP-08 | Metric library and Mk2 profile | 2.1, 2.2 | `auto_battlebot/eval/nav/`; `auto_battlebot/rl/metrics.py` and `playground/rl/score_field_session.py` become callers | none | One function scores a lockstep episode and an MCAP bout; old callers give the same numbers through it; mypy clean |
-| WP-09 | Event labeler | 2.3 | `playground/nav_eval/labeler/` | WP-08 event schema | 00-49 loads with synced video, tracks and timeline; proposals editable; per-segment pass gate persists across restart |
-| WP-10 | Scorer validation | 2.4 | `playground/nav_eval/validate_scorer.py`, report | WP-08, WP-09, WP-14, U3, U4 | Precision and recall per event type on hand labels and on sim contact truth; thresholds frozen in the profile |
-| WP-11 | Field session app and bout splitter | 2.5 | `playground/nav_eval/field_session/` | WP-08, WP-13 | The three 10/25 MCAPs split into bouts and land in the store; pair scheduler and "no verdict" rule work on synthetic bouts |
+| WP-08 | Metric library and Mk2 profile | 2.1, 2.2 | `auto_battlebot/eval/nav/`; `auto_battlebot/rl/metrics.py` and `auto_battlebot/rl/score_field_session.py` become callers | none | One function scores a lockstep episode and an MCAP bout; old callers give the same numbers through it; mypy clean |
+| WP-09 | Event labeler | 2.3 | `auto_battlebot/nav/labeler/` | WP-08 event schema | 00-49 loads with synced video, tracks and timeline; proposals editable; per-segment pass gate persists across restart |
+| WP-10 | Scorer validation | 2.4 | `auto_battlebot/nav/validate_scorer.py`, report | WP-08, WP-09, WP-14, U3, U4 | Precision and recall per event type on hand labels and on sim contact truth; thresholds frozen in the profile |
+| WP-11 | Field session app and bout splitter | 2.5 | `auto_battlebot/nav/field_session/` | WP-08, WP-13 | The three 10/25 MCAPs split into bouts and land in the store; pair scheduler and "no verdict" rule work on synthetic bouts |
 | WP-12 | Scenario manifest `nav_suite_v1` | 3.1, 3.4 | `auto_battlebot/eval/nav/suite/`, the manifest file | none | Manifest with tags, content hash, gated bucket list, held-out split marked |
-| WP-13 | Results store, statistics, report generator | 3.2, 3.4, 3.5 | `auto_battlebot/eval/nav/store.py`, `stats.py`, `docs/experiments/nav_eval/results.md` generator | none | Append and query round-trip; pairing refuses mismatched `sim_hash`; bootstrap reuses `auto_battlebot/eval/significance.py` |
-| WP-14 | Lockstep runner on the manifest, A/A, smoke tier | 3.3, 3.5 | `playground/rl/lockstep_eval.py`, smoke script | WP-08, WP-12, WP-13 | `rl_nav_p4` scored on `nav_suite_v1`; A/A half-width recorded; smoke tier under 5 min |
-| WP-15 | Fidelity checks and rank agreement | phase 4 | `playground/nav_eval/fidelity/`, report | WP-14, WP-11, U5 | Four checks reported for `rl_nav_p4` and both calibration controllers |
+| WP-13 | Results store, statistics, report generator | 3.2, 3.4, 3.5 | `auto_battlebot/eval/nav/store.py`, `stats.py`, `docs/experiments/control/nav_eval/results.md` generator | none | Append and query round-trip; pairing refuses mismatched `sim_hash`; bootstrap reuses `auto_battlebot/eval/significance.py` |
+| WP-14 | Lockstep runner on the manifest, A/A, smoke tier | 3.3, 3.5 | `auto_battlebot/rl/lockstep_eval.py`, smoke script | WP-08, WP-12, WP-13 | `rl_nav_p4` scored on `nav_suite_v1`; A/A half-width recorded; smoke tier under 5 min |
+| WP-15 | Fidelity checks and rank agreement | phase 4 | `auto_battlebot/nav/fidelity/`, report | WP-14, WP-11, U5 | Four checks reported for `rl_nav_p4` and both calibration controllers |
 | WP-16 | Residual model: wheel response and perception | phase 4 | `auto_battlebot/rl/` residual module, sensing model TOML | WP-15 | Residual cuts the response-fidelity error on a held-out MCAP; `sim_hash` changes; baseline rerun |
 | WP-17 | Observation spec v2 | 5.3 | `auto_battlebot/rl/obs_spec.py`, `include/rl_policy/`, `src/rl_policy/`, sim gyro and eRPM models | U6 for telemetry timing | Bundle self-test passes parity on v2; v1 bundles still load |
 | WP-18 | `drive_mode`, both arms | 5.4 | `include/enums/drive_mode.hpp`, `firmware/shared/espnow_protocol/`, Mk2 firmware mixer path, ESC floor in the sim | WP-02 merged (same firmware), U7 | Both modes drive in lockstep; ESC floor reproduces the 280 rad/s step; yaw-loop wall fault explained |
@@ -786,7 +819,7 @@ next grilling session overwrites; this table is the durable record.
 | Q37 | Versioned scenario suite? | Yes, with buckets and a held-out split, but not as named directories of blob files. Became Q45. |
 | Q38 | Statistics? | Paired bootstrap, per-bucket and pooled acceptance. |
 | Q39 | Fidelity checks? | All three. |
-| Q40 | Field bout protocol? | Standardized blind interleaved bouts, with a separate playground web app to set up and score the runs. |
+| Q40 | Field bout protocol? | Standardized blind interleaved bouts, with a separate web app to set up and score the runs. |
 | Q41 | Regression tiers? | Smoke per commit, full on demand, results table. |
 | Q42 | Final acceptance? | Beat `rl_nav_p4` with CI, floors fixed from the baseline session, median rating at least 4. |
 | Q43 | Runtime warnings? | Yes, named `PerformanceMonitor`. A command-chain mismatch blocks the RL policy from loading; the rest warn. |

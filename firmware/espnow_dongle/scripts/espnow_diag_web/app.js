@@ -2,8 +2,7 @@
 
 const $ = (id) => document.getElementById(id);
 const NONE = "--";
-
-// ---- formatting --------------------------------------------------------------------------
+const HEARTBEAT_PERIOD_MS = 100;
 
 const num = (v, digits = 1, unit = "") =>
   v === null || v === undefined ? NONE : v.toFixed(digits) + (unit ? " " + unit : "");
@@ -30,9 +29,12 @@ const esc = (s) =>
     (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c],
   );
 
-// ---- leader rows -------------------------------------------------------------------------
+const ROW_TONES = new Set(["bad", "warn", "good"]);
 
-// Rows: [label, value, tone] where tone is "bad", "warn", "good", or falsy.
+function expectedRobotPercents(channelA, channelB, upsideDown) {
+  return [-100 * channelA * (upsideDown ? -1 : 1), 100 * channelB];
+}
+
 function fillRows(id, rows) {
   const el = $(id);
   if (el.childElementCount !== rows.length) {
@@ -44,6 +46,7 @@ function fillRows(id, rows) {
       .join("");
   }
   rows.forEach(([label, value, tone], i) => {
+    if (tone && !ROW_TONES.has(tone)) throw new Error(`unknown row tone: ${tone}`);
     const row = el.children[i];
     row.children[0].textContent = label;
     const v = row.children[2];
@@ -54,8 +57,6 @@ function fillRows(id, rows) {
 
 const pctTone = (v, good, bad) =>
   v === null || v === undefined ? "" : v >= good ? "good" : v < bad ? "bad" : "warn";
-
-// ---- theme -------------------------------------------------------------------------------
 
 const SUN =
   '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square"><circle cx="12" cy="12" r="4.5"/><path d="M12 1.5v3M12 19.5v3M1.5 12h3M19.5 12h3M4.6 4.6l2.1 2.1M17.3 17.3l2.1 2.1M4.6 19.4l2.1-2.1M17.3 6.7l2.1-2.1"/></svg>';
@@ -76,8 +77,6 @@ $("darkBtn").onclick = () => {
   renderTheme();
 };
 renderTheme();
-
-// ---- header ------------------------------------------------------------------------------
 
 function setPill(id, text, color) {
   const pill = $(id);
@@ -126,11 +125,7 @@ function renderHeader(s, live) {
     .join("");
 }
 
-// ---- sections ----------------------------------------------------------------------------
-
 function renderChecks(s) {
-  // Checks after the first error are not shown by the server; list them greyed so the shape of
-  // the checklist stays put.
   const ALL = [
     "Serial port",
     "Dongle link stats",
@@ -271,13 +266,9 @@ function renderCommand(s) {
   for (const id of ["sliderA", "sliderB"]) $(id).disabled = !c.sending;
   if (!c.sending && (Number($("sliderA").value) || Number($("sliderB").value))) setNeutral();
   const lag = c.robot_seq !== null && c.sending ? c.seq - c.robot_seq : null;
-  // What the robot should report for what the tool is sending: the firmware writes
-  // a_percent = -100 * channel_a and b_percent = 100 * channel_b, then negates a_percent upside
-  // down. A mismatch while ESP-NOW is driving means a sign or mapping error.
   const t = s.telemetry;
   const driving = t && t.espnow_active;
-  const expA = t ? -100 * c.a * (t.is_upside_down ? -1 : 1) : null;
-  const expB = 100 * c.b;
+  const [expA, expB] = t ? expectedRobotPercents(c.a, c.b, t.is_upside_down) : [null, null];
   const mismatch =
     driving && (Math.abs(t.a_percent - expA) > 1.5 || Math.abs(t.b_percent - expB) > 1.5);
   fillRows("cmdRows", [
@@ -315,8 +306,7 @@ function renderCommand(s) {
 }
 
 const FLIP = ["DOWN", "MIDDLE", "UP"];
-// motor_guard::State and motor_guard::Sensors in firmware/mr_stabs_mk2/lib/motor_guard.
-const GUARD_STATE = ["OFF", "NOMINAL", "HOT", "LIMITING"];
+const GUARD_STATE = ["OFF", "NOMINAL", "HOT", "LIMITING", "TRIPPED"];
 const GUARD_SENSORS = ["FUSED", "SHUNT ONLY", "ERPM ONLY", "NONE"];
 const sensor = (v, unit, digits = 2) => (v === null ? "NO SENSOR" : num(v, digits, unit));
 const triple = (a, b, c, digits = 2) => [a, b, c].map((v) => num(v, digits)).join(" / ");
@@ -360,7 +350,7 @@ function renderRobotState(s) {
     [
       "State",
       GUARD_STATE[t.guard_state] || String(t.guard_state),
-      t.guard_state === 3 ? "bad" : t.guard_state === 2 ? "warn" : "",
+      t.guard_state >= 3 ? "bad" : t.guard_state === 2 ? "warn" : "",
     ],
     [
       "Sensors",
@@ -377,8 +367,7 @@ function renderRobotState(s) {
   ]);
 }
 
-// What the dongle's LED should be showing, by the rules in espnow_dongle/src/main.cpp.
-function renderLed(s) {
+function expectedDongleLed(s) {
   let color = "off";
   let swatch = "transparent";
   if (s.link && s.port.state === "OPEN") {
@@ -471,8 +460,6 @@ async function refreshFiles() {
   } catch (e) {}
 }
 
-// ---- plots -------------------------------------------------------------------------------
-
 const PLOTS = [
   ["ack_pct", "DONGLE ACK %"],
   ["delivery_pct", "TELEMETRY DELIVERY %"],
@@ -533,8 +520,6 @@ async function refreshSeries() {
   }
 }
 
-// ---- controls ----------------------------------------------------------------------------
-
 let latest = null;
 
 const post = (url, body) =>
@@ -545,8 +530,6 @@ const post = (url, body) =>
   });
 
 $("sendBtn").onclick = () => post("/api/command", { on: !(latest && latest.command.sending) });
-
-// ---- command sliders ---------------------------------------------------------------------
 
 let sending = false;
 
@@ -579,8 +562,6 @@ for (const id of ["sliderA", "sliderB"]) {
 }
 $("neutralBtn").onclick = setNeutral;
 
-// Space is neutral wherever focus is. Capture phase, and both key events, so a focused button or
-// slider never also acts on it.
 window.addEventListener(
   "keydown",
   (e) => {
@@ -591,11 +572,9 @@ window.addEventListener(
   true,
 );
 window.addEventListener("keyup", (e) => e.code === "Space" && e.preventDefault(), true);
-// A hidden tab may stop running timers; drop to neutral rather than rely on the server deadman.
 document.addEventListener("visibilitychange", () => document.hidden && setNeutral());
 
-// Heartbeat: the tool returns to neutral if it hears nothing for 0.3 s.
-setInterval(pushValues, 100);
+setInterval(pushValues, HEARTBEAT_PERIOD_MS);
 $("capBtn").onclick = async () => {
   await post("/api/capture", { on: !(latest && latest.capture.active) });
   refreshFiles();
@@ -607,8 +586,6 @@ $("ringBtn").onclick = async () => {
 };
 $("resetBtn").onclick = () => post("/api/reset_dongle");
 $("clearBtn").onclick = () => post("/api/clear");
-
-// ---- polling -----------------------------------------------------------------------------
 
 let lastOk = 0;
 
@@ -629,7 +606,7 @@ async function poll() {
     renderTiming(s);
     renderCommand(s);
     renderRobotState(s);
-    renderLed(s);
+    expectedDongleLed(s);
     renderTypes(s);
     renderOta(s);
     renderLogs(s);

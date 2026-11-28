@@ -59,8 +59,26 @@ fg::SceneEntityDeletion make_deletion(const Header &header, const std::string &n
     return deletion;
 }
 
-// Pose-form arrow: sits at `pose`, points along its +x, `length` long. Same split of shaft and
-// head as the converter uses for legacy pose-form markers.
+struct EllipseAxes {
+    double major = 0.0;
+    double minor = 0.0;
+    double angle = 0.0;
+};
+
+EllipseAxes sigma_ellipse(const PoseUncertainty &uncertainty) {
+    if (!uncertainty.position_covariance_m2) {
+        const double radius = uncertainty.position_sigma_major_axis_m.value_or(0.0);
+        return {radius, radius, 0.0};
+    }
+    const PositionCovariance &c = *uncertainty.position_covariance_m2;
+    Eigen::Matrix2d covariance;
+    covariance << c.xx, c.xy, c.xy, c.yy;
+    const Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d> eigen(covariance);
+    const Eigen::Vector2d values = eigen.eigenvalues().cwiseMax(0.0);
+    const Eigen::Vector2d major_axis = eigen.eigenvectors().col(1);
+    return {std::sqrt(values(1)), std::sqrt(values(0)), std::atan2(major_axis.y(), major_axis.x())};
+}
+
 fg::ArrowPrimitive make_pose_arrow(const fg::Pose &pose, double length, double shaft_diameter,
                                    double head_diameter, const fg::Color &color) {
     fg::ArrowPrimitive arrow;
@@ -73,25 +91,16 @@ fg::ArrowPrimitive make_pose_arrow(const fg::Pose &pose, double length, double s
     return arrow;
 }
 
-// Two-point arrow from `start` to `end`: the pose rotates +x onto the direction vector.
 fg::ArrowPrimitive make_segment_arrow(const Eigen::Vector3d &start, const Eigen::Vector3d &end,
                                       double shaft_diameter, double head_diameter,
                                       double head_length, const fg::Color &color) {
     const Eigen::Vector3d delta = end - start;
     const double length = delta.norm();
-    // Rotation taking +x onto the direction. Written out by hand: Eigen's FromTwoVectors trips
-    // -Werror=maybe-uninitialized through its SVD fallback.
     Eigen::Quaterniond rotation = Eigen::Quaterniond::Identity();
     if (length > 1e-9) {
-        const Eigen::Vector3d dir = delta / length;
-        const double dot = dir.x();  // UnitX . dir
-        if (dot < -1.0 + 1e-9) {
-            rotation = Eigen::Quaterniond(0.0, 0.0, 0.0, 1.0);  // 180 degrees about z
-        } else {
-            const Eigen::Vector3d axis = Eigen::Vector3d::UnitX().cross(dir);
-            rotation = Eigen::Quaterniond(1.0 + dot, axis.x(), axis.y(), axis.z()).normalized();
-        }
+        rotation = rotation_between(Eigen::Vector3d::UnitX(), delta / length);
     }
+
     fg::ArrowPrimitive arrow;
     fg::Pose pose;
     pose.position = to_vector3(start.x(), start.y(), start.z());
@@ -113,8 +122,6 @@ fg::SceneUpdate to_field_scene(const FieldDescriptionWithInlierPoints &field) {
     fg::LinePrimitive line =
         make_line(fg::LinePrimitive::LineType::LINE_STRIP, 0.01, to_color(0.0f, 1.0f, 0.0f, 1.0f));
 
-    // Four corners in field-center-local coordinates, transformed into the camera frame with
-    // tf_camera_from_fieldcenter, then closed back onto the first corner.
     const auto &tf = field.tf_camera_from_fieldcenter.tf;
     if (tf.rows() >= 3 && tf.cols() >= 4) {
         const double hx = field.size.size.x / 2.0;
@@ -153,7 +160,6 @@ std::optional<fg::PointCloud> to_field_point_cloud(const FieldDescriptionWithInl
         f.type = fg::PackedElementField::NumericType::FLOAT32;
         cloud.fields.push_back(std::move(f));
     }
-    // The PCL points are float32 already; this is a straight copy at 12 bytes per point.
     const auto &points = field.inlier_points.cloud->points;
     cloud.data.resize(points.size() * 12);
     std::byte *out = cloud.data.data();
@@ -168,17 +174,10 @@ std::optional<fg::PointCloud> to_field_point_cloud(const FieldDescriptionWithInl
 fg::SceneUpdate to_hazard_scene(const FieldDescription &field) {
     constexpr int kRingSegments = 48;
     fg::SceneUpdate update;
-    // Entities persist in the 3D panel until deleted, so each update starts by clearing the
-    // previous cycle's rings: a hazard that aged out must not linger on the overlay as
-    // something the controller is still avoiding. Also keeps the message non-empty when there
-    // are no hazards, which the SDK would otherwise refuse to log.
     update.deletions.push_back(make_delete_all(field.header));
     const auto &tf = field.tf_camera_from_fieldcenter.tf;
     if (tf.rows() < 3 || tf.cols() < 4) return update;
 
-    // One ring per hazard, at the hazard's own size. The keep-out it inflates to sits our robot's
-    // half-diagonal plus the margin further out; drawing that too was clutter, and the robot
-    // markers already give the eye the scale to judge it.
     for (size_t i = 0; i < field.hazards.size(); ++i) {
         const FieldHazard &hazard = field.hazards[i];
         const bool is_static = hazard.source == HazardSource::STATIC;
@@ -202,8 +201,6 @@ fg::SceneUpdate to_hazard_scene(const FieldDescription &field) {
 
 fg::SceneUpdate to_robot_scene(const RobotDescriptionsStamped &robots) {
     fg::SceneUpdate update;
-    // Same clear-then-draw rule as the hazards: a robot that dropped out of the filter must
-    // not keep its last box on screen.
     update.deletions.push_back(make_delete_all(robots.header));
     int keypoint_counter = 0;
     for (size_t i = 0; i < robots.descriptions.size(); ++i) {
@@ -213,11 +210,9 @@ fg::SceneUpdate to_robot_scene(const RobotDescriptionsStamped &robots) {
         const fg::Color robot_color = to_color(get_color_for_index(robot.group), 0.7f);
         const fg::Color solid_color = to_color(get_color_for_index(robot.group), 1.0f);
 
-        // Body
         {
             fg::SceneEntity entity = make_entity(robots.header, "robot_bounds", robot_id);
             fg::CubePrimitive cube;
-            // The box is the body, centred on the footprint rather than on the pose.
             Pose body = robot.pose;
             const Pose2D center = footprint_center(robot);
             body.position.x = center.x;
@@ -229,7 +224,6 @@ fg::SceneUpdate to_robot_scene(const RobotDescriptionsStamped &robots) {
             update.entities.push_back(std::move(entity));
         }
 
-        // Heading arrow along the robot's x-axis, 1.5x the body length, fixed diameter.
         {
             fg::SceneEntity entity = make_entity(robots.header, "robot_poses", robot_id);
             entity.arrows.push_back(make_pose_arrow(to_pose(robot.pose), robot.size.x * 1.5, 0.015,
@@ -237,7 +231,6 @@ fg::SceneUpdate to_robot_scene(const RobotDescriptionsStamped &robots) {
             update.entities.push_back(std::move(entity));
         }
 
-        // Label above the robot
         {
             fg::SceneEntity entity = make_entity(robots.header, "robot_labels", robot_id);
             fg::TextPrimitive text;
@@ -249,26 +242,31 @@ fg::SceneUpdate to_robot_scene(const RobotDescriptionsStamped &robots) {
             text.color = solid_color;
             text.text = enum_to_string_lower(robot.frame_id) + " (" +
                         enum_to_string_lower(robot.label) + ")";
-            if (std::isfinite(robot.uncertainty.heading_sigma_rad)) {
+            if (robot.uncertainty.heading_sigma_rad) {
                 const long degrees =
-                    std::lround(robot.uncertainty.heading_sigma_rad * 180.0 / M_PI);
+                    std::lround(*robot.uncertainty.heading_sigma_rad * 180.0 / M_PI);
                 text.text += " ±" + std::to_string(degrees) + "°";
             }
             entity.texts.push_back(std::move(text));
             update.entities.push_back(std::move(entity));
         }
 
-        // Two-sigma position ring, only where the estimator reports one.
-        if (std::isfinite(robot.uncertainty.position_sigma_m)) {
+        if (robot.uncertainty.position_sigma_major_axis_m ||
+            robot.uncertainty.position_covariance_m2) {
             constexpr int kRingSegments = 32;
-            const double radius = 2.0 * robot.uncertainty.position_sigma_m;
+            constexpr double kSigmas = 2.0;
+            const EllipseAxes axes = sigma_ellipse(robot.uncertainty);
+            const double cos_a = std::cos(axes.angle);
+            const double sin_a = std::sin(axes.angle);
             fg::SceneEntity entity = make_entity(robots.header, "robot_uncertainty", robot_id);
             fg::LinePrimitive ring =
                 make_line(fg::LinePrimitive::LineType::LINE_STRIP, 0.006, solid_color);
             for (int step = 0; step <= kRingSegments; ++step) {
                 const double angle = 2.0 * M_PI * step / kRingSegments;
-                ring.points.push_back(to_point3(robot.pose.position.x + radius * std::cos(angle),
-                                                robot.pose.position.y + radius * std::sin(angle),
+                const double u = kSigmas * axes.major * std::cos(angle);
+                const double v = kSigmas * axes.minor * std::sin(angle);
+                ring.points.push_back(to_point3(robot.pose.position.x + u * cos_a - v * sin_a,
+                                                robot.pose.position.y + u * sin_a + v * cos_a,
                                                 robot.pose.position.z));
             }
             entity.lines.push_back(std::move(ring));
@@ -313,7 +311,6 @@ fg::SceneUpdate to_navigation_scene(const NavigationVisualization &nav) {
         }
     }
 
-    // Pursuit line from our robot to the target, and a crosshair on the target.
     if (nav.path.has_value()) {
         const auto &path = nav.path.value();
         {
@@ -345,10 +342,11 @@ fg::SceneUpdate to_navigation_scene(const NavigationVisualization &nav) {
         const double cos_yaw = std::cos(pose.yaw);
         const double sin_yaw = std::sin(pose.yaw);
 
-        // Commanded linear velocity, rotated into the field frame and scaled for display.
         {
-            const double vx_field = nav.command.linear_x * cos_yaw - nav.command.linear_y * sin_yaw;
-            const double vy_field = nav.command.linear_x * sin_yaw + nav.command.linear_y * cos_yaw;
+            const double vx_field =
+                nav.command.forward_mps * cos_yaw - nav.command.lateral_mps * sin_yaw;
+            const double vy_field =
+                nav.command.forward_mps * sin_yaw + nav.command.lateral_mps * cos_yaw;
             const double v_mag = std::sqrt(vx_field * vx_field + vy_field * vy_field);
             constexpr double arrow_scale = 0.15;
             if (v_mag > 0.01) {
@@ -362,9 +360,8 @@ fg::SceneUpdate to_navigation_scene(const NavigationVisualization &nav) {
             }
         }
 
-        // Commanded angular velocity as an arc with an arrowhead at its tip.
         {
-            const double omega = nav.command.angular_z;
+            const double omega = nav.command.yaw_rate_radps;
             if (std::abs(omega) > 0.05) {
                 const fg::Color arc_color = to_color(0.4f, 0.6f, 1.0f, 0.9f);
                 constexpr double arc_radius = 0.06;
@@ -406,7 +403,6 @@ fg::SceneUpdate to_navigation_scene(const NavigationVisualization &nav) {
         }
     }
 
-    // Delete every namespace absent this tick so stale visuals clear.
     const char *all_ns[] = {"nav_pursuit_line", "nav_target", "nav_velocity", "nav_angular",
                             "nav_angular_head"};
     for (const char *ns : all_ns) {

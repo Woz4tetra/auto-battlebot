@@ -1,37 +1,5 @@
 #!/usr/bin/env python3
-"""Score DeepLab field-mask checkpoints against held-out ground truth, per field type.
-
-The global mean IoU this project has been reading is roughly a Cage-6 score -- one field
-is a third of the corpus -- so a checkpoint that maximises it can be regressing the small
-cages the whole way. Everything here is therefore reported **macro-averaged across field
-types** and as **worst field**, with the global mean kept only for continuity.
-
-Metrics, per field and macro-averaged:
-
-    field IoU       the primary number.
-    boundary F1     at each --boundary-tol, in pixels at the model's native resolution.
-                    The mask feeds PointCloudFieldFilter, which fits the field plane and
-                    hands wall bounds to navigation: 2% wrong in the interior costs
-                    nothing, 2% wrong at the wall line moves the boundary. IoU cannot
-                    tell those apart.
-    worst-field IoU the metric that actually gates deployment.
-
-With two or more candidates a paired bootstrap reports whether each differs from the
-baseline. Resampling is stratified by field and shared across candidates, so every field
-stays represented in every resample (a macro-average over a resample that dropped a small
-field is not the same estimator) and per-frame difficulty cancels.
-
-Checkpoints are graded as `.pth` directly -- engine conversion is only needed for the
-deployment candidate, and a per-arm conversion would add ~20 runs of overhead to measure
-a quantisation effect this experiment is not asking about.
-
-Usage:
-    python3 training/deeplab/score_masks.py \
-        training/data/deeplab_field_2026-07-28/eval \
-        --candidate deployed=data/models/field_deeplabv3p_r50_2026-04-29.pth \
-        --by-field --boundary-tol 2,5,10 --bootstrap 1000 \
-        --output training/data/deeplab_field_2026-07-28/scores/anchor
-"""
+"""Score DeepLab field-mask checkpoints against held-out ground truth, per field type."""
 
 from __future__ import annotations
 
@@ -40,6 +8,7 @@ import json
 import re
 from glob import glob
 from pathlib import Path
+from typing import NamedTuple
 
 import matplotlib
 
@@ -53,40 +22,65 @@ from torch.utils.data import DataLoader, Dataset
 from tqdm import tqdm
 
 from auto_battlebot.segmentation.field_labels import UNCLASSIFIED
-from auto_battlebot.segmentation.load_deeplabv3 import common_transforms, load_model
+from auto_battlebot.segmentation.load_deeplabv3 import load_model
+from auto_battlebot.segmentation.model_config import ModelConfig
+from auto_battlebot.segmentation.preprocess import (
+    TRAINING,
+    Preprocess,
+    Resolution,
+    model_input,
+    output_labels,
+)
 
-FIELD_CLASS = 1  # channel 1 of the model head is the field; channel 0 is background
+FIELD_CHANNEL = 1
 UNKNOWN_FIELD = "unknown"
 EPOCH_RE = re.compile(r"_ep(\d+)$")
 
 
 class EvalFrames(Dataset):
-    """Eval images and their ground-truth masks, preprocessed exactly as in training."""
+    """Eval images as model inputs, with their ground-truth masks at the scoring resolution."""
 
-    def __init__(self, images: list[Path], masks: list[Path], image_size: int, pad_size: int):
+    def __init__(
+        self,
+        images: list[Path],
+        masks: list[Path],
+        config: ModelConfig,
+        preprocess: Preprocess,
+        resolution: Resolution,
+    ):
         self.images = images
         self.masks = masks
-        self.image_size = image_size
-        self.transforms = common_transforms(pad_size=pad_size)
+        self.config = config
+        self.preprocess = preprocess
+        self.resolution = resolution
 
     def __len__(self) -> int:
         return len(self.images)
 
-    def __getitem__(self, index: int) -> tuple[torch.Tensor, torch.Tensor]:
-        size = (self.image_size, self.image_size)
+    def __getitem__(self, index: int) -> tuple[torch.Tensor, np.ndarray, tuple[int, int]]:
         image = cv2.imread(str(self.images[index]))
         if image is None:
             raise SystemExit(f"Failed to read image {self.images[index]}")
-        image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-        image = cv2.resize(image, size, interpolation=cv2.INTER_NEAREST)
-
         mask = cv2.imread(str(self.masks[index]), cv2.IMREAD_UNCHANGED)
         if mask is None:
             raise SystemExit(f"Failed to read mask {self.masks[index]}")
         mask = mask[:, :, 0] if mask.ndim == 3 else mask
-        mask = cv2.resize(mask, size, interpolation=cv2.INTER_NEAREST)
+        if mask.shape != image.shape[:2]:
+            mask = cv2.resize(mask, image.shape[1::-1], interpolation=cv2.INTER_NEAREST)
+        if self.resolution is Resolution.MODEL:
+            size = (self.config.image_size, self.config.image_size)
+            mask = cv2.resize(mask, size, interpolation=cv2.INTER_NEAREST)
+        truth = (mask > 0).astype(np.uint8)
+        native_shape = (image.shape[0], image.shape[1])
+        return model_input(image, self.config, self.preprocess), truth, native_shape
 
-        return self.transforms(image), torch.from_numpy((mask > 0).astype(np.uint8))
+
+def collate_frames(
+    batch: list[tuple[torch.Tensor, np.ndarray, tuple[int, int]]],
+) -> tuple[torch.Tensor, list[np.ndarray], list[tuple[int, int]]]:
+    """Stack the inputs; keep masks and shapes as lists, since native frames differ in size."""
+    inputs = torch.stack([item[0] for item in batch])
+    return inputs, [item[1] for item in batch], [item[2] for item in batch]
 
 
 def resolve_eval_set(target: Path) -> tuple[list[Path], list[Path]]:
@@ -128,25 +122,23 @@ def load_field_index(eval_target: Path, override: Path | None) -> dict[str, str]
 
 
 def boundary(mask: np.ndarray) -> np.ndarray:
-    """Inner 1px contour of a binary mask.
-
-    BORDER_REPLICATE keeps the image frame from counting as a boundary: the floor runs
-    off the edge of nearly every frame, and a spurious contour there would swamp the
-    wall line, which is the edge that actually matters downstream.
-    """
+    """Inner 1px contour of a binary mask."""
     kernel = np.ones((3, 3), np.uint8)
     eroded = cv2.erode(mask, kernel, borderType=cv2.BORDER_REPLICATE)
     return mask ^ eroded
 
 
+class BoundaryCounts(NamedTuple):
+    precision_hits: float
+    pred_total: float
+    recall_hits: float
+    truth_total: float
+
+
 def frame_stats(
     pred: np.ndarray, truth: np.ndarray, tolerances: list[int]
-) -> tuple[float, float, dict[int, tuple[float, float, float, float]]]:
-    """Per-frame sufficient statistics: (intersection, union, {tol: boundary counts}).
-
-    Kept as counts rather than ratios so the bootstrap can resample frames and re-sum
-    instead of re-running inference on every resample.
-    """
+) -> tuple[float, float, dict[int, BoundaryCounts]]:
+    """Per-frame sufficient statistics: (intersection, union, {tol: boundary counts})."""
     intersection = float(np.count_nonzero(pred & truth))
     union = float(np.count_nonzero(pred | truth))
 
@@ -161,11 +153,11 @@ def frame_stats(
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size))
         near_truth = cv2.dilate(truth_edge, kernel, borderType=cv2.BORDER_CONSTANT, borderValue=0)
         near_pred = cv2.dilate(pred_edge, kernel, borderType=cv2.BORDER_CONSTANT, borderValue=0)
-        counts[tol] = (
-            float(np.count_nonzero(pred_edge & near_truth)),  # precision numerator
-            pred_total,
-            float(np.count_nonzero(truth_edge & near_pred)),  # recall numerator
-            truth_total,
+        counts[tol] = BoundaryCounts(
+            precision_hits=float(np.count_nonzero(pred_edge & near_truth)),
+            pred_total=pred_total,
+            recall_hits=float(np.count_nonzero(truth_edge & near_pred)),
+            truth_total=truth_total,
         )
     return intersection, union, counts
 
@@ -173,6 +165,7 @@ def frame_stats(
 def score_candidate(
     name: str,
     checkpoint: Path,
+    preprocess: Preprocess,
     images: list[Path],
     masks: list[Path],
     args: argparse.Namespace,
@@ -187,13 +180,16 @@ def score_candidate(
         f"-> {config.input_size}px"
     )
 
-    dataset = EvalFrames(images, masks, config.image_size, config.pad_size)
+    resolution = Resolution(args.score_resolution)
+    print(f"  preprocess {preprocess.spec}, scored at {resolution.value} resolution")
+    dataset = EvalFrames(images, masks, config, preprocess, resolution)
     loader = DataLoader(
         dataset,
         batch_size=args.batch_size,
         num_workers=args.num_workers,
         shuffle=False,
         pin_memory=True,
+        collate_fn=collate_frames,
     )
 
     n = len(dataset)
@@ -205,21 +201,23 @@ def score_candidate(
         for key in ("p_hit", "p_tot", "r_hit", "r_tot"):
             stats[f"bf{tol}_{key}"] = np.zeros(n)
 
-    pad = config.pad_size
     position = 0
     with torch.no_grad():
-        for batch_images, batch_masks in tqdm(
+        for batch_images, truth_masks, native_shapes in tqdm(
             loader, desc=f"  {name}", dynamic_ncols=True, total=len(loader)
         ):
             logits = model(batch_images.to(device, non_blocking=True))
-            predicted = torch.argmax(logits, dim=1)
-            if pad:
-                predicted = predicted[:, pad:-pad, pad:-pad]
-            predicted = (predicted == FIELD_CLASS).to(torch.uint8).cpu().numpy()
-            truth = batch_masks.numpy().astype(np.uint8)
-
+            labels = torch.argmax(logits, dim=1).to(torch.uint8).cpu().numpy()
+            predicted = [
+                (
+                    output_labels(label_map, shape, config, preprocess, resolution) == FIELD_CHANNEL
+                ).astype(np.uint8)
+                for label_map, shape in zip(labels, native_shapes)
+            ]
             for i in range(len(predicted)):
-                intersection, union, counts = frame_stats(predicted[i], truth[i], args.boundary_tol)
+                intersection, union, counts = frame_stats(
+                    predicted[i], truth_masks[i], args.boundary_tol
+                )
                 stats["inter"][position] = intersection
                 stats["union"][position] = union
                 for tol, (p_hit, p_tot, r_hit, r_tot) in counts.items():
@@ -310,11 +308,7 @@ def plot_by_field(summary: pd.DataFrame, output: Path) -> None:
 
 
 def plot_epoch_ladder(aggregates: pd.DataFrame, output: Path) -> bool:
-    """Macro IoU vs epoch, one line per run, when the candidates are a checkpoint ladder.
-
-    With two seed arms the spread between the lines is the noise floor delta that every
-    Phase-B gate is read against, so it is shaded rather than left to the eye.
-    """
+    """Macro IoU vs epoch, one line per run, when the candidates are a checkpoint ladder."""
     parsed = []
     for _, row in aggregates.iterrows():
         match = EPOCH_RE.search(str(row["candidate"]))
@@ -357,14 +351,26 @@ def plot_epoch_ladder(aggregates: pd.DataFrame, output: Path) -> bool:
     return True
 
 
+def higher_is_better(metric: str) -> bool:
+    """Whether a larger value of `metric` is an improvement; unknown metrics are an error."""
+    if metric == "iou" or metric.startswith("bf1@"):
+        return True
+    raise ValueError(f"no direction known for metric {metric!r}")
+
+
+def verdict_for(low: float, high: float, higher_is_better: bool) -> str:
+    """Verdict from a bootstrap interval of candidate minus baseline."""
+    if low > 0:
+        return "better" if higher_is_better else "worse"
+    if high < 0:
+        return "worse" if higher_is_better else "better"
+    return "ns"
+
+
 def select_frames(
     fields: list[str], field_filter: str | None, exclude_field: str
 ) -> tuple[list[int], str]:
-    """Frame indices to score, and a one-line reason for the console.
-
-    --field-filter wins over --exclude-field: naming a field explicitly overrides the
-    default exclusion, so `--field-filter unclassified` still works.
-    """
+    """Frame indices to score, and a one-line reason for the console."""
     if field_filter:
         wanted = set(field_filter.split(","))
         return (
@@ -423,6 +429,22 @@ def parse_candidates(entries: list[str] | None, patterns: list[str] | None) -> d
     return candidates
 
 
+def parse_preprocesses(
+    entries: list[str] | None, candidates: dict[str, Path]
+) -> dict[str, Preprocess]:
+    """`NAME=channels,normalization,geometry` entries, each naming a candidate."""
+    preprocesses: dict[str, Preprocess] = {}
+    for entry in entries or []:
+        name, _, spec = entry.partition("=")
+        if name not in candidates:
+            raise SystemExit(f"--preprocess names {name!r}, which is not a candidate")
+        try:
+            preprocesses[name] = Preprocess.parse(spec)
+        except ValueError as error:
+            raise SystemExit(f"--preprocess {entry!r}: {error}") from error
+    return preprocesses
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", maxsplit=1)[0])
     parser.add_argument("eval", type=Path, help="eval directory, or a .txt image list")
@@ -441,9 +463,7 @@ def main() -> None:
     parser.add_argument(
         "--exclude-field",
         default=UNCLASSIFIED,
-        help="fields to drop entirely, comma-separated. 'unclassified' is a grab-bag of "
-        "scenes whose arena could not be read off the filename, so by default it does not "
-        "get a vote in a macro-average over field types (pass '' to keep it)",
+        help="comma-separated fields to drop; pass '' to keep the unclassified scenes",
     )
     parser.add_argument("--boundary-tol", default="2,5,10", help="boundary F1 tolerances in pixels")
     parser.add_argument("--bootstrap", type=int, default=1000, help="resamples (0 disables)")
@@ -452,6 +472,18 @@ def main() -> None:
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--num-workers", type=int, default=8)
     parser.add_argument("--output", type=Path, help="csv/plot output dir")
+    parser.add_argument(
+        "--preprocess",
+        action="append",
+        metavar="NAME=CHANNELS,NORM,GEOMETRY",
+        help="input path for a candidate, e.g. deployed=bgr,imagenet,deployed (default: training)",
+    )
+    parser.add_argument(
+        "--score-resolution",
+        choices=[r.value for r in Resolution],
+        default=Resolution.MODEL.value,
+        help="score against masks at the model's image size or at the frame's own size",
+    )
     args = parser.parse_args()
 
     args.boundary_tol = [int(t) for t in args.boundary_tol.split(",") if t]
@@ -480,11 +512,15 @@ def main() -> None:
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     candidates = parse_candidates(args.candidate, args.candidate_glob)
+    preprocesses = parse_preprocesses(args.preprocess, candidates)
 
     stats_by_candidate: dict[str, dict[str, np.ndarray]] = {}
     for name, checkpoint in candidates.items():
         print(f"Scoring {name}: {checkpoint}")
-        stats_by_candidate[name] = score_candidate(name, checkpoint, images, masks, args, device)
+        preprocess = preprocesses.get(name, TRAINING)
+        stats_by_candidate[name] = score_candidate(
+            name, checkpoint, preprocess, images, masks, args, device
+        )
 
     metrics = ["iou"] + [f"bf1@{tol}" for tol in args.boundary_tol]
     summary, aggregates = summarize(stats_by_candidate, field_positions, metrics)
@@ -560,8 +596,7 @@ def run_significance(
                     verdict = "n/a"
                 else:
                     low, high = (float(v) for v in np.nanpercentile(delta, [lo_pct, hi_pct]))
-                    # Every metric here is higher-is-better.
-                    verdict = "better" if low > 0 else "worse" if high < 0 else "ns"
+                    verdict = verdict_for(low, high, higher_is_better(metric))
                 rows.append(
                     {
                         "candidate": name,

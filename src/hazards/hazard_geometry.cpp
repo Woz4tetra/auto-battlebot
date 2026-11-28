@@ -7,9 +7,6 @@
 namespace auto_battlebot {
 namespace {
 constexpr double kEps = 1e-9;
-/** Enough passes to settle two or three overlapping discs; past that the goal is wedged and
- *  another pass will not free it. */
-constexpr int kPushOutPasses = 6;
 
 double normalize_angle(double angle) {
     while (angle > M_PI) angle -= 2.0 * M_PI;
@@ -17,8 +14,6 @@ double normalize_angle(double angle) {
     return angle;
 }
 
-/** Squared distance from `point` to the segment [a, b], plus where along it the foot lands
- *  (0 at a, 1 at b). */
 double segment_distance(const Pose2D &a, const Pose2D &b, const Pose2D &point, double &t_out) {
     const double dx = b.x - a.x;
     const double dy = b.y - a.y;
@@ -36,30 +31,28 @@ double segment_distance(const Pose2D &a, const Pose2D &b, const Pose2D &point, d
 Pose2D predicted_center(const FieldHazard &hazard, double seconds) {
     if (hazard.source == HazardSource::STATIC || seconds <= 0.0) return hazard.center;
     Pose2D center = hazard.center;
-    center.x += hazard.velocity.vx * seconds;
-    center.y += hazard.velocity.vy * seconds;
+    center.x += hazard.velocity.vx_mps * seconds;
+    center.y += hazard.velocity.vy_mps * seconds;
     return center;
 }
 
 Pose2D push_out_of_hazards(const Pose2D &pose, const std::vector<FieldHazard> &hazards,
-                           double half_x, double half_y) {
+                           double half_x, double half_y, int max_passes) {
     Pose2D result = pose;
-    for (int pass = 0; pass < kPushOutPasses; ++pass) {
+    for (int pass = 0; pass < max_passes; ++pass) {
         bool moved = false;
         for (const auto &hazard : hazards) {
             double dx = result.x - hazard.center.x;
             double dy = result.y - hazard.center.y;
             double distance = std::hypot(dx, dy);
-            if (distance >= hazard.inflated_radius) continue;
+            if (distance >= hazard.inflated_radius_m) continue;
             if (distance < kEps) {
-                // Dead centre: no radial direction to follow, so leave along +x. Any direction
-                // is equally good and picking one keeps the result deterministic.
                 dx = 1.0;
                 dy = 0.0;
                 distance = 1.0;
             }
-            result.x = hazard.center.x + dx / distance * hazard.inflated_radius;
-            result.y = hazard.center.y + dy / distance * hazard.inflated_radius;
+            result.x = hazard.center.x + dx / distance * hazard.inflated_radius_m;
+            result.y = hazard.center.y + dy / distance * hazard.inflated_radius_m;
             moved = true;
         }
         if (half_x > 0.0) result.x = std::clamp(result.x, -half_x, half_x);
@@ -79,7 +72,7 @@ std::optional<size_t> first_blocking_hazard(const Pose2D &start, const Pose2D &g
         Pose2D center = predicted_center(hazards[i], predict_s);
         double t = 0.0;
         const double distance = segment_distance(start, goal, center, t);
-        if (distance >= hazards[i].inflated_radius) continue;
+        if (distance >= hazards[i].inflated_radius_m) continue;
         if (t < nearest_t) {
             nearest_t = t;
             nearest = i;
@@ -88,43 +81,41 @@ std::optional<size_t> first_blocking_hazard(const Pose2D &start, const Pose2D &g
     return nearest;
 }
 
-TangentWaypoint tangent_waypoint(const Pose2D &start, const Pose2D &center, double radius,
-                                 double heading, int committed_side) {
+TangentWaypoint tangent_waypoint(const Pose2D &start, const Pose2D &center,
+                                 double inflated_radius_m, double heading,
+                                 PassSide committed_side) {
     const double dx = center.x - start.x;
     const double dy = center.y - start.y;
     const double distance = std::hypot(dx, dy);
 
     TangentWaypoint waypoint;
     if (distance <= kEps) {
-        // Dead centre: no radial direction either. Hold the current heading and let the reverse
-        // backstop work; any choice here is arbitrary, so make it deterministic.
         waypoint.inside = true;
-        waypoint.point.x = start.x + radius * std::cos(heading);
-        waypoint.point.y = start.y + radius * std::sin(heading);
+        waypoint.point.x = start.x + inflated_radius_m * std::cos(heading);
+        waypoint.point.y = start.y + inflated_radius_m * std::sin(heading);
         return waypoint;
     }
 
-    if (distance <= radius) {
-        // Inside the circle. Straight out along the radius is the shortest way to stop being.
+    if (distance <= inflated_radius_m) {
         waypoint.inside = true;
-        waypoint.point.x = center.x - dx / distance * radius;
-        waypoint.point.y = center.y - dy / distance * radius;
+        waypoint.point.x = center.x - dx / distance * inflated_radius_m;
+        waypoint.point.y = center.y - dy / distance * inflated_radius_m;
         return waypoint;
     }
 
     const double to_center = std::atan2(dy, dx);
-    const double half_angle = std::asin(std::clamp(radius / distance, -1.0, 1.0));
-    const double tangent_len = std::sqrt(std::max(0.0, distance * distance - radius * radius));
+    const double half_angle = std::asin(std::clamp(inflated_radius_m / distance, -1.0, 1.0));
+    const double tangent_len =
+        std::sqrt(std::max(0.0, distance * distance - inflated_radius_m * inflated_radius_m));
 
-    int side = committed_side;
-    if (side == 0) {
-        // Cheaper side = the tangent that costs less heading change from where we point now.
+    PassSide side = committed_side;
+    if (side == PassSide::NONE) {
         const double left = std::abs(normalize_angle(to_center + half_angle - heading));
         const double right = std::abs(normalize_angle(to_center - half_angle - heading));
-        side = (left <= right) ? 1 : -1;
+        side = (left <= right) ? PassSide::LEFT : PassSide::RIGHT;
     }
 
-    const double bearing = to_center + side * half_angle;
+    const double bearing = to_center + static_cast<int>(side) * half_angle;
     waypoint.point.x = start.x + tangent_len * std::cos(bearing);
     waypoint.point.y = start.y + tangent_len * std::sin(bearing);
     waypoint.side = side;

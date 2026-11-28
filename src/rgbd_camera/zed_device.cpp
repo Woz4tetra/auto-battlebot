@@ -1,5 +1,6 @@
 #include "rgbd_camera/zed_device.hpp"
 
+#include <dlfcn.h>
 #include <spdlog/spdlog.h>
 
 #include <Eigen/Dense>
@@ -12,7 +13,6 @@ namespace auto_battlebot {
 namespace {
 constexpr double kOpenWaitWarnMs = 2000.0;
 constexpr double kGrabWarnMs = 250.0;
-constexpr auto kOpenHardTimeout = std::chrono::seconds(30);
 
 double elapsed_ms(const std::chrono::steady_clock::time_point &start) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
@@ -27,9 +27,16 @@ void warn_if_slow(const std::chrono::steady_clock::time_point &start, const char
     }
 }
 
-// Deliberate static leak: a std::future whose underlying task wedged inside the ZED SDK cannot be
-// safely destroyed, because its destructor blocks on that task. On hard timeout the stuck future
-// is moved here so it outlives the rest of the program and shutdown can proceed.
+void pin_zed_ai_library_once(const std::string &path) {
+    static std::once_flag pinned;
+    std::call_once(pinned, [&path] {
+        if (!pin_shared_library(path)) {
+            spdlog::warn("ZedDevice: could not pin {} ({}); reopening a camera may crash", path,
+                         dlerror());
+        }
+    });
+}
+
 std::vector<std::future<sl::ERROR_CODE>> *g_leaked_open_futures =
     new std::vector<std::future<sl::ERROR_CODE>>;
 std::mutex *g_leaked_open_futures_mutex = new std::mutex;
@@ -52,11 +59,11 @@ bool is_transient_grab_error(sl::ERROR_CODE error_code) {
 
 bool ZedDevice::await_or_leak_open(const char *context, const char *validation_label) {
     const auto wait_start = std::chrono::steady_clock::now();
-    if (pending_open_.wait_for(kOpenHardTimeout) == std::future_status::timeout) {
+    if (pending_open_.wait_for(options_.open_hard_timeout) == std::future_status::timeout) {
         spdlog::critical(
-            "{}: zed_.open() stuck after {}s; leaking the open future for soft shutdown "
+            "{}: zed_.open() stuck after {}ms; leaking the open future for soft shutdown "
             "(the ZED SDK call completes in the background and is reaped at process exit)",
-            context, kOpenHardTimeout.count());
+            context, options_.open_hard_timeout.count());
         spdlog::default_logger()->flush();
         leak_open_future(std::move(pending_open_));
         return false;
@@ -65,14 +72,19 @@ bool ZedDevice::await_or_leak_open(const char *context, const char *validation_l
     return true;
 }
 
+bool pin_shared_library(const std::string &path) {
+    return dlopen(path.c_str(), RTLD_NOW | RTLD_NODELETE) != nullptr;
+}
+
 ZedDevice::OpenResult ZedDevice::open(const std::atomic<bool> &cancel) {
-    pending_open_ =
-        std::async(std::launch::async, [this]() -> sl::ERROR_CODE { return zed_.open(params_); });
+    pin_zed_ai_library_once(options_.ai_library);
+    pending_open_ = std::async(
+        std::launch::async, [camera = camera_, params = params_, open_call = options_.open_call]() {
+            return open_call(*camera, params);
+        });
 
     while (pending_open_.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready) {
         if (cancel) {
-            // zed_.open() cannot be interrupted, so wait for it to return before leaving: the
-            // handle must never be used concurrently or destroyed mid-open.
             if (!await_or_leak_open("ZedDevice::open cancel", "pending_open_wait_cancel")) {
                 return OpenResult::Leaked;
             }
@@ -105,7 +117,8 @@ bool ZedDevice::enable_tracking() {
     return true;
 }
 
-CameraInfo ZedDevice::read_camera_info() const {
+std::optional<CameraInfo> ZedDevice::read_camera_info() const {
+    if (!zed_.isOpened()) return std::nullopt;
     const sl::CalibrationParameters calibration =
         zed_.getCameraInformation().camera_configuration.calibration_parameters;
     const sl::Resolution image_size = zed_.getCameraInformation().camera_configuration.resolution;
@@ -121,11 +134,11 @@ CameraInfo ZedDevice::read_camera_info() const {
     info.intrinsics.at<double>(1, 2) = calibration.left_cam.cy;
 
     info.distortion = cv::Mat::zeros(1, 5, CV_64F);
-    info.distortion.at<double>(0, 0) = calibration.left_cam.disto[0];  // k1
-    info.distortion.at<double>(0, 1) = calibration.left_cam.disto[1];  // k2
-    info.distortion.at<double>(0, 2) = calibration.left_cam.disto[2];  // p1
-    info.distortion.at<double>(0, 3) = calibration.left_cam.disto[3];  // p2
-    info.distortion.at<double>(0, 4) = calibration.left_cam.disto[4];  // k3
+    info.distortion.at<double>(0, 0) = calibration.left_cam.disto[0];
+    info.distortion.at<double>(0, 1) = calibration.left_cam.disto[1];
+    info.distortion.at<double>(0, 2) = calibration.left_cam.disto[2];
+    info.distortion.at<double>(0, 3) = calibration.left_cam.disto[3];
+    info.distortion.at<double>(0, 4) = calibration.left_cam.disto[4];
     return info;
 }
 
@@ -139,7 +152,16 @@ ZedDevice::GrabStatus ZedDevice::grab() {
     const auto grab_start = std::chrono::steady_clock::now();
     const sl::ERROR_CODE status = zed_.grab(rt_params);
     warn_if_slow(grab_start, "zed_grab", kGrabWarnMs);
+    return to_grab_status(status);
+}
 
+ZedDevice::GrabStatus ZedDevice::grab_without_depth() {
+    sl::RuntimeParameters rt_params;
+    rt_params.enable_depth = false;
+    return to_grab_status(zed_.grab(rt_params));
+}
+
+ZedDevice::GrabStatus ZedDevice::to_grab_status(sl::ERROR_CODE status) {
     if (status == sl::ERROR_CODE::SUCCESS) return GrabStatus::Ok;
     if (is_transient_grab_error(status)) return GrabStatus::TransientError;
     if (status == sl::ERROR_CODE::END_OF_SVOFILE_REACHED) return GrabStatus::EndOfFile;
@@ -196,8 +218,6 @@ bool ZedDevice::retrieve(CameraData &out) {
         return false;
     }
 
-    // TIME_REFERENCE::IMAGE is the capture instant live, and the original recording time in
-    // replay, which lets a ManualClock drive the pipeline off the frame stamp.
     const sl::Timestamp timestamp = zed_.getTimestamp(sl::TIME_REFERENCE::IMAGE);
     const double stamp = static_cast<double>(timestamp.getNanoseconds()) / 1e9;
     out.frame_identity.image_stamp_ns = timestamp.getNanoseconds();
@@ -209,7 +229,7 @@ bool ZedDevice::retrieve(CameraData &out) {
     if (tracking_enabled_) {
         const sl::POSITIONAL_TRACKING_STATE tracking_state =
             zed_.getPosition(zed_pose_, sl::REFERENCE_FRAME::WORLD);
-        out.tracking_ok = (tracking_state == sl::POSITIONAL_TRACKING_STATE::OK);
+        out.pose_tracking_ready = (tracking_state == sl::POSITIONAL_TRACKING_STATE::OK);
         if (tracking_state != prev_tracking_state_) {
             spdlog::info("Tracking state: {}", sl::toString(tracking_state).c_str());
             prev_tracking_state_ = tracking_state;
@@ -224,32 +244,22 @@ bool ZedDevice::retrieve(CameraData &out) {
         }
     } else {
         out.tf_visodom_from_camera.transform.tf = Eigen::MatrixXd::Identity(4, 4);
-        out.tracking_ok = true;
+        out.pose_tracking_ready = true;
     }
 
-    // Convert into a fresh Mat rather than reusing out.rgb.image. Consumers are handed a shallow
-    // cv::Mat that shares this buffer, and cv::Mat::create() reuses an existing allocation whenever
-    // size and type match without consulting the reference count, so converting straight into the
-    // destination would overwrite pixels a consumer is still reading one frame behind. A per-frame
-    // buffer lets that reference keep its allocation alive. One allocation per frame and no extra
-    // copy: the conversion writes the full image either way.
-    //
-    // Both Mats take the SDK's own step. The default AUTO_STEP assumes width*elem_size, which
-    // the SDK does not promise; on a padded allocation that reads each row further into the
-    // previous one and shears the image down the frame.
     log_buffer_geometry(zed_rgb_, "rgb", 4, rgb_geometry_);
     cv::Mat zed_rgb_mat(zed_rgb_.getHeight(), zed_rgb_.getWidth(), CV_8UC4,
                         zed_rgb_.getPtr<sl::uchar1>(), zed_rgb_.getStepBytes(sl::MEM::CPU));
     cv::Mat rgb_frame;
     cv::cvtColor(zed_rgb_mat, rgb_frame, cv::COLOR_BGRA2BGR);
-    out.rgb.image = rgb_frame;
+    out.rgb.image = require_rgb_layout(rgb_frame);
 
     log_buffer_geometry(zed_depth_, "depth", 4, depth_geometry_);
     cv::Mat zed_depth_mat(zed_depth_.getHeight(), zed_depth_.getWidth(), CV_32FC1,
                           zed_depth_.getPtr<sl::uchar1>(), zed_depth_.getStepBytes(sl::MEM::CPU));
     cv::Mat depth_frame;
     zed_depth_mat.copyTo(depth_frame);
-    out.depth.image = depth_frame;
+    out.depth.image = require_depth_layout(depth_frame);
 
     Header header;
     header.stamp = stamp;

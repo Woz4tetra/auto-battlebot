@@ -13,16 +13,12 @@
 namespace auto_battlebot::rl_policy {
 namespace {
 
-/** Layer types RTNeural::json_parser::parseJson builds. It skips any other type without a word,
- * which would leave a shorter network than the file describes. */
 constexpr std::array<std::string_view, 10> kLayerTypes = {"dense",       "time-distributed-dense",
                                                           "conv1d",      "conv2d",
                                                           "gru",         "lstm",
                                                           "prelu",       "batchnorm",
                                                           "batchnorm2d", "activation"};
 
-/** Activations RTNeural's createActivation knows. For any other name it returns null and the
- * model crashes on its first forward pass. Empty means no activation. */
 constexpr std::array<std::string_view, 6> kActivations = {"",        "tanh",    "relu",
                                                           "sigmoid", "softmax", "elu"};
 
@@ -34,8 +30,6 @@ bool contains(std::span<const std::string_view> names, std::string_view name) {
     throw PolicyBundleError("network " + spec.name + " (" + spec.file.string() + "): " + message);
 }
 
-/** What parseJson would accept silently but build wrong. Shape errors it would only catch as an
- * out-of-range exception, or not at all for a short kernel (zero-padded), are named here. */
 void check_layers(const NetworkSpec &spec, const nlohmann::json &model) {
     if (!model.contains("in_shape") || !model.at("in_shape").is_array() ||
         model.at("in_shape").empty()) {
@@ -64,7 +58,7 @@ void check_layers(const NetworkSpec &spec, const nlohmann::json &model) {
             }
         }
         if (type != "dense") {
-            previous_size = -1;  // Only Dense layers are shape-checked here.
+            previous_size = -1;
             continue;
         }
         const int out_size = layer.at("shape").back().get<int>();
@@ -96,8 +90,6 @@ void check_layers(const NetworkSpec &spec, const nlohmann::json &model) {
 
 struct RtNeuralRuntime::Model {
     std::unique_ptr<RTNeural::Model<float>> network;
-    /** RTNeural maps a layer's input as aligned memory, so the input is staged here rather than
-     * read from the caller's tensor. */
     std::vector<float, Eigen::aligned_allocator<float>> input;
 };
 
@@ -146,11 +138,11 @@ void RtNeuralRuntime::load(const NetworkSpec &spec) {
 }
 
 void RtNeuralRuntime::run() {
-    const std::vector<float> &in = inputs_[0].data;
+    const std::span<const float> in = inputs_[0].values();
     std::copy(in.begin(), in.end(), model_->input.begin());
     model_->network->forward(model_->input.data());
     const float *out = model_->network->getOutputs();
-    std::vector<float> &dst = outputs_[0].data;
+    const std::span<float> dst = outputs_[0].values();
     std::copy(out, out + dst.size(), dst.begin());
 }
 
