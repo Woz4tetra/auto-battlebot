@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import threading
 import urllib.parse
 from collections.abc import Iterator
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -21,8 +23,9 @@ class Forgejo:
     """A stub Forgejo: GET routes keyed by path, answering JSON, text, or an error code."""
 
     def __init__(self) -> None:
-        self.routes: dict[str, Any] = {}
+        self.routes: dict[str | tuple[str, str], Any] = {}
         self.queries: list[tuple[str, dict[str, list[str]]]] = []
+        self.posts: list[tuple[str, Any]] = []
         stub = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -41,6 +44,17 @@ class Forgejo:
                     self.reply(200, body.encode(), "text/plain")
                 else:
                     self.reply(200, json.dumps(body).encode(), "application/json")
+
+            def do_POST(self) -> None:
+                path = urllib.parse.urlsplit(self.path).path
+                stub.posts.append(
+                    (path, json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                )
+                body = stub.routes.get(("POST", path))
+                if isinstance(body, tuple):
+                    self.reply(body[0], json.dumps({"message": body[1]}).encode(), "text/json")
+                else:
+                    self.reply(201, json.dumps(body).encode(), "application/json")
 
             def reply(self, code: int, data: bytes, kind: str) -> None:
                 self.send_response(code)
@@ -249,3 +263,140 @@ def test_list_applies_the_limit_newest_first(
         "ref": ["refs/heads/main"],
         "status": ["failure"],
     }
+
+
+def git(root: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        cwd=root,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def branch_repo(tmp_path: Path, messages: list[str]) -> Path:
+    git(tmp_path, "init", "-q", "-b", "main")
+    git(tmp_path, "commit", "-q", "--allow-empty", "-m", "base")
+    git(tmp_path, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(tmp_path, "checkout", "-q", "-b", "agent/x")
+    for message in messages:
+        git(tmp_path, "commit", "-q", "--allow-empty", "-m", message)
+    return tmp_path
+
+
+def pull(number: int, head: str, state: str = "open", merged: bool = False) -> dict[str, Any]:
+    return {
+        "number": number,
+        "title": f"PR {number}",
+        "state": state,
+        "merged": merged,
+        "head": {"ref": head, "sha": "c" * 40},
+        "base": {"ref": "main"},
+        "html_url": f"https://forge/pulls/{number}",
+        "body": "",
+    }
+
+
+def test_pr_create_posts_explicit_title_and_body(
+    stub: Forgejo, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = branch_repo(tmp_path, ["one"])
+    stub.routes[("POST", f"{REPO}/pulls")] = {"html_url": "https://forge/pulls/7"}
+    args = forge.parser().parse_args(["pr", "create", "-t", "T", "-b", "B", "--root", str(root)])
+    assert forge.cmd_pr_create(stub.client(), args, NOW) == 0
+    assert stub.posts == [
+        (f"{REPO}/pulls", {"base": "main", "head": "agent/x", "title": "T", "body": "B"})
+    ]
+    assert capsys.readouterr().out.strip() == "https://forge/pulls/7"
+
+
+def test_pr_create_fills_from_one_commit_or_lists_several(stub: Forgejo, tmp_path: Path) -> None:
+    stub.routes[("POST", f"{REPO}/pulls")] = {"html_url": "u"}
+    (tmp_path / "one").mkdir()
+    one = branch_repo(tmp_path / "one", ["Add the thing\n\nBecause reasons."])
+    forge.cmd_pr_create(
+        stub.client(), forge.parser().parse_args(["pr", "create", "--root", str(one)]), NOW
+    )
+    (tmp_path / "many").mkdir()
+    many = branch_repo(tmp_path / "many", ["First", "Second"])
+    forge.cmd_pr_create(
+        stub.client(), forge.parser().parse_args(["pr", "create", "--root", str(many)]), NOW
+    )
+    first, second = (body for _, body in stub.posts)
+    assert (first["title"], first["body"]) == ("Add the thing", "Because reasons.")
+    assert (second["title"], second["body"]) == ("agent/x", "- First\n- Second")
+
+
+def test_pr_create_refuses_a_branch_with_nothing_new(stub: Forgejo, tmp_path: Path) -> None:
+    root = branch_repo(tmp_path, [])
+    args = forge.parser().parse_args(["pr", "create", "--root", str(root)])
+    with pytest.raises(forge.ForgeError, match="no commits"):
+        forge.cmd_pr_create(stub.client(), args, NOW)
+    assert stub.posts == []
+
+
+def test_pr_create_reports_forgejo_errors(stub: Forgejo, tmp_path: Path) -> None:
+    root = branch_repo(tmp_path, ["one"])
+    stub.routes[("POST", f"{REPO}/pulls")] = (409, "pull request already exists")
+    args = forge.parser().parse_args(["pr", "create", "-t", "T", "--root", str(root)])
+    with pytest.raises(forge.ForgeError, match="HTTP 409.*already exists"):
+        forge.cmd_pr_create(stub.client(), args, NOW)
+
+
+def test_pr_list_lines_and_query(stub: Forgejo, capsys: pytest.CaptureFixture[str]) -> None:
+    stub.routes[f"{REPO}/pulls"] = [pull(3, "a"), pull(2, "b")]
+    args = forge.parser().parse_args(["pr", "list", "-s", "all", "-L", "1"])
+    assert forge.cmd_pr_list(stub.client(), args, NOW) == 0
+    assert capsys.readouterr().out.strip() == "#3\tPR 3\ta\topen"
+    assert stub.queries[-1][1] == {"state": ["all"], "limit": ["1"]}
+
+
+def test_pr_view_finds_the_current_branch_and_prints_review_comments(
+    stub: Forgejo, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = branch_repo(tmp_path, ["one"])
+    stub.routes[f"{REPO}/pulls"] = [pull(4, "other"), pull(5, "agent/x")]
+    stub.routes[f"{REPO}/issues/5/comments"] = [{"user": {"login": "beb"}, "body": "looks off"}]
+    stub.routes[f"{REPO}/pulls/5/reviews"] = [
+        {"id": 9, "user": {"login": "reviewer"}, "state": "COMMENT", "body": "two notes"}
+    ]
+    stub.routes[f"{REPO}/pulls/5/reviews/9/comments"] = [
+        {"path": "src/a.cpp", "position": 12, "body": "off by one"}
+    ]
+    args = forge.parser().parse_args(["pr", "view", "--comments", "--root", str(root)])
+    assert forge.cmd_pr_view(stub.client(), args, NOW) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("#5 PR 5 (open)\nagent/x -> main")
+    for text in (
+        "--- beb",
+        "looks off",
+        "review by reviewer: COMMENT",
+        "src/a.cpp:12",
+        "off by one",
+    ):
+        assert text in out
+
+
+def test_pr_view_by_number_shows_merged(stub: Forgejo, capsys: pytest.CaptureFixture[str]) -> None:
+    stub.routes[f"{REPO}/pulls/1"] = pull(1, "x", state="closed", merged=True)
+    assert (
+        forge.cmd_pr_view(stub.client(), forge.parser().parse_args(["pr", "view", "1"]), NOW) == 0
+    )
+    assert "(merged)" in capsys.readouterr().out
+
+
+def test_pr_view_without_an_open_pr_is_an_error(stub: Forgejo, tmp_path: Path) -> None:
+    root = branch_repo(tmp_path, ["one"])
+    stub.routes[f"{REPO}/pulls"] = [pull(4, "other")]
+    args = forge.parser().parse_args(["pr", "view", "--root", str(root)])
+    with pytest.raises(forge.ForgeError, match="no open PR from agent/x"):
+        forge.cmd_pr_view(stub.client(), args, NOW)
+
+
+def test_a_detached_head_needs_an_explicit_head(stub: Forgejo, tmp_path: Path) -> None:
+    root = branch_repo(tmp_path, ["one"])
+    git(root, "checkout", "-q", "--detach")
+    args = forge.parser().parse_args(["pr", "create", "-t", "T", "--root", str(root)])
+    with pytest.raises(forge.ForgeError, match="detached"):
+        forge.cmd_pr_create(stub.client(), args, NOW)

@@ -103,6 +103,12 @@ skips it; use that only when the user asks. Review happens on the Forgejo PR
 
 After a push the user asked for, run `python -m auto_battlebot.ci.status --wait HEAD` and report
 the result with the run URL. A red run reopens the task. Push only when asked.
+`python -m auto_battlebot.ci.forge run view --log-failed` prints the failed steps' logs.
+
+Changes reach `main` only through a Forgejo PR, one PR per independent change, on its own branch
+off `main`. Push the branch, then open the PR with `python -m auto_battlebot.ci.forge pr create`.
+`gh` talks to GitHub, a read-only mirror, so never use it for PRs. Never merge a PR; the user
+reviews and merges. `forge pr view --comments` reads the review comments.
 
 ## Docs layout
 

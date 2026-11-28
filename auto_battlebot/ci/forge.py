@@ -1,4 +1,4 @@
-"""Read Forgejo Actions runs, jobs, and logs with gh-style commands."""
+"""Read Forgejo Actions runs and logs, and open and read PRs, with gh-style commands."""
 
 from __future__ import annotations
 
@@ -40,23 +40,29 @@ class Client:
     forge: Forge
     timeout: float = 30.0
 
-    def request(self, path: str, params: dict[str, Any] | None = None) -> bytes:
+    def request(self, path: str, params: dict[str, Any] | None = None, body: Any = None) -> bytes:
         query = urllib.parse.urlencode(
             {k: v for k, v in (params or {}).items() if v is not None}, doseq=True
         )
         url = f"{self.forge.url}/api/v1/repos/{self.forge.repo}{path}"
-        request = urllib.request.Request(f"{url}?{query}" if query else url)
+        data = None if body is None else json.dumps(body).encode()
+        request = urllib.request.Request(f"{url}?{query}" if query else url, data=data)
+        if data is not None:
+            request.add_header("Content-Type", "application/json")
         if self.forge.token:
             request.add_header("Authorization", f"token {self.forge.token}")
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                body: bytes = response.read()
-                return body
+                reply: bytes = response.read()
+                return reply
         except urllib.error.HTTPError as error:
             raise ForgeError(f"HTTP {error.code} on {path}: {api_message(error.read())}") from error
 
     def json(self, path: str, params: dict[str, Any] | None = None) -> Any:
         return json.loads(self.request(path, params))
+
+    def post(self, path: str, body: dict[str, Any]) -> Any:
+        return json.loads(self.request(path, body=body))
 
     def text(self, path: str, params: dict[str, Any] | None = None) -> str:
         return self.request(path, params).decode("utf-8", errors="replace")
@@ -265,6 +271,101 @@ def cmd_view(client: Client, args: argparse.Namespace, now: datetime) -> int:
     return 0
 
 
+def git_out(root: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=root, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def current_branch(root: Path) -> str:
+    branch = git_out(root, "rev-parse", "--abbrev-ref", "HEAD")
+    if branch == "HEAD":
+        raise ForgeError("HEAD is detached; pass --head")
+    return branch
+
+
+def fill_from_commits(root: Path, base: str, head: str) -> tuple[str, str]:
+    """Title and body for a PR: one commit gives its own, several give a subject list."""
+    log = git_out(root, "log", "--reverse", "--format=%H", f"origin/{base}..{head}").split()
+    if not log:
+        raise ForgeError(f"{head} has no commits that origin/{base} lacks")
+    if len(log) == 1:
+        title = git_out(root, "log", "-1", "--format=%s", log[0])
+        return title, git_out(root, "log", "-1", "--format=%b", log[0])
+    subjects = [git_out(root, "log", "-1", "--format=%s", sha) for sha in log]
+    return head, "\n".join(f"- {subject}" for subject in subjects)
+
+
+def pr_line(pr: dict[str, Any]) -> str:
+    head = (pr.get("head") or {}).get("ref", "")
+    return "\t".join([f"#{pr.get('number')}", str(pr.get("title", "")), head, str(pr.get("state"))])
+
+
+def pr_for_branch(client: Client, branch: str) -> dict[str, Any]:
+    pulls = client.json("/pulls", {"state": "open", "limit": 50})
+    for pr in pulls:
+        if (pr.get("head") or {}).get("ref") == branch:
+            return dict(pr)
+    raise ForgeError(f"no open PR from {branch}")
+
+
+def comment_lines(client: Client, number: int) -> list[str]:
+    lines = []
+    for comment in client.json(f"/issues/{number}/comments"):
+        user = (comment.get("user") or {}).get("login", "")
+        lines += ["", f"--- {user} ({comment.get('created_at', '')})", str(comment.get("body", ""))]
+    for review in client.json(f"/pulls/{number}/reviews"):
+        user = (review.get("user") or {}).get("login", "")
+        lines += ["", f"--- review by {user}: {review.get('state')}"]
+        if review.get("body"):
+            lines.append(str(review["body"]))
+        for note in client.json(f"/pulls/{number}/reviews/{review['id']}/comments"):
+            lines.append(
+                f"{note.get('path')}:{note.get('position') or note.get('original_position')}"
+            )
+            lines.append(f"  {note.get('body', '')}")
+    return lines
+
+
+def cmd_pr_create(client: Client, args: argparse.Namespace, now: datetime) -> int:
+    head = args.head or current_branch(args.root)
+    title, body = args.title, args.body
+    if title is None:
+        title, filled = fill_from_commits(args.root, args.base, head)
+        body = filled if body is None else body
+    pr = client.post(
+        "/pulls", {"base": args.base, "head": head, "title": title, "body": body or ""}
+    )
+    print(pr.get("html_url"))
+    return 0
+
+
+def cmd_pr_list(client: Client, args: argparse.Namespace, now: datetime) -> int:
+    pulls = client.json("/pulls", {"state": args.state, "limit": args.limit})
+    print("\n".join(pr_line(pr) for pr in pulls[: args.limit]))
+    return 0
+
+
+def cmd_pr_view(client: Client, args: argparse.Namespace, now: datetime) -> int:
+    if args.number is None:
+        pr = pr_for_branch(client, current_branch(args.root))
+    else:
+        pr = client.json(f"/pulls/{args.number}")
+    head, base = pr.get("head") or {}, pr.get("base") or {}
+    state = "merged" if pr.get("merged") else pr.get("state")
+    lines = [
+        f"#{pr.get('number')} {pr.get('title')} ({state})",
+        f"{head.get('ref')} -> {base.get('ref')}, head {str(head.get('sha', ''))[:10]}",
+        f"URL {pr.get('html_url')}",
+    ]
+    if pr.get("body"):
+        lines += ["", str(pr["body"])]
+    if args.comments:
+        lines += comment_lines(client, int(pr["number"]))
+    print("\n".join(lines))
+    return 0
+
+
 def parser() -> argparse.ArgumentParser:
     top = argparse.ArgumentParser(prog="forge", description=__doc__)
     top.add_argument("-R", "--repo", help="owner/repo, default from forgejo.toml")
@@ -292,6 +393,26 @@ def parser() -> argparse.ArgumentParser:
     view.add_argument("--json", action="store_true", help="Print the API objects")
     view.add_argument("--root", type=Path, default=Path.cwd(), help=argparse.SUPPRESS)
     view.set_defaults(handler=cmd_view)
+
+    pr = groups.add_parser("pr", help="Pull requests").add_subparsers(dest="cmd", required=True)
+    create = pr.add_parser("create", help="Open a PR from a pushed branch")
+    create.add_argument("-t", "--title", help="Default: from the branch's commits")
+    create.add_argument("-b", "--body", help="Default: from the branch's commits")
+    create.add_argument("-B", "--base", default="main")
+    create.add_argument("-H", "--head", help="Default: the current branch")
+    create.add_argument("--root", type=Path, default=Path.cwd(), help=argparse.SUPPRESS)
+    create.set_defaults(handler=cmd_pr_create)
+
+    pr_list = pr.add_parser("list", help="List PRs")
+    pr_list.add_argument("-s", "--state", choices=("open", "closed", "all"), default="open")
+    pr_list.add_argument("-L", "--limit", type=int, default=20)
+    pr_list.set_defaults(handler=cmd_pr_list)
+
+    pr_view = pr.add_parser("view", help="Show a PR, default: the current branch's open PR")
+    pr_view.add_argument("number", nargs="?", type=int)
+    pr_view.add_argument("-c", "--comments", action="store_true", help="Also print comments")
+    pr_view.add_argument("--root", type=Path, default=Path.cwd(), help=argparse.SUPPRESS)
+    pr_view.set_defaults(handler=cmd_pr_view)
     return top
 
 
