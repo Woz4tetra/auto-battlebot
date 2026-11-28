@@ -25,6 +25,7 @@ from auto_battlebot.recording.recording_catalog import load_catalog
 
 CLIPS_FILE = Path(__file__).with_name("playback_clips.toml")
 BASELINE_FILE = Path(__file__).with_name("playback_baselines.json")
+SERIES_DIR = Path(__file__).with_name("playback_series")
 RUNS_DIR = REPO_ROOT / "data" / "verify" / "playback"
 BINARY = REPO_ROOT / "build" / "auto_battlebot"
 TIERS = ("lockstep", "realtime")
@@ -39,6 +40,21 @@ WALL_TIME_PREFIXES = ("/status/",)
 WALL_TIME_ENTRIES = frozenset({"relay_publish_link"})
 WALL_TIME_VALUES = frozenset({"rate", "uptime_s", "viz_dropped"})
 WALL_TIME_VALUE_SUFFIX = "elapsed_ms"
+
+DEPTH_DRIVEN_TOPICS = frozenset(
+    {
+        "/diagnostics/front_back_keypoint_converter",
+        "/diagnostics/kalman_motion_estimator",
+        "/diagnostics/motion_profile_nav",
+        "/diagnostics/playback_transmitter",
+        "/diagnostics/robot_front_back_filter",
+        "/nav_markers",
+        "/robot_markers",
+    }
+)
+POSITION_TOLERANCE_M = 1e-3
+COMMAND_TOLERANCE = 1e-3
+SERIES_DIGITS = 6
 
 JUMP_M = 0.3
 MOVING_THRESHOLD = 0.05
@@ -268,12 +284,25 @@ def percentile(values: list[float], q: float) -> float:
 
 
 @dataclass
+class Series:
+    """Per-frame robot positions and commands, the values depth-driven topics are compared on."""
+
+    robots: list[dict[str, list[float]]] = field(default_factory=list)
+    linear: list[float] = field(default_factory=list)
+    angular: list[float] = field(default_factory=list)
+
+
+@dataclass
 class Digest:
-    """What one clip run produced: topic hashes, metrics, and red liveness checks."""
+    """What one clip run produced: topic hashes, metrics, red liveness checks, and series."""
 
     hashes: dict[str, str]
     metrics: dict[str, float]
     red_checks: list[str]
+    series: Series = field(default_factory=Series)
+
+    def entry(self) -> dict[str, Any]:
+        return {"hashes": self.hashes, "metrics": self.metrics, "red_checks": self.red_checks}
 
 
 @dataclass
@@ -339,6 +368,16 @@ class ClipReadings:
     def red_checks(self) -> list[str]:
         return sorted(name for name, level in self.worst.items() if level >= RED_LEVEL)
 
+    def series(self) -> Series:
+        return Series(
+            robots=[
+                {name: [round(v, SERIES_DIGITS) for v in xy] for name, xy in frame.items()}
+                for frame in self.tracks.frames
+            ],
+            linear=[round(v, SERIES_DIGITS) for v in self.linear],
+            angular=[round(v, SERIES_DIGITS) for v in self.angular],
+        )
+
 
 TOPIC_READERS = {
     "/robot_markers": ClipReadings.robot_markers,
@@ -356,24 +395,100 @@ def summarize(messages: Iterable[tuple[str, bytes]], tier: str) -> Digest:
     for topic, data in messages:
         collected.append((topic, data))
         readings.read(topic, data)
-    return Digest(topic_hashes(collected), readings.metrics(), readings.red_checks())
+    return Digest(
+        topic_hashes(collected), readings.metrics(), readings.red_checks(), readings.series()
+    )
 
 
 def digest_mcap(mcap_path: Path, tier: str) -> Digest:
     return summarize(iter_messages(mcap_path), tier)
 
 
-def load_baselines(path: Path = BASELINE_FILE) -> dict[str, Any]:
-    if not path.exists():
-        return {tier: {} for tier in TIERS}
-    data: dict[str, Any] = json.loads(path.read_text())
+def load_baselines(path: Path = BASELINE_FILE, series_dir: Path = SERIES_DIR) -> dict[str, Any]:
+    data: dict[str, Any] = json.loads(path.read_text()) if path.exists() else {}
     for tier in TIERS:
         data.setdefault(tier, {})
+    data["series"] = {
+        series_file.stem: json.loads(series_file.read_text())
+        for series_file in sorted(series_dir.glob("*.json"))
+    }
     return data
 
 
-def save_baselines(data: dict[str, Any], path: Path = BASELINE_FILE) -> None:
-    path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
+def save_baselines(
+    data: dict[str, Any], path: Path = BASELINE_FILE, series_dir: Path = SERIES_DIR
+) -> None:
+    tiers = {key: value for key, value in data.items() if key != "series"}
+    path.write_text(json.dumps(tiers, indent=2, sort_keys=True) + "\n")
+    series_dir.mkdir(exist_ok=True)
+    for machine, clips in data.get("series", {}).items():
+        text = json.dumps(clips, sort_keys=True, separators=(",", ":"))
+        (series_dir / f"{machine}.json").write_text(text + "\n")
+
+
+def robot_problem(
+    clip: str, reference: list[dict[str, list[float]]], got: list[dict[str, list[float]]]
+) -> tuple[str | None, float]:
+    """The first frame whose robots differ or move past tolerance, and the largest move."""
+    if len(reference) != len(got):
+        return f"{clip}: {len(got)} robot frames, baseline {len(reference)}", 0.0
+    worst = 0.0
+    for index, (before, after) in enumerate(zip(reference, got)):
+        if sorted(before) != sorted(after):
+            return f"{clip}: frame {index} robots {sorted(after)}, baseline {sorted(before)}", worst
+        for name, (x, y) in after.items():
+            delta = math.hypot(x - before[name][0], y - before[name][1])
+            worst = max(worst, delta)
+            if delta > POSITION_TOLERANCE_M:
+                return f"{clip}: frame {index} {name} moved {delta * 1000:.3f} mm", worst
+    return None, worst
+
+
+def series_problems(clip: str, reference: dict[str, Any], got: Series) -> tuple[list[str], float]:
+    """Problems where got leaves the reference tolerance, and the largest robot move."""
+    robot_issue, worst = robot_problem(clip, reference["robots"], got.robots)
+    problems = [robot_issue] if robot_issue else []
+    for name in ("linear", "angular"):
+        before, after = reference[name], getattr(got, name)
+        if len(before) != len(after):
+            problems.append(f"{clip}: {len(after)} {name} commands, baseline {len(before)}")
+            continue
+        deltas = [abs(a - b) for a, b in zip(before, after)]
+        if deltas and max(deltas) > COMMAND_TOLERANCE:
+            index = deltas.index(max(deltas))
+            problems.append(f"{clip}: {name} command {index} off by {max(deltas):.6f}")
+    return problems, worst
+
+
+def match_lockstep(
+    clip: str, own: dict[str, Any], own_series: dict[str, Any] | None, got: Digest
+) -> tuple[list[str], list[str]]:
+    """Exact hashes upstream of depth; depth-driven topics within the series tolerance."""
+    problems: list[str] = []
+    notes: list[str] = []
+    differing = sorted(
+        topic
+        for topic in set(own["hashes"]) | set(got.hashes)
+        if own["hashes"].get(topic) != got.hashes.get(topic)
+    )
+    exact = [topic for topic in differing if topic not in DEPTH_DRIVEN_TOPICS]
+    if exact:
+        problems.append(f"{clip}: {len(differing)} topics differ: {', '.join(differing)}")
+    elif differing and own_series is None:
+        problems.append(f"{clip}: {len(differing)} topics differ and the baseline has no series")
+    elif differing and own_series is not None:
+        series_issues, worst = series_problems(clip, own_series, got.series)
+        problems += series_issues
+        if not series_issues:
+            notes.append(
+                f"{clip}: {len(differing)} depth-driven topics differ within tolerance,"
+                f" largest robot move {worst * 1e6:.1f} um"
+            )
+    if problems and differing:
+        problems += [f"{clip}:   {line}" for line in metric_deltas(own["metrics"], got.metrics)]
+    if sorted(own["red_checks"]) != got.red_checks:
+        problems.append(f"{clip}: red checks {got.red_checks}, baseline {own['red_checks']}")
+    return problems, notes
 
 
 def compare_lockstep(
@@ -383,18 +498,8 @@ def compare_lockstep(
     by_class = baselines.get("lockstep", {})
     own = by_class.get(machine, {}).get(clip)
     if own is not None:
-        problems = []
-        differing = sorted(
-            topic
-            for topic in set(own["hashes"]) | set(got.hashes)
-            if own["hashes"].get(topic) != got.hashes.get(topic)
-        )
-        if differing:
-            problems.append(f"{clip}: {len(differing)} topics differ: {', '.join(differing)}")
-            problems += [f"{clip}:   {line}" for line in metric_deltas(own["metrics"], got.metrics)]
-        if sorted(own["red_checks"]) != got.red_checks:
-            problems.append(f"{clip}: red checks {got.red_checks}, baseline {own['red_checks']}")
-        return problems, []
+        own_series = baselines.get("series", {}).get(machine, {}).get(clip)
+        return match_lockstep(clip, own, own_series, got)
     others = {name: clips[clip] for name, clips in by_class.items() if clip in clips}
     if not others:
         return [f"{clip}: no lockstep baseline for any machine class"], []
@@ -527,6 +632,7 @@ def record_baseline(tier: str, names: list[str] | None = None, runs: int = AA_RU
     run_dir = new_run_dir(tier)
     repeats = 2 if tier == "lockstep" else runs
     entry = baselines[tier].setdefault(machine, {})
+    series_entry = baselines["series"].setdefault(machine, {})
     failed = False
     for clip in selected_clips(names):
         digests = [
@@ -534,11 +640,23 @@ def record_baseline(tier: str, names: list[str] | None = None, runs: int = AA_RU
             for i in range(repeats)
         ]
         if tier == "lockstep":
-            if any(d.hashes != digests[0].hashes for d in digests[1:]):
+            first = digests[0]
+            reference = asdict(first.series)
+            mismatches = [
+                match_lockstep(clip.name, first.entry(), reference, d) for d in digests[1:]
+            ]
+            problems = [line for found, _ in mismatches for line in found]
+            if problems:
                 print(f"FAIL {clip.name}: two lockstep runs of the same code differ", flush=True)
+                for line in problems:
+                    print(f"     {line}", flush=True)
                 failed = True
                 continue
-            entry[clip.name] = asdict(digests[0])
+            for _, notes in mismatches:
+                for line in notes:
+                    print(f"     {line}", flush=True)
+            entry[clip.name] = first.entry()
+            series_entry[clip.name] = reference
         else:
             entry[clip.name] = realtime_bounds(digests)
         print(f"ok   {clip.name}: {json.dumps(entry[clip.name].get('metrics'))}", flush=True)

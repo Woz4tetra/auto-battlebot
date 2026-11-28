@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -180,7 +181,73 @@ def digest(hashes: dict[str, str], **metrics: float) -> playback.Digest:
 
 
 def baselines_with(machine: str, clip: str, got: playback.Digest) -> dict[str, Any]:
-    return {"lockstep": {machine: {clip: json.loads(json.dumps(got.__dict__))}}, "realtime": {}}
+    return {"lockstep": {machine: {clip: got.entry()}}, "realtime": {}}
+
+
+DEPTH_TOPIC = "/robot_markers"
+
+
+def tracked(hashes: dict[str, str], x: float = 1.0, angular: float = 0.2) -> playback.Digest:
+    got = digest(hashes)
+    got.series = playback.Series(
+        robots=[{"our_robot_1": [x, 0.5]}, {"our_robot_1": [x, 0.6]}],
+        linear=[0.1, 0.1],
+        angular=[angular, angular],
+    )
+    return got
+
+
+def baselines_with_series(got: playback.Digest) -> dict[str, Any]:
+    baselines = baselines_with("m", "clip", got)
+    baselines["series"] = {"m": {"clip": asdict(got.series)}}
+    return baselines
+
+
+def test_depth_driven_topics_pass_within_one_millimetre() -> None:
+    baselines = baselines_with_series(tracked({"/a": "1", DEPTH_TOPIC: "1"}))
+    problems, notes = playback.compare_lockstep(
+        "clip", tracked({"/a": "1", DEPTH_TOPIC: "2"}, x=1.000004), baselines, "m"
+    )
+    assert problems == []
+    assert notes == [
+        "clip: 1 depth-driven topics differ within tolerance, largest robot move 4.0 um"
+    ]
+
+
+def test_depth_driven_topics_fail_past_tolerance_or_without_a_series() -> None:
+    stored = tracked({"/a": "1", DEPTH_TOPIC: "1"})
+    baselines = baselines_with_series(stored)
+    moved, _ = playback.compare_lockstep(
+        "clip", tracked({"/a": "1", DEPTH_TOPIC: "2"}, x=1.002), baselines, "m"
+    )
+    assert moved[0] == "clip: frame 0 our_robot_1 moved 2.000 mm"
+    steered, _ = playback.compare_lockstep(
+        "clip", tracked({"/a": "1", DEPTH_TOPIC: "2"}, angular=0.21), baselines, "m"
+    )
+    assert steered[0] == "clip: angular command 0 off by 0.010000"
+    bare, _ = playback.compare_lockstep(
+        "clip", tracked({"/a": "1", DEPTH_TOPIC: "2"}), baselines_with("m", "clip", stored), "m"
+    )
+    assert bare[0] == "clip: 1 topics differ and the baseline has no series"
+
+
+def test_an_upstream_topic_change_fails_even_with_a_matching_series() -> None:
+    baselines = baselines_with_series(tracked({"/a": "1", DEPTH_TOPIC: "1"}))
+    problems, _ = playback.compare_lockstep(
+        "clip", tracked({"/a": "2", DEPTH_TOPIC: "2"}), baselines, "m"
+    )
+    assert problems[0] == f"clip: 2 topics differ: /a, {DEPTH_TOPIC}"
+
+
+def test_baselines_keep_series_in_a_compact_file_per_machine_class(tmp_path: Path) -> None:
+    got = tracked({"/a": "1"})
+    baselines = baselines_with_series(got)
+    playback.save_baselines(baselines, tmp_path / "b.json", tmp_path / "series")
+    assert "series" not in json.loads((tmp_path / "b.json").read_text())
+    assert (tmp_path / "series" / "m.json").read_text().count("\n") == 1
+    loaded = playback.load_baselines(tmp_path / "b.json", tmp_path / "series")
+    assert loaded["series"] == baselines["series"]
+    assert loaded["lockstep"] == baselines["lockstep"]
 
 
 def test_compare_lockstep_fails_on_any_hash_change_on_the_same_machine_class() -> None:
@@ -349,3 +416,21 @@ def test_verify_cli_adds_playback_groups(tmp_path: Path) -> None:
         "--tier",
         "lockstep",
     ]
+
+
+def test_lockstep_baseline_accepts_depth_noise_and_stores_the_series(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    fake_runs(
+        monkeypatch,
+        [tracked({"/a": "1", DEPTH_TOPIC: "1"}), tracked({"/a": "1", DEPTH_TOPIC: "2"}, x=1.00001)],
+    )
+    saved: list[dict[str, Any]] = []
+    monkeypatch.setattr(playback, "machine_class", lambda: "m")
+    monkeypatch.setattr(playback, "selected_clips", lambda names: [clip()])
+    monkeypatch.setattr(playback, "new_run_dir", lambda tier: tmp_path)
+    monkeypatch.setattr(playback, "load_baselines", lambda: {"lockstep": {}, "series": {}})
+    monkeypatch.setattr(playback, "save_baselines", saved.append)
+    assert playback.record_baseline("lockstep") == 0
+    assert saved[0]["lockstep"]["m"]["clip"]["hashes"][DEPTH_TOPIC] == "1"
+    assert saved[0]["series"]["m"]["clip"]["robots"][0] == {"our_robot_1": [1.0, 0.5]}

@@ -79,21 +79,38 @@ diagnostics.
 
 ### Pass rule
 
-- Same machine class: every topic hash equals the baseline, and the red liveness checks match.
-  When a clip differs, it runs once more and passes only if the rerun matches exactly; the report
-  names the flake. A code change that moves any output differs on both runs.
+- Same machine class: every topic upstream of the keypoint converter hashes equal to the
+  baseline, and the red liveness checks match.
+- The depth-driven topics (`DEPTH_DRIVEN_TOPICS`: the converter, filter, motion estimator, nav and
+  transmitter diagnostics, `/nav_markers`, `/robot_markers`) may differ in hash. They then pass
+  when the per-frame series stays within tolerance of the baseline's: the same robot names on
+  every frame, each robot within 1 mm (`POSITION_TOLERANCE_M`), and each `linear_out` and
+  `angular_out` within 0.001 (`COMMAND_TOLERANCE`). The report gives the largest robot move.
+- When a clip fails, it runs once more and passes only if the rerun matches; the report names the
+  flake.
 - Another machine class only: metrics within `CROSS_CLASS_TOLERANCE` of the first class that has
   a baseline, and no new red checks. The report says which class it compared against.
+- Recording a lockstep baseline runs each clip twice under the same rule and fails a clip whose
+  two runs do not match.
+
+The series live in `auto_battlebot/verify/playback_series/<machine class>.json`, one compact line
+per class, about 190 KB per clip: `/robot_markers` positions per frame and the transmitter
+commands, rounded to 6 decimals. A baseline recorded before the series existed has none, and any
+depth-driven difference against it fails.
 
 The machine class is `<arch>_sm<compute capability>_trt<major.minor>_zed<major.minor>`, for
 example `x86_64_sm89_trt10.14_zed5.5`. TensorRT engines and ZED depth are both tied to it.
 
 ### Remaining source of difference
 
-ZED `NEURAL_LIGHT` depth occasionally changes a keypoint's height above the plane in the fifth
-decimal, which moves its projected position by about 1 µm. One `wreck_creation` run in 8 showed
-it; YOLO confidences matched to full float precision in that run. The rerun rule absorbs it.
-Measurements: `docs/experiments/platform/2026-11-22_lockstep_playback_determinism.md`.
+The ZED SDK depth image differs between runs of the same SVO: on compute-1 (JetPack 6.2.1,
+ZED 5.2) 767 of 1798 `wreck_creation` frames hash differently across 5 runs. The camera image, the
+letterboxed YOLO input, the engine output, and the decoded keypoints match on every frame. The
+height gate's median depth absorbs most of it; on 5 frames it changes a keypoint's height, which
+moves the projected keypoint 0.7 to 10 µm in the field plane. The tolerance on the depth-driven
+topics absorbs that. Measurements:
+`docs/experiments/platform/2026-11-22_lockstep_playback_determinism.md`,
+`docs/experiments/platform/2026-11-28_lockstep_depth_drift_jetson.md`.
 
 ## Real-time tier
 
@@ -113,7 +130,7 @@ latency more than any code change in the tier's range.
 
 ## Metrics
 
-Both tiers record the same metrics; lockstep fails on hashes, the cross-class check uses these:
+Both tiers record the same metrics; the cross-class check uses these:
 
 | Metric | Definition |
 | --- | --- |
