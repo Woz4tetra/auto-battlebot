@@ -1,5 +1,127 @@
 {
   "lockstep": {
+    "aarch64_sm87_trt10.3_zed5.2": {
+      "clyde": {
+        "hashes": {
+          "/camera/camera_info": "c83f00d90d31d584dca9bee9de22d348c47d0328c71f6534e42b9a01b95e20ad",
+          "/camera/frame_meta": "4c419fe8bdfe3fee97cec105ebef9f0d0ce572658295d54f60f6d916f6813394",
+          "/diagnostics/deeplab_mask_model": "05d8c0a9b2ba1e43588a99aeac43591e2eb0861cecdba18fd9a25d7c97c77bfb",
+          "/diagnostics/front_back_keypoint_converter": "4186560c02fce65d0dbbb1a3195d765ed16ee4c6eaa6010fbbe19901a1f8f6d1",
+          "/diagnostics/hazards": "8c30f591ebe09575e3f6377b41aa12d82f3460b811d9e2a2bf7e11f73553910e",
+          "/diagnostics/kalman_motion_estimator": "8397ab55f29b33b077258d001df26b7da6ecd14a5effb8804881cf7b25046146",
+          "/diagnostics/keypoint_height_gate": "4580786fb5ef94d49a061a9b1b80bc54cf7882546ff9787ecb93777afe4a289f",
+          "/diagnostics/motion_profile_nav": "486fe61bb06f7e8befdbae8d28e35609cb165fc3fdfc0eda1f78d3e3f52845d8",
+          "/diagnostics/performance_monitor": "dfad0c9c204abe99d3982148a3ccfc6e57c160c655522c41ec53576eddbb98a8",
+          "/diagnostics/playback_transmitter": "a98472534818b76c2bd2ee7ad315992e44feefa371bacbb734aeedeef4c86c47",
+          "/diagnostics/point_cloud_field_filter": "bb88f2402d103e8e1bae15fdf1186d30fcc3ac5e1cc15ed79616f82bd5b1df29",
+          "/diagnostics/robot_front_back_filter": "5dface91fe75b7f45c6e80e2033de13fe400df3a9f2da9b0ddbc700113a15bbe",
+          "/diagnostics/runner": "30e3cc0d96a813c5d7d7ba549123d7ed458b8cdcaca2371100faddfd840ff8f2",
+          "/diagnostics/yolo_keypoint_model": "aac0782aa6a4a581099153c0fe87d0cf57a0df018e2fb95da47d1efbab5cc1f8",
+          "/field_markers": "461d4b6ccdfe6203181f0a2b4d57b88e804b8cb99b675a83c6db85266e820114",
+          "/field_mask": "1a54c09e2874fb2dd5d8c3301f656f4003e9d5fa69385a6810e1f86eaeeb7392",
+          "/field_mask/camera_info": "ff6cf06761d11e2f25b3f32cbc8bf26a1796ededc6c0ef00152c1d248ed17fad",
+          "/field_points": "d8455a148510c5bab92f78705ab4bb9c781c6229158939e13a6863c1ae5d4389",
+          "/hazard_markers": "f10d7917d0bcde3ce0331ad53164d90b50aa1a2724a0dcac3c2ee4eec9c0a6ee",
+          "/keypoint_detections": "e038e73d92063887ae21e7a2bd6af3bbca6f8fd1df428ec62061cef47460efd2",
+          "/nav_markers": "e9acf1564cb80b35271ba45d6aa8812df55d3cb5e76f87bec92fa3318aa980ae",
+          "/robot_markers": "d053f51502fda7da9e1d3434f61b8145999a8850b172325ed101bf371a6b1f04",
+          "/tf": "0cbf43b272f70885fcaa747623d634a9227f3427b8ba40e861df51ed1ec4120b"
+        },
+        "metrics": {
+          "angular_mean_abs": 0.16253042728564723,
+          "frame_drop_rate": 0.0,
+          "frames": 1800.0,
+          "latency_p95_ms": -0.2053976058959962,
+          "linear_mean_abs": 0.5848998003095172,
+          "moving_fraction": 1.0,
+          "opponent_coverage": 0.8954974986103391,
+          "opponent_jumps_per_min": 8.0,
+          "our_coverage": 0.7915508615897721,
+          "our_jumps_per_min": 6.0
+        },
+        "red_checks": []
+      },
+      "sphinx": {
+        "hashes": {
+          "/camera/camera_info": "37ef8a0b4409009ca14bb1c780c0afa2b52187fe4e38004a5d0221b737a47326",
+          "/camera/frame_meta": "e625652245ad4b99a479b4172a918d359d0a75d359647ebcea070f98e9e1c9bd",
+          "/diagnostics/deeplab_mask_model": "05d8c0a9b2ba1e43588a99aeac43591e2eb0861cecdba18fd9a25d7c97c77bfb",
+          "/diagnostics/front_back_keypoint_converter": "d6b2b78e910a91ecb8bca3258d78ddb9ab1a753c4fe73a442543c184df27e6db",
+          "/diagnostics/hazards": "8f629cd8e94f95d716d289ad239702da051e01c18555a0f728c2c132d80b13c1",
+          "/diagnostics/kalman_motion_estimator": "188d11afdf6d9c05994448c42a285246be7475b232fea3e5ff609f1780f6a7b1",
+          "/diagnostics/keypoint_height_gate": "be141adb37e6cf4b91ffbe31a3f3a7f3d972e63394871e532073affa0c5f6c15",
+          "/diagnostics/motion_profile_nav": "e37d051a5d2a0bb189f0dce18e41cbca5b3354ca390a22953d76827084853482",
+          "/diagnostics/performance_monitor": "c80c3716da3d11dca7456a12ad83a14d251d4e7d7dcb96e6041e73c660c29e86",
+          "/diagnostics/playback_transmitter": "653d27acd942a1b0a85eb3775e2b92112e8cfb6b817c86d6d004bf0e468c8c71",
+          "/diagnostics/point_cloud_field_filter": "c26ac751a31ed1e82c77a0976cf61554ab721193dc797729006ee76b2b0b852c",
+          "/diagnostics/robot_front_back_filter": "af2b1ff019e90f8d336d1b34e2560cf7869cff2b514abf6f25b40b9230a4064f",
+          "/diagnostics/runner": "737ea90d2ed20711da56a80e529cf6b1aa58e020a3c37dc141df8aebdc5026e0",
+          "/diagnostics/yolo_keypoint_model": "3c75addc452c59d8313066939d2bbe892e3f709eddbdc8d4015224980fb22c45",
+          "/field_markers": "189290eb139820da2eb785daf51b4ab7bbd82eab4783fe88598baa5c359322f4",
+          "/field_mask": "c0159634dcec5757da8d560924c123ab0feb1df4991dee2f7abbf461696ff55b",
+          "/field_mask/camera_info": "91900de773a507bcee09e13fd3875dac9b4d6cde14ac97b2b201a303a5566a45",
+          "/field_points": "6a5d9fb63e262341ae637e19bdea697dfc87b0e38245e45a31b55190dcb75531",
+          "/hazard_markers": "e027b30cad642825694952ceddeb1076a1fff50c91faeca6ccf9ebde767d1b25",
+          "/keypoint_detections": "1a3ae5897cc32fcb18dbb316c2e3e0722b3f6715592cdb4a522d569fa204c58a",
+          "/nav_markers": "b4022436ad760cd60fbc3f8363473d90b2dfad9ee5b641e67b745f318b2a8fba",
+          "/robot_markers": "7d332ae2a81428df236891411d691cf49ea1c41e93c03074e8e249639077f7ea",
+          "/tf": "13155bb6a68d4eba505c62e4e2ef57e652f7d3e539918f9eae9365745b22fd72"
+        },
+        "metrics": {
+          "angular_mean_abs": 0.16785384716334134,
+          "frame_drop_rate": 0.0,
+          "frames": 1800.0,
+          "latency_p95_ms": -0.24318695068359375,
+          "linear_mean_abs": 0.6274160627505531,
+          "moving_fraction": 1.0,
+          "opponent_coverage": 0.8788215675375208,
+          "opponent_jumps_per_min": 5.0,
+          "our_coverage": 0.9555308504724848,
+          "our_jumps_per_min": 9.0
+        },
+        "red_checks": []
+      },
+      "wreck_creation": {
+        "hashes": {
+          "/camera/camera_info": "dc948a5360dd22aaa087c211dbf950968bf6eaef207c9cd0123feaa8a8edcdd3",
+          "/camera/frame_meta": "80c9857cffa51007e8c6b11c5dc2786fb9f56f0ce79162e782697a81f0003b77",
+          "/diagnostics/deeplab_mask_model": "05d8c0a9b2ba1e43588a99aeac43591e2eb0861cecdba18fd9a25d7c97c77bfb",
+          "/diagnostics/front_back_keypoint_converter": "86f2d1b4d5e2f5bfe41d5662ca17f69f6eecd7d94a71e2b007ff449b3a87b18b",
+          "/diagnostics/hazards": "205a66bc658229d1c3fd770d9963a8b36a66db800c0a85bb3535ae60e3d2d555",
+          "/diagnostics/kalman_motion_estimator": "091664f162ab2714796420900407b686123a009518599cbc4b01ba4887845577",
+          "/diagnostics/keypoint_height_gate": "0b978e74b73af7257aa0bb9de10b0046756edddfcad70edc34ba06245d83ca5e",
+          "/diagnostics/motion_profile_nav": "df032fb3d9f324ded165a0b298edd9a999183c4f6325b6fd03a0e9395bdc0f4b",
+          "/diagnostics/performance_monitor": "058bdb1680face9bcc6a7378b559e7b671f23e4f848d9d6f0801071d15d8eb4f",
+          "/diagnostics/playback_transmitter": "773f13190a63fd4f37063a809e71a9e730fc55127bf1fb10ee43fcf7aa16c3d0",
+          "/diagnostics/point_cloud_field_filter": "3f27da6098f092fd6077fac138ba04557b594d693040624491be70d0f15538ff",
+          "/diagnostics/robot_front_back_filter": "d874fc5fefea95865e24b7689f6ffa3a720e79b142505c964dd679304a143e2d",
+          "/diagnostics/runner": "030c80358e9e1b14ade95fc3bab075d8db0fe7d935834e69c7e344bee29c7e20",
+          "/diagnostics/yolo_keypoint_model": "3cf04d05a8f3ba008de3c5b89ec98e223fd98c5ebcaa072419d40ab326b46002",
+          "/field_markers": "bcd598589f3c07ac4a1775d0de6cc84089b322e62bdf105db41c92c76ff8405d",
+          "/field_mask": "ed153caf8507adb1df3b3c170bdfc7232c3af234736b3961d281c7027242932f",
+          "/field_mask/camera_info": "d8bd06a23eca5ab3051b122f05f91d658bc40cc9c8ac17f484deb3a34cdf2874",
+          "/field_points": "9ec5719d3fcf08def3b4feec9727ecd477f6183bc45a3081fba02757bed52cf4",
+          "/hazard_markers": "7c80daa9b8828c596b25f15c635a30171a44e37f9dc408c2369d32202b10b9e7",
+          "/keypoint_detections": "713afc854d857bfc905007f04f505187f28a210057ca199f93e55021690f0221",
+          "/nav_markers": "415e02e28383d8acf66a3da94c373b6299cd038acd4ee5df5197c1a5803864b5",
+          "/robot_markers": "03e6d50237782c433c8730829004b44cde1c97982e8f38997a32df24fc2a7378",
+          "/tf": "392987624a392949cf0c94c6c0729068ad87fcd5925a4e219904fc3db19656c4"
+        },
+        "metrics": {
+          "angular_mean_abs": 0.16070843777106536,
+          "frame_drop_rate": 0.0,
+          "frames": 1800.0,
+          "latency_p95_ms": -0.19116401672363287,
+          "linear_mean_abs": 0.6136466814950488,
+          "moving_fraction": 1.0,
+          "opponent_coverage": 0.9794330183435241,
+          "opponent_jumps_per_min": 3.0,
+          "our_coverage": 0.9760978321289605,
+          "our_jumps_per_min": 13.0
+        },
+        "red_checks": []
+      }
+    },
     "x86_64_sm89_trt10.14_zed5.5": {
       "clyde": {
         "hashes": {
@@ -124,6 +246,58 @@
     }
   },
   "realtime": {
+    "aarch64_sm87_trt10.3_zed5.2": {
+      "clyde": {
+        "metrics": {
+          "frame_drop_rate": [
+            0.034334763948497854,
+            0.047114875595553204
+          ],
+          "latency_p95_ms": [
+            15.594100952148436,
+            15.716552734375
+          ]
+        },
+        "red_checks": [
+          "relay_publish_link"
+        ],
+        "runs": 5
+      },
+      "sphinx": {
+        "metrics": {
+          "frame_drop_rate": [
+            0.07692307692307693,
+            0.10581222056631892
+          ],
+          "latency_p95_ms": [
+            15.746843814849854,
+            15.788638591766357
+          ]
+        },
+        "red_checks": [
+          "relay_publish_link"
+        ],
+        "runs": 5
+      },
+      "wreck_creation": {
+        "metrics": {
+          "frame_drop_rate": [
+            0.1262135922330097,
+            0.24686192468619247
+          ],
+          "latency_p95_ms": [
+            15.538644790649414,
+            15.655755996704102
+          ]
+        },
+        "red_checks": [
+          "camera_frames_link",
+          "perception_link",
+          "relay_publish_link"
+        ],
+        "runs": 5
+      }
+    },
     "x86_64_sm89_trt10.14_zed5.5": {
       "clyde": {
         "metrics": {
