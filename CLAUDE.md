@@ -110,6 +110,12 @@ off `main`. Push the branch, then open the PR with `python -m auto_battlebot.ci.
 `gh` talks to GitHub, a read-only mirror, so never use it for PRs. Never merge a PR; the user
 reviews and merges. `forge pr view --comments` reads the review comments.
 
+When the user asks you to answer review comments, reply on the PR as well as in chat. Forgejo has
+no reply endpoint and threads review comments by path and line, so post one review:
+`POST /repos/{owner}/{repo}/pulls/{n}/reviews` with `event: "COMMENT"`, `commit_id` set to the PR
+head, and one `comments` entry per reply carrying the original comment's `path` and its line as
+`new_position`. The `forgejo.toml` token posts as the user, so start every reply with `Claude: `.
+
 ## Docs layout
 
 `docs/README.md` indexes every folder. A new doc goes in the first folder that fits:
