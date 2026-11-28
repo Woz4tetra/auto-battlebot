@@ -10,6 +10,7 @@ import numpy as np
 import tomli_w
 import trimesh
 
+from auto_battlebot.meshes import merged_mesh
 from auto_battlebot.mujoco_sim import mass_properties
 from auto_battlebot.mujoco_sim.actuator import PlantParams
 from auto_battlebot.mujoco_sim.mjcf import COLLISION_DIR, CollisionSet, build_mjcf
@@ -30,9 +31,7 @@ def structural_mesh(export_dir: Path) -> trimesh.Trimesh:
     for link in STRUCTURAL_LINKS:
         for mesh, _ in load_mesh_in_root(assembly, export_dir / "meshes", link):
             parts.append(mesh.apply_transform(to_body))
-    merged: trimesh.Trimesh = trimesh.util.concatenate(parts)
-    merged.merge_vertices()
-    return merged
+    return merged_mesh(parts)
 
 
 def rest_contact(vertices: np.ndarray, wheel_radius: float) -> tuple[np.ndarray, float]:
