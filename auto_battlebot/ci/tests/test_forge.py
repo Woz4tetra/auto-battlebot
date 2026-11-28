@@ -302,7 +302,7 @@ def test_pr_create_posts_explicit_title_and_body(
     stub: Forgejo, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     root = branch_repo(tmp_path, ["one"])
-    stub.routes[("POST", f"{REPO}/pulls")] = {"html_url": "https://forge/pulls/7"}
+    stub.routes[("POST", f"{REPO}/pulls")] = pull(7, "agent/x")
     args = forge.parser().parse_args(["pr", "create", "-t", "T", "-b", "B", "--root", str(root)])
     assert forge.cmd_pr_create(stub.client(), args, NOW) == 0
     assert stub.posts == [
@@ -312,7 +312,7 @@ def test_pr_create_posts_explicit_title_and_body(
 
 
 def test_pr_create_fills_from_one_commit_or_lists_several(stub: Forgejo, tmp_path: Path) -> None:
-    stub.routes[("POST", f"{REPO}/pulls")] = {"html_url": "u"}
+    stub.routes[("POST", f"{REPO}/pulls")] = pull(8, "agent/x")
     (tmp_path / "one").mkdir()
     one = branch_repo(tmp_path / "one", ["Add the thing\n\nBecause reasons."])
     forge.cmd_pr_create(
@@ -362,7 +362,8 @@ def test_pr_view_finds_the_current_branch_and_prints_review_comments(
         {"id": 9, "user": {"login": "reviewer"}, "state": "COMMENT", "body": "two notes"}
     ]
     stub.routes[f"{REPO}/pulls/5/reviews/9/comments"] = [
-        {"path": "src/a.cpp", "position": 12, "body": "off by one"}
+        {"path": "src/a.cpp", "position": 12, "body": "off by one"},
+        {"path": "src/b.cpp", "position": 0, "original_position": 30, "body": "outdated"},
     ]
     args = forge.parser().parse_args(["pr", "view", "--comments", "--root", str(root)])
     assert forge.cmd_pr_view(stub.client(), args, NOW) == 0
@@ -374,6 +375,7 @@ def test_pr_view_finds_the_current_branch_and_prints_review_comments(
         "review by reviewer: COMMENT",
         "src/a.cpp:12",
         "off by one",
+        "src/b.cpp:30",
     ):
         assert text in out
 
@@ -400,3 +402,29 @@ def test_a_detached_head_needs_an_explicit_head(stub: Forgejo, tmp_path: Path) -
     args = forge.parser().parse_args(["pr", "create", "-t", "T", "--root", str(root)])
     with pytest.raises(forge.ForgeError, match="detached"):
         forge.cmd_pr_create(stub.client(), args, NOW)
+
+
+def test_every_endpoint_is_in_the_forgejo_api_spec() -> None:
+    spec = json.loads((Path(__file__).parent / "data" / "forgejo_api_paths.json").read_text())
+    for endpoint in forge.ENDPOINTS:
+        methods = spec["paths"].get(f"/repos/{{owner}}/{{repo}}{endpoint.path}", [])
+        assert endpoint.method.lower() in methods, endpoint
+
+
+def test_fill_reads_every_commit_with_one_git_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = branch_repo(tmp_path, ["First\n\nbody one", "Second", "Third\n\nbody three"])
+    calls: list[tuple[str, ...]] = []
+    real = forge.git_out
+
+    def counted(where: Path, *args: str) -> str:
+        calls.append(args)
+        return real(where, *args)
+
+    monkeypatch.setattr(forge, "git_out", counted)
+    assert forge.fill_from_commits(root, "main", "agent/x") == (
+        "agent/x",
+        "- First\n- Second\n- Third",
+    )
+    assert len(calls) == 1

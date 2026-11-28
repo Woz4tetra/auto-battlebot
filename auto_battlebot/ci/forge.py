@@ -35,18 +35,141 @@ class ForgeError(Exception):
     """An API call that Forgejo answered with an error."""
 
 
+@dataclass(frozen=True)
+class Endpoint:
+    """A Forgejo API route under /repos/{owner}/{repo}, with the spec's parameter names."""
+
+    method: str
+    path: str
+
+
+RUNS = Endpoint("GET", "/actions/runs")
+RUN_JOBS = Endpoint("GET", "/actions/runs/{run_id}/jobs")
+JOB = Endpoint("GET", "/actions/jobs/{job_id}")
+JOB_LOGS = Endpoint("GET", "/actions/jobs/{job_id}/logs")
+PULLS = Endpoint("GET", "/pulls")
+CREATE_PULL = Endpoint("POST", "/pulls")
+PULL = Endpoint("GET", "/pulls/{index}")
+ISSUE_COMMENTS = Endpoint("GET", "/issues/{index}/comments")
+REVIEWS = Endpoint("GET", "/pulls/{index}/reviews")
+REVIEW_COMMENTS = Endpoint("GET", "/pulls/{index}/reviews/{id}/comments")
+ENDPOINTS = (
+    RUNS,
+    RUN_JOBS,
+    JOB,
+    JOB_LOGS,
+    PULLS,
+    CREATE_PULL,
+    PULL,
+    ISSUE_COMMENTS,
+    REVIEWS,
+    REVIEW_COMMENTS,
+)
+
+
+def login(user: dict[str, Any] | None) -> str:
+    return str((user or {}).get("login", ""))
+
+
+@dataclass(frozen=True)
+class PullRequest:
+    number: int
+    title: str
+    state: str
+    merged: bool
+    head_ref: str
+    head_sha: str
+    base_ref: str
+    html_url: str
+    body: str
+
+    @classmethod
+    def from_api(cls, data: dict[str, Any]) -> PullRequest:
+        head, base = data.get("head") or {}, data.get("base") or {}
+        return cls(
+            number=int(data["number"]),
+            title=str(data.get("title", "")),
+            state=str(data.get("state", "")),
+            merged=bool(data.get("merged")),
+            head_ref=str(head.get("ref", "")),
+            head_sha=str(head.get("sha", "")),
+            base_ref=str(base.get("ref", "")),
+            html_url=str(data.get("html_url", "")),
+            body=str(data.get("body") or ""),
+        )
+
+    @property
+    def shown_state(self) -> str:
+        return "merged" if self.merged else self.state
+
+
+@dataclass(frozen=True)
+class Comment:
+    user: str
+    created_at: str
+    body: str
+
+    @classmethod
+    def from_api(cls, data: dict[str, Any]) -> Comment:
+        return cls(
+            login(data.get("user")), str(data.get("created_at", "")), str(data.get("body", ""))
+        )
+
+
+@dataclass(frozen=True)
+class Review:
+    id: int
+    user: str
+    state: str
+    body: str
+
+    @classmethod
+    def from_api(cls, data: dict[str, Any]) -> Review:
+        return cls(
+            int(data["id"]),
+            login(data.get("user")),
+            str(data.get("state", "")),
+            str(data.get("body") or ""),
+        )
+
+
+@dataclass(frozen=True)
+class ReviewComment:
+    path: str
+    line: int | None
+    body: str
+
+    @classmethod
+    def from_api(cls, data: dict[str, Any]) -> ReviewComment:
+        line = data.get("position") or data.get("original_position")
+        return cls(
+            str(data.get("path", "")),
+            int(line) if line else None,
+            str(data.get("body", "")),
+        )
+
+
 @dataclass
 class Client:
     forge: Forge
     timeout: float = 30.0
 
-    def request(self, path: str, params: dict[str, Any] | None = None, body: Any = None) -> bytes:
+    def request(
+        self,
+        endpoint: Endpoint,
+        params: dict[str, Any] | None = None,
+        body: Any = None,
+        **path: object,
+    ) -> bytes:
+        route = endpoint.path.format(**path)
         query = urllib.parse.urlencode(
             {k: v for k, v in (params or {}).items() if v is not None}, doseq=True
         )
-        url = f"{self.forge.url}/api/v1/repos/{self.forge.repo}{path}"
+        url = f"{self.forge.url}/api/v1/repos/{self.forge.repo}{route}"
         data = None if body is None else json.dumps(body).encode()
-        request = urllib.request.Request(f"{url}?{query}" if query else url, data=data)
+        request = urllib.request.Request(
+            f"{url}?{query}" if query else url, data=data, method=endpoint.method
+        )
         if data is not None:
             request.add_header("Content-Type", "application/json")
         if self.forge.token:
@@ -56,16 +179,51 @@ class Client:
                 reply: bytes = response.read()
                 return reply
         except urllib.error.HTTPError as error:
-            raise ForgeError(f"HTTP {error.code} on {path}: {api_message(error.read())}") from error
+            raise ForgeError(
+                f"HTTP {error.code} on {route}: {api_message(error.read())}"
+            ) from error
 
-    def json(self, path: str, params: dict[str, Any] | None = None) -> Any:
-        return json.loads(self.request(path, params))
+    def json(
+        self,
+        endpoint: Endpoint,
+        params: dict[str, Any] | None = None,
+        body: Any = None,
+        **path: object,
+    ) -> Any:
+        return json.loads(self.request(endpoint, params, body, **path))
 
-    def post(self, path: str, body: dict[str, Any]) -> Any:
-        return json.loads(self.request(path, body=body))
+    def runs(self, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return list(self.json(RUNS, params).get("workflow_runs") or [])
 
-    def text(self, path: str, params: dict[str, Any] | None = None) -> str:
-        return self.request(path, params).decode("utf-8", errors="replace")
+    def jobs(self, run_id: int) -> list[dict[str, Any]]:
+        return list(self.json(RUN_JOBS, run_id=run_id))
+
+    def job(self, job_id: int) -> dict[str, Any]:
+        return dict(self.json(JOB, job_id=job_id))
+
+    def job_log(self, job_id: int, params: dict[str, Any]) -> str:
+        return self.request(JOB_LOGS, params, job_id=job_id).decode("utf-8", errors="replace")
+
+    def pulls(self, state: str, limit: int) -> list[PullRequest]:
+        pulls = self.json(PULLS, {"state": state, "limit": limit})
+        return [PullRequest.from_api(pr) for pr in pulls]
+
+    def pull(self, number: int) -> PullRequest:
+        return PullRequest.from_api(self.json(PULL, index=number))
+
+    def create_pull(self, base: str, head: str, title: str, body: str) -> PullRequest:
+        fields = {"base": base, "head": head, "title": title, "body": body}
+        return PullRequest.from_api(self.json(CREATE_PULL, body=fields))
+
+    def issue_comments(self, number: int) -> list[Comment]:
+        return [Comment.from_api(c) for c in self.json(ISSUE_COMMENTS, index=number)]
+
+    def reviews(self, number: int) -> list[Review]:
+        return [Review.from_api(r) for r in self.json(REVIEWS, index=number)]
+
+    def review_comments(self, number: int, review_id: int) -> list[ReviewComment]:
+        notes = self.json(REVIEW_COMMENTS, index=number, id=review_id)
+        return [ReviewComment.from_api(n) for n in notes]
 
 
 def api_message(body: bytes) -> str:
@@ -107,7 +265,7 @@ def find_run(client: Client, ref: RunRef, head_sha: str | None) -> dict[str, Any
     else:
         params = {"head_sha": head_sha}
         missing = f"no run for commit {str(head_sha)[:10]} (pushed?)"
-    run = newest(client.json("/actions/runs", params).get("workflow_runs") or [])
+    run = newest(client.runs(params))
     if run is None:
         raise ForgeError(missing)
     return run
@@ -115,8 +273,7 @@ def find_run(client: Client, ref: RunRef, head_sha: str | None) -> dict[str, Any
 
 def run_jobs(client: Client, run_id: int) -> list[dict[str, Any]]:
     """The run's jobs in web-URL index order, each with its steps."""
-    jobs: list[dict[str, Any]] = client.json(f"/actions/runs/{run_id}/jobs")
-    return [j if j.get("steps") else client.json(f"/actions/jobs/{j['id']}") for j in jobs]
+    return [j if j.get("steps") else client.job(int(j["id"])) for j in client.jobs(run_id)]
 
 
 def select_jobs(
@@ -207,7 +364,7 @@ def log_lines(
         step_name = str(step.get("name", ""))
     prefix = f"{job.get('name')}\t{step_name}\t"
     try:
-        text = client.text(f"/actions/jobs/{job['id']}/logs", params)
+        text = client.job_log(int(job["id"]), params)
     except ForgeError as error:
         yield f"{prefix}(no log: {error})"
         return
@@ -230,9 +387,7 @@ def logs(
 
 
 def head_sha(root: Path) -> str:
-    return subprocess.run(
-        ["git", "rev-parse", "HEAD"], cwd=root, check=True, capture_output=True, text=True
-    ).stdout.strip()
+    return git_out(root, "rev-parse", "HEAD")
 
 
 def cmd_list(client: Client, args: argparse.Namespace, now: datetime) -> int:
@@ -243,8 +398,7 @@ def cmd_list(client: Client, args: argparse.Namespace, now: datetime) -> int:
         "status": args.status,
         "event": args.event,
     }
-    runs = client.json("/actions/runs", params).get("workflow_runs") or []
-    runs = sorted(runs, key=lambda r: int(r["id"]), reverse=True)[: args.limit]
+    runs = sorted(client.runs(params), key=lambda r: int(r["id"]), reverse=True)[: args.limit]
     if args.json:
         print(json.dumps(runs, indent=2))
     else:
@@ -286,44 +440,37 @@ def current_branch(root: Path) -> str:
 
 def fill_from_commits(root: Path, base: str, head: str) -> tuple[str, str]:
     """Title and body for a PR: one commit gives its own, several give a subject list."""
-    log = git_out(root, "log", "--reverse", "--format=%H", f"origin/{base}..{head}").split()
-    if not log:
+    log = git_out(root, "log", "--reverse", "--format=%s%x00%b%x1e", f"origin/{base}..{head}")
+    commits = [entry.strip().split("\0", 1) for entry in log.split("\x1e") if entry.strip()]
+    if not commits:
         raise ForgeError(f"{head} has no commits that origin/{base} lacks")
-    if len(log) == 1:
-        title = git_out(root, "log", "-1", "--format=%s", log[0])
-        return title, git_out(root, "log", "-1", "--format=%b", log[0])
-    subjects = [git_out(root, "log", "-1", "--format=%s", sha) for sha in log]
-    return head, "\n".join(f"- {subject}" for subject in subjects)
+    if len(commits) == 1:
+        subject, body = commits[0]
+        return subject, body.strip()
+    return head, "\n".join(f"- {subject}" for subject, _ in commits)
 
 
-def pr_line(pr: dict[str, Any]) -> str:
-    head = (pr.get("head") or {}).get("ref", "")
-    return "\t".join([f"#{pr.get('number')}", str(pr.get("title", "")), head, str(pr.get("state"))])
+def pr_line(pr: PullRequest) -> str:
+    return "\t".join([f"#{pr.number}", pr.title, pr.head_ref, pr.state])
 
 
-def pr_for_branch(client: Client, branch: str) -> dict[str, Any]:
-    pulls = client.json("/pulls", {"state": "open", "limit": 50})
-    for pr in pulls:
-        if (pr.get("head") or {}).get("ref") == branch:
-            return dict(pr)
+def pr_for_branch(client: Client, branch: str) -> PullRequest:
+    for pr in client.pulls("open", 50):
+        if pr.head_ref == branch:
+            return pr
     raise ForgeError(f"no open PR from {branch}")
 
 
 def comment_lines(client: Client, number: int) -> list[str]:
     lines = []
-    for comment in client.json(f"/issues/{number}/comments"):
-        user = (comment.get("user") or {}).get("login", "")
-        lines += ["", f"--- {user} ({comment.get('created_at', '')})", str(comment.get("body", ""))]
-    for review in client.json(f"/pulls/{number}/reviews"):
-        user = (review.get("user") or {}).get("login", "")
-        lines += ["", f"--- review by {user}: {review.get('state')}"]
-        if review.get("body"):
-            lines.append(str(review["body"]))
-        for note in client.json(f"/pulls/{number}/reviews/{review['id']}/comments"):
-            lines.append(
-                f"{note.get('path')}:{note.get('position') or note.get('original_position')}"
-            )
-            lines.append(f"  {note.get('body', '')}")
+    for comment in client.issue_comments(number):
+        lines += ["", f"--- {comment.user} ({comment.created_at})", comment.body]
+    for review in client.reviews(number):
+        lines += ["", f"--- review by {review.user}: {review.state}"]
+        if review.body:
+            lines.append(review.body)
+        for note in client.review_comments(number, review.id):
+            lines += [f"{note.path}:{note.line}", f"  {note.body}"]
     return lines
 
 
@@ -333,15 +480,12 @@ def cmd_pr_create(client: Client, args: argparse.Namespace, now: datetime) -> in
     if title is None:
         title, filled = fill_from_commits(args.root, args.base, head)
         body = filled if body is None else body
-    pr = client.post(
-        "/pulls", {"base": args.base, "head": head, "title": title, "body": body or ""}
-    )
-    print(pr.get("html_url"))
+    print(client.create_pull(args.base, head, title, body or "").html_url)
     return 0
 
 
 def cmd_pr_list(client: Client, args: argparse.Namespace, now: datetime) -> int:
-    pulls = client.json("/pulls", {"state": args.state, "limit": args.limit})
+    pulls = client.pulls(args.state, args.limit)
     print("\n".join(pr_line(pr) for pr in pulls[: args.limit]))
     return 0
 
@@ -350,18 +494,16 @@ def cmd_pr_view(client: Client, args: argparse.Namespace, now: datetime) -> int:
     if args.number is None:
         pr = pr_for_branch(client, current_branch(args.root))
     else:
-        pr = client.json(f"/pulls/{args.number}")
-    head, base = pr.get("head") or {}, pr.get("base") or {}
-    state = "merged" if pr.get("merged") else pr.get("state")
+        pr = client.pull(args.number)
     lines = [
-        f"#{pr.get('number')} {pr.get('title')} ({state})",
-        f"{head.get('ref')} -> {base.get('ref')}, head {str(head.get('sha', ''))[:10]}",
-        f"URL {pr.get('html_url')}",
+        f"#{pr.number} {pr.title} ({pr.shown_state})",
+        f"{pr.head_ref} -> {pr.base_ref}, head {pr.head_sha[:10]}",
+        f"URL {pr.html_url}",
     ]
-    if pr.get("body"):
-        lines += ["", str(pr["body"])]
+    if pr.body:
+        lines += ["", pr.body]
     if args.comments:
-        lines += comment_lines(client, int(pr["number"]))
+        lines += comment_lines(client, pr.number)
     print("\n".join(lines))
     return 0
 
