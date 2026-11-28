@@ -47,7 +47,7 @@ pip_install_project_keeping_torch() {
         export PIP_CONSTRAINT="$torch_constraint"
         echo "Pinning torch to $torch_ver for this install (Jetson wheel)."
     fi
-    pip install -e "$project_root"
+    pip install -e "$project_root" -c "$project_root/install/python_constraints.txt"
     if [ -n "$torch_constraint" ]; then
         unset PIP_CONSTRAINT
         rm -f "$torch_constraint"
@@ -188,7 +188,7 @@ JETSON_ACTIVATE_EOF
     if [ -f /etc/nv_tegra_release ]; then
         pip_install_project_keeping_torch "$PROJECT_ROOT"
     else
-        pip install -e "$PROJECT_ROOT"
+        pip install -e "$PROJECT_ROOT" -c "$PROJECT_ROOT/install/python_constraints.txt"
     fi
 
     echo ""
