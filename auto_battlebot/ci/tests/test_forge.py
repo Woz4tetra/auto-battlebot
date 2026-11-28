@@ -362,8 +362,8 @@ def test_pr_view_finds_the_current_branch_and_prints_review_comments(
         {"id": 9, "user": {"login": "reviewer"}, "state": "COMMENT", "body": "two notes"}
     ]
     stub.routes[f"{REPO}/pulls/5/reviews/9/comments"] = [
-        {"path": "src/a.cpp", "position": 12, "body": "off by one"},
-        {"path": "src/b.cpp", "position": 0, "original_position": 30, "body": "outdated"},
+        {"id": 21, "path": "src/a.cpp", "position": 12, "body": "off by one"},
+        {"id": 22, "path": "src/b.cpp", "position": 0, "original_position": 30, "body": "old"},
     ]
     args = forge.parser().parse_args(["pr", "view", "--comments", "--root", str(root)])
     assert forge.cmd_pr_view(stub.client(), args, NOW) == 0
@@ -373,7 +373,7 @@ def test_pr_view_finds_the_current_branch_and_prints_review_comments(
         "--- beb",
         "looks off",
         "review by reviewer: COMMENT",
-        "src/a.cpp:12",
+        "src/a.cpp:12 (comment 21)",
         "off by one",
         "src/b.cpp:30",
     ):
@@ -428,3 +428,61 @@ def test_fill_reads_every_commit_with_one_git_call(
         "- First\n- Second\n- Third",
     )
     assert len(calls) == 1
+
+
+def reviewed_pr(stub: Forgejo) -> None:
+    stub.routes[f"{REPO}/pulls"] = [pull(5, "agent/x")]
+    stub.routes[f"{REPO}/pulls/5"] = pull(5, "agent/x")
+    stub.routes[f"{REPO}/pulls/5/reviews"] = [
+        {"id": 9, "user": {"login": "beb"}, "state": "COMMENT"},
+        {"id": 10, "user": {"login": "beb"}, "state": "COMMENT"},
+    ]
+    stub.routes[f"{REPO}/pulls/5/reviews/9/comments"] = [
+        {"id": 21, "path": "a.py", "position": 7, "commit_id": "a" * 40, "body": "why?"}
+    ]
+    stub.routes[f"{REPO}/pulls/5/reviews/10/comments"] = [
+        {"id": 23, "path": "b.py", "position": 0, "original_position": 4, "body": "gone"}
+    ]
+    stub.routes[("POST", f"{REPO}/pulls/5/reviews")] = {"id": 11, "state": "COMMENT"}
+
+
+def test_pr_reply_threads_on_the_comments_line_and_commit(
+    stub: Forgejo, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = branch_repo(tmp_path, ["one"])
+    reviewed_pr(stub)
+    args = forge.parser().parse_args(["pr", "reply", "21", "Fixed.", "--root", str(root)])
+    assert forge.cmd_pr_reply(stub.client(), args, NOW) == 0
+    assert stub.posts == [
+        (
+            f"{REPO}/pulls/5/reviews",
+            {
+                "event": "COMMENT",
+                "body": "",
+                "commit_id": "a" * 40,
+                "comments": [
+                    {"path": "a.py", "new_position": 7, "old_position": 0, "body": "Claude: Fixed."}
+                ],
+            },
+        )
+    ]
+    assert "a.py:7" in capsys.readouterr().out
+
+
+def test_pr_reply_to_an_old_side_comment_keeps_the_prefix_once(stub: Forgejo) -> None:
+    reviewed_pr(stub)
+    args = forge.parser().parse_args(["pr", "reply", "23", "Claude: Done.", "--pr", "5"])
+    forge.cmd_pr_reply(stub.client(), args, NOW)
+    review = stub.posts[0][1]
+    assert review["commit_id"] == "c" * 40
+    assert review["comments"] == [
+        {"path": "b.py", "new_position": 0, "old_position": 4, "body": "Claude: Done."}
+    ]
+
+
+def test_pr_reply_to_an_unknown_comment_posts_nothing(stub: Forgejo) -> None:
+    reviewed_pr(stub)
+    args = forge.parser().parse_args(["pr", "reply", "99", "x", "--pr", "5"])
+    with pytest.raises(forge.ForgeError, match="no review comment 99"):
+        forge.cmd_pr_reply(stub.client(), args, NOW)
+    assert stub.posts == []

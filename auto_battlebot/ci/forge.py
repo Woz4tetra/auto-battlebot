@@ -53,6 +53,7 @@ PULL = Endpoint("GET", "/pulls/{index}")
 ISSUE_COMMENTS = Endpoint("GET", "/issues/{index}/comments")
 REVIEWS = Endpoint("GET", "/pulls/{index}/reviews")
 REVIEW_COMMENTS = Endpoint("GET", "/pulls/{index}/reviews/{id}/comments")
+CREATE_REVIEW = Endpoint("POST", "/pulls/{index}/reviews")
 ENDPOINTS = (
     RUNS,
     RUN_JOBS,
@@ -64,7 +65,9 @@ ENDPOINTS = (
     ISSUE_COMMENTS,
     REVIEWS,
     REVIEW_COMMENTS,
+    CREATE_REVIEW,
 )
+REPLY_PREFIX = "Claude: "
 
 
 def login(user: dict[str, Any] | None) -> str:
@@ -135,18 +138,37 @@ class Review:
 
 @dataclass(frozen=True)
 class ReviewComment:
+    id: int
     path: str
-    line: int | None
+    new_line: int | None
+    old_line: int | None
+    commit_id: str
     body: str
 
     @classmethod
     def from_api(cls, data: dict[str, Any]) -> ReviewComment:
-        line = data.get("position") or data.get("original_position")
+        new_line, old_line = data.get("position"), data.get("original_position")
         return cls(
+            int(data["id"]),
             str(data.get("path", "")),
-            int(line) if line else None,
+            int(new_line) if new_line else None,
+            int(old_line) if old_line else None,
+            str(data.get("commit_id", "")),
             str(data.get("body", "")),
         )
+
+    @property
+    def line(self) -> int | None:
+        return self.new_line or self.old_line
+
+    def reply(self, body: str) -> dict[str, Any]:
+        """A review comment on the same path and diff side, which Forgejo threads under this one."""
+        return {
+            "path": self.path,
+            "new_position": self.new_line or 0,
+            "old_position": 0 if self.new_line else self.old_line or 0,
+            "body": body,
+        }
 
 
 @dataclass
@@ -224,6 +246,10 @@ class Client:
     def review_comments(self, number: int, review_id: int) -> list[ReviewComment]:
         notes = self.json(REVIEW_COMMENTS, index=number, id=review_id)
         return [ReviewComment.from_api(n) for n in notes]
+
+    def create_review(self, number: int, commit_id: str, comments: list[dict[str, Any]]) -> Review:
+        fields = {"event": "COMMENT", "body": "", "commit_id": commit_id, "comments": comments}
+        return Review.from_api(self.json(CREATE_REVIEW, body=fields, index=number))
 
 
 def api_message(body: bytes) -> str:
@@ -470,8 +496,33 @@ def comment_lines(client: Client, number: int) -> list[str]:
         if review.body:
             lines.append(review.body)
         for note in client.review_comments(number, review.id):
-            lines += [f"{note.path}:{note.line}", f"  {note.body}"]
+            lines += [f"{note.path}:{note.line} (comment {note.id})", f"  {note.body}"]
     return lines
+
+
+def find_review_comment(client: Client, number: int, comment_id: int) -> ReviewComment:
+    for review in client.reviews(number):
+        for note in client.review_comments(number, review.id):
+            if note.id == comment_id:
+                return note
+    raise ForgeError(f"PR #{number} has no review comment {comment_id}")
+
+
+def reply_body(text: str) -> str:
+    return text if text.startswith(REPLY_PREFIX) else REPLY_PREFIX + text
+
+
+def cmd_pr_reply(client: Client, args: argparse.Namespace, now: datetime) -> int:
+    if args.pr is None:
+        pr = pr_for_branch(client, current_branch(args.root))
+    else:
+        pr = client.pull(args.pr)
+    note = find_review_comment(client, pr.number, args.comment)
+    client.create_review(
+        pr.number, note.commit_id or pr.head_sha, [note.reply(reply_body(args.body))]
+    )
+    print(f"replied to comment {note.id} at {note.path}:{note.line} on #{pr.number}")
+    return 0
 
 
 def cmd_pr_create(client: Client, args: argparse.Namespace, now: datetime) -> int:
@@ -555,6 +606,13 @@ def parser() -> argparse.ArgumentParser:
     pr_view.add_argument("-c", "--comments", action="store_true", help="Also print comments")
     pr_view.add_argument("--root", type=Path, default=Path.cwd(), help=argparse.SUPPRESS)
     pr_view.set_defaults(handler=cmd_pr_view)
+
+    reply = pr.add_parser("reply", help="Reply to a review comment, prefixed with 'Claude: '")
+    reply.add_argument("comment", type=int, help="Review comment ID from pr view --comments")
+    reply.add_argument("body")
+    reply.add_argument("-p", "--pr", type=int, help="Default: the current branch's open PR")
+    reply.add_argument("--root", type=Path, default=Path.cwd(), help=argparse.SUPPRESS)
+    reply.set_defaults(handler=cmd_pr_reply)
     return top
 
 
