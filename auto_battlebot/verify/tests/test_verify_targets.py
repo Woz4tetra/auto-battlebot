@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from auto_battlebot.paths import REPO_ROOT
 from auto_battlebot.verify import cli, suites
 from auto_battlebot.verify.selection import Scope, Selection, everything
 
@@ -163,3 +164,43 @@ def test_tail_of_a_passing_style_log_has_no_failed_lines(tmp_path: Path) -> None
     log = tmp_path / "x.log"
     log.write_text("a\nb\nc")
     assert suites.tail(log, lines=2) == "b\nc"
+
+
+def test_every_planned_group_has_a_group_name_and_a_ci_step(tmp_path: Path) -> None:
+    planned = {
+        suites.group_slug(name)
+        for target in suites.TARGETS
+        for name in names(suites.plan(tmp_path, everything(), target=target, nightly=True))
+    }
+    planned |= {
+        suites.group_slug(suites.playback_group(tmp_path, t).name) for t in ("lockstep", "realtime")
+    }
+    assert planned | {"lint"} == set(suites.GROUPS)
+    workflow = (REPO_ROOT / ".forgejo" / "workflows" / "verify.yml").read_text()
+    for name in suites.GROUPS:
+        assert f"--stream --group {name}\n" in workflow
+
+
+def test_only_group_picks_one_group_and_lint_picks_the_before_steps(tmp_path: Path) -> None:
+    lint = suites.Step("lint", ["true"], tmp_path)
+    jetson = cli.restrict(everything(), suites.TARGET_SUITES["jetson"])
+    groups = suites.plan(tmp_path, jetson, target="jetson", nightly=True)
+    assert suites.only_group([lint], groups, "lint") == ([lint], [])
+    before, picked = suites.only_group([lint], groups, "gtest-asan")
+    assert before == [] and names(picked) == ["gtest asan"]
+    assert suites.only_group([lint], groups, "web") == ([], [])
+
+
+def test_stream_echoes_output_and_still_logs_it(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "order"
+    slow = suites.Group(
+        "slow",
+        [suites.Step("a", ["sh", "-c", f"sleep 0.3; echo a >> {out}; echo hello"], tmp_path)],
+    )
+    quick = suites.Group("quick", [suites.Step("b", ["sh", "-c", f"echo b >> {out}"], tmp_path)])
+    results = suites.run([slow, quick], tmp_path / "logs", stream=True)
+    assert out.read_text().split() == ["a", "b"]
+    assert "hello" in capfd.readouterr().out
+    assert "hello" in results[0].log.read_text()

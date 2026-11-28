@@ -1,0 +1,171 @@
+# CI
+
+Forgejo on genericservername holds every PR, review and CI run. GitHub is a public mirror with no
+runner. Forgejo is not kept highly available: when it is down, work stays on a local branch and
+pushes when it is back.
+
+Topology diagram: `docs/diagrams/forgejo_ci_topology.svg`.
+
+## Machines
+
+| Box | Role | Access |
+| --- | --- | --- |
+| genericservername | Forgejo 17 (`home-apps-forgejo`), `github-sync` | `ssh genericservername`; compose project in `~/home-app` |
+| auto-battlebot-compute-1 | `jetson` runner, user `ci` | `ssh -i ~/.ssh/auto-battlebot-compute-1 ben@auto-battlebot-compute-1` |
+| megamind | `x86` runner, user `ci` | |
+
+- Forgejo: `https://genericservername.tail291fd.ts.net/forgejo/`, repo `beb/auto-battlebot`. SSH
+  on the tailnet IP only, `100.97.149.90:2222`. Pinned to the 17 major.
+- Runners: forgejo-runner 13.2.2, host mode (`jetson:host`, `x86:host`), `capacity: 1`, 90 min
+  timeout. Unit: `ci/forgejo-runner.service`; megamind adds `ci/forgejo-runner-x86-limits.conf`
+  (`CPUQuota=1600%`, `MemoryMax=32G`, `IOWeight=10`).
+- compute-1: JetPack 6.2.1 (R36.4.4), CUDA 12.6, TensorRT 10.3, ZED SDK 5.2.3. `ci` is in the
+  `zed` group (`/usr/local/zed` is `ben:zed 0770`).
+- Runner v13 has no `register`: Site administration > Actions > Runners > Create new runner gives
+  a UUID and token for `~ci/runner/config.yml`.
+
+## Remotes and PRs
+
+```bash
+git remote -v   # origin = forgejo:beb/auto-battlebot.git (fetch, push); github = fetch only, push DISABLED
+python -m auto_battlebot.ci.forge pr create          # PR from the current branch into main
+python -m auto_battlebot.ci.forge pr view --comments # current branch's PR, with review comments
+python -m auto_battlebot.ci.forge pr list
+python -m auto_battlebot.ci.forge run list
+python -m auto_battlebot.ci.forge run view [N|URL] --log-failed
+python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure, 2 pending, 3 unreachable or dirty
+```
+
+- `forge` and `status` read `~/.config/auto-battlebot/forgejo.toml` (url, repo) and
+  `~/.config/auto-battlebot/forgejo_token` (a `write:repository` token).
+- `main` protection: no direct pushes, PR required, required checks `push / verify jetson (push)`
+  and `push / verify x86 (push)`. Merged head branches are deleted by default.
+- `scripts/deploy_to_jetson.sh` runs `ci.status HEAD` (5 s timeout, 15 s cap) before rsync and
+  prints one `WARNING:` line on anything but success. It never refuses.
+
+## Workflows
+
+| File | Trigger | Jobs |
+| --- | --- | --- |
+| `.forgejo/workflows/push.yml` | every branch push | `verify jetson`: `--fast --target jetson`; `verify x86`: `--fast --target x86` |
+| `.forgejo/workflows/nightly.yml` | 03:00 UTC, `workflow_dispatch` | `verify jetson`: `--nightly --playback --target jetson`; `verify x86`: `--nightly --target x86` |
+| `.forgejo/workflows/verify.yml` | `workflow_call` | checkout, `ci/link_data.sh`, on the Jetson `ci_clips check` and `ci/build_engines.sh`, then one `scripts/verify <args> --stream --group <name>` step per group, gated on `runs-on` and `--nightly` |
+
+- Checkout is plain `git fetch --depth=1` with `github.token`. `actions/checkout` drops the
+  `/forgejo/` sub-path and gets "repository not found".
+- `verify.yml` names its job `verify ${{ inputs.runs-on }}`; Forgejo otherwise names a repeated
+  expanded job `verify-1` in arbitrary order. The caller jobs `jetson` and `x86` are placeholders.
+- Nightly runs only when `main` moved: the `changed` job compares `github.sha` with
+  `~ci/ci-data/nightly_last_sha`, and `record` writes it after both jobs, pass or fail.
+  `workflow_dispatch` always runs. Forgejo runs `schedule` only from the default branch, so a
+  nightly change takes effect after it merges.
+- `ci/link_data.sh` links `~ci/venv`, `~ci/ci-data/{svo,models,third_party/foxglove}` into the
+  checkout, re-points the venv's editable install at it (`pip install -e . --no-deps`), and runs
+  `npm ci --prefix web` with a cache in `~ci/ci-data/npm`. Rebuild `~ci/venv` with
+  `scripts/setup_python.sh` when `pyproject.toml` changes.
+
+## What each run tests
+
+| Suite | push, `jetson` | push, `x86` | nightly, `jetson` | nightly, `x86` |
+| --- | --- | --- | --- | --- |
+| gtest, debug build in `build-test/` | yes | | yes | |
+| pytest | `-m "jetson and not slow and not gpu"` | `-m "not slow and not gpu"` | `-m jetson` | all, or `-m "not gpu"` while the GPU is busy |
+| pytest `training/synthetic` (Python 3.11) | | yes | | yes |
+| firmware native (`pio test -e native`) | | yes | | yes |
+| web check and vitest | | yes | | yes |
+| lint (`scripts/lint --dry-run --strict` plus) | `--only=protocol`, after the gtest build | `--skip=protocol --quick` | `--only=protocol`, after the gtest build | `--skip=protocol --skip=clang-tidy` |
+| playback lockstep (`--playback`) | | | yes | |
+| playback real time | | | yes | |
+| release build of every target in `build/` | | | yes | |
+| gtest under ASan in `build-asan/` | | | yes | |
+
+- Suites per target: `suites.TARGET_SUITES`. The Jetson runs its groups one after another (16 GB);
+  megamind runs them in parallel.
+- `jetson` marker: also run on the Jetson; megamind runs those tests too. `gpu` marker: needs a
+  CUDA device beyond a smoke check, push skips it. The GPU check is
+  `gpu_queue.gpu_busy_processes`, so a training run defers gpu tests to a later nightly.
+- `--nightly` without `--target` exits 2. `--strict` fails a step on a missing lint tool.
+- `--playback` configures `build/` as a release build when `build/Makefile` is missing.
+
+## CI data on the Jetson
+
+```
+~ci/ci-data/
+  svo/                             the three clip recordings (2026-05-02 T10-06-06, T11-45-08, T14-12-27), 2.44 GB
+  models/                          ONNX and checkpoints, no x86 engines
+  engines/<sha256 prefix>_trt<v>/  engines built on this box, plus timing_<trt version>.cache
+  ccache/  npm/  third_party/foxglove/
+  nightly_last_sha
+```
+
+- `python -m auto_battlebot.verify.ci_clips write` hashes every clip and engine source into
+  `auto_battlebot/verify/ci_clips.json`; `check` compares `data/` against it (hash cache in
+  `~/.cache/auto_battlebot/ci_clips_hashes.json`, keyed on size and mtime); `sync <host>` rsyncs
+  each file into `/home/ci/ci-data/` as `ci`.
+- `ci/build_engines.sh` (`auto_battlebot.verify.ci_engines build`) builds each `aarch64_sm87`
+  engine the clip profiles name on a cache miss and symlinks the name the config expects to the
+  cached engine. Engines are never copied between boxes. `ci_engines list --tag aarch64_sm87`
+  prints the mapping.
+- Playback baselines live in `auto_battlebot/verify/playback_baselines.json`, one entry per
+  machine class (`python -m auto_battlebot.verify.playback machine`). Record them on the box that
+  runs them, in a `ci` checkout of the commit, with the runner stopped so no job moves the
+  real-time bounds:
+  ```bash
+  venv/bin/python -m auto_battlebot.verify.playback baseline --tier lockstep
+  venv/bin/python -m auto_battlebot.verify.playback baseline --tier realtime
+  ```
+
+## Runner isolation
+
+Jobs run any pushed code, so `ci` reaches Forgejo and the public internet and nothing else.
+
+- `/etc/nftables.d/ci_egress.nft`: table `inet ci_egress`, output chain, `meta skuid != "ci"
+  accept`, `lo` accept, `100.97.149.90 tcp 443` accept, then `drop` for RFC 1918, link-local,
+  `100.64.0.0/10`, `fc00::/7` and `fe80::/10`. Load with `nft -f` on that file; never restart
+  `nftables.service`, whose `flush ruleset` drops the tailscaled and Docker rules. Create `ci`
+  before loading, since nft resolves `skuid` at load.
+- L4T 5.15 lacks `CONFIG_NFT_REJECT`, so the rules `drop`: a blocked connection times out
+  (`curl -m 5` exits 28).
+- compute-1 is tagged `tag:ci`; the tailnet grant lets `tag:ci` reach only
+  `genericservername:443`. megamind has no tag (it would drop my own access), so only nftables
+  confines it there.
+- megamind: `ci-egress.service` (oneshot, before `forgejo-runner.service`) loads the table;
+  `/etc/hosts` maps `genericservername.tail291fd.ts.net` to `100.97.149.90` (no MagicDNS); build
+  `~ci/venv` with `PATH`, `CUDA_ROOT` and `CPATH` at `/usr/local/cuda` or pycuda fails on
+  `cuda.h`.
+- HIL never runs in CI: the CI Jetson has no route to the robot network and HIL needs someone
+  driving the robot. It stays a dev-box command.
+
+## GitHub mirror
+
+`github-sync` (`home-apps-github-sync`) runs `auto_battlebot/ci/github_sync.py`:
+
+- Mirrors every Forgejo branch except `ci/*`, plus new tags, to GitHub with a deploy key.
+  Workflows that push a branch must name it `ci/<name>`.
+- Triggers: the Forgejo webhook to `http://github-sync:8080/hook` (push, create, delete, pull
+  request; HMAC `X-Forgejo-Signature`), on start, every 10 min, and 30 s after a failed run.
+- `main` never force-pushes: a diverged GitHub `main` logs `error main` every run until Forgejo
+  catches up. Other branches push with `--force-with-lease`. It deletes only GitHub branches it
+  recorded in `/data/sync_state.json`; GitHub-only branches (`amro/playback`) stay.
+- No GitHub ruleset. The only way left to diverge is GitHub's web UI; don't edit or merge there.
+- Files in `~/home-app/github-sync/`: `sync.env` (`FORGEJO_TOKEN` read-only, `WEBHOOK_SECRET`),
+  `github_deploy_key`, `Dockerfile` (copy of `ci/github_sync.Dockerfile`), `github_sync.py`,
+  `data/`. Deploy a change:
+  ```bash
+  scp auto_battlebot/ci/github_sync.py genericservername:home-app/github-sync/github_sync.py
+  ssh genericservername 'cd ~/home-app && docker compose up -d --build github-sync'
+  ssh genericservername 'docker logs home-apps-github-sync'
+  ```
+- Fork PRs on GitHub: read the whole diff first (`.forgejo/workflows/`, `scripts/`, `install/`,
+  CMake, `conftest.py`), then `git fetch github pull/<N>/head:pr-<N>`, push it to `origin`, and
+  open a Forgejo PR. GitHub marks the fork PR merged once `main` syncs.
+
+## Forgejo setup
+
+- Compose env beyond the defaults: SQLite, `ROOT_URL` with `/forgejo/`, `SSH_DOMAIN` and
+  `SSH_PORT=2222`, `DISABLE_REGISTRATION`, `REQUIRE_SIGNIN_VIEW`, `actions ENABLED`,
+  `DEFAULT_PRIVATE=private`, `webhook ALLOWED_HOST_LIST=github-sync`. Data in
+  `~/home-app/forgejo/data`, no backup: the dev box and GitHub hold the code.
+- Caddy: `redir /forgejo /forgejo/ 301` and `handle_path /forgejo/*` to `forgejo:3000` with
+  `flush_interval -1` (live logs) and a 200 MB body limit.
+- Forgejo has its own login; the home-apps passcode does not cover it.

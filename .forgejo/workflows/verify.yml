@@ -28,6 +28,7 @@ jobs:
             fetch -q --depth=1 "$SERVER/$REPO.git" "$SHA"
           git checkout -q --detach FETCH_HEAD
       - name: link data
+        id: link
         run: ci/link_data.sh
       - name: check clips
         if: ${{ inputs.jetson-data }}
@@ -35,5 +36,33 @@ jobs:
       - name: build engines
         if: ${{ inputs.jetson-data }}
         run: ci/build_engines.sh
-      - name: verify ${{ inputs.args }}
-        run: scripts/verify ${{ inputs.args }}
+      - name: lint
+        if: ${{ !cancelled() && steps.link.outcome == 'success' && inputs.runs-on == 'x86' }}
+        run: scripts/verify ${{ inputs.args }} --stream --group lint
+      - name: gtest
+        if: ${{ !cancelled() && steps.link.outcome == 'success' && inputs.runs-on == 'jetson' }}
+        run: scripts/verify ${{ inputs.args }} --stream --group gtest
+      - name: pytest
+        if: ${{ !cancelled() && steps.link.outcome == 'success' }}
+        run: scripts/verify ${{ inputs.args }} --stream --group pytest
+      - name: synthetic
+        if: ${{ !cancelled() && steps.link.outcome == 'success' && inputs.runs-on == 'x86' }}
+        run: scripts/verify ${{ inputs.args }} --stream --group synthetic
+      - name: firmware
+        if: ${{ !cancelled() && steps.link.outcome == 'success' && inputs.runs-on == 'x86' }}
+        run: scripts/verify ${{ inputs.args }} --stream --group firmware
+      - name: web
+        if: ${{ !cancelled() && steps.link.outcome == 'success' && inputs.runs-on == 'x86' }}
+        run: scripts/verify ${{ inputs.args }} --stream --group web
+      - name: release
+        if: ${{ !cancelled() && steps.link.outcome == 'success' && inputs.runs-on == 'jetson' && contains(inputs.args, '--nightly') }}
+        run: scripts/verify ${{ inputs.args }} --stream --group release
+      - name: gtest asan
+        if: ${{ !cancelled() && steps.link.outcome == 'success' && inputs.runs-on == 'jetson' && contains(inputs.args, '--nightly') }}
+        run: scripts/verify ${{ inputs.args }} --stream --group gtest-asan
+      - name: playback lockstep
+        if: ${{ !cancelled() && steps.link.outcome == 'success' && contains(inputs.args, '--playback') }}
+        run: scripts/verify ${{ inputs.args }} --stream --group playback-lockstep
+      - name: playback realtime
+        if: ${{ !cancelled() && steps.link.outcome == 'success' && inputs.runs-on == 'jetson' && contains(inputs.args, '--nightly') }}
+        run: scripts/verify ${{ inputs.args }} --stream --group playback-realtime
