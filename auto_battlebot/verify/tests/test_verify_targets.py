@@ -56,6 +56,9 @@ def test_jetson_nightly_adds_release_and_asan_builds(tmp_path: Path) -> None:
     asan = suites.asan_group(tmp_path, everything())
     assert "-DAUTO_BATTLEBOT_SANITIZER=address" in asan.steps[0].command
     assert str(tmp_path / "build-asan") in asan.steps[0].command
+    run = asan.steps[-1]
+    assert run.env["LSAN_OPTIONS"] == f"suppressions={tmp_path / 'lsan.supp'}"
+    assert "protect_shadow_gap=0" in run.env["ASAN_OPTIONS"]
 
 
 def test_lint_applies_locally_checks_on_x86_and_skips_on_jetson(tmp_path: Path) -> None:
