@@ -3,7 +3,8 @@
 Autonomous aim-assist and control system for NHRL combat robot competitions. Runs on a Jetson Orin NX (JetPack 7.2) with a ZED 2i camera. End-to-end latency target: under 60ms. Recordings, keypoint corpora, and eval ground truth are tied to ZED SVO replay.
 
 Area rules load when a session reads files there: `auto_battlebot/` (Python layout), `src/` and
-`include/` (C++), `training/` (GPU queue), `firmware/`, `tools/`, `docs/` (full writing rules).
+`include/` (C++), `training/` (GPU queue), `firmware/`, `tools/`, `ci/` (Forgejo, runners,
+mirror), `docs/` (full writing rules).
 
 ## Build
 
@@ -98,8 +99,8 @@ Run `scripts/verify --changed <paths>` over the files you changed before reporti
 
 `scripts/git-hooks/pre-push` runs `scripts/lint --dry-run` (about 30 s) and refuses the push on a
 failure. Run `scripts/lint` to apply the fixes, commit, and push again. `git push --no-verify`
-skips it; use that only when the user asks. Review happens on the Forgejo PR
-(`docs/plans/forgejo_ci_plan.md`).
+skips it; use that only when the user asks. Review happens on the Forgejo PR. CI, forge and
+mirror details: `ci/CLAUDE.md`.
 
 After a push the user asked for, run `python -m auto_battlebot.ci.status --wait HEAD` and report
 the result with the run URL. A red run reopens the task. Push only when asked.

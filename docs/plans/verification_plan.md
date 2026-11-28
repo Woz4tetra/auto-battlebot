@@ -426,7 +426,7 @@ exact `scripts/verify --only <ids>` command.
 
 The repo is public, so no runner is attached to GitHub. A tailnet-only forge holds PRs and CI,
 and GitHub mirrors it (Q54).
-Build plan, diagrams and UI mockups: `docs/plans/forgejo_ci_plan.md`.
+How CI works now: `ci/CLAUDE.md`. What is left: `docs/plans/forgejo_ci_plan.md`.
 
 **Forge.** Forgejo as a home-apps service on genericservername:
 
@@ -453,7 +453,7 @@ unrelated and left alone.
 - `forgejo-runner` in host mode as a dedicated unprivileged `ci` user: fresh checkout per job, no
   sudo, no secrets, no route to the dashboard cable network (10.42.42.0/24)
 - A second runner on megamind (`x86:host`) takes every suite that does not need the Jetson
-  (Q53, `docs/plans/forgejo_ci_plan.md` "CI split")
+  (Q53, `ci/CLAUDE.md` "What each run tests")
 
 **Data.** CI clips are stored on the Jetson's disk, synced once from the dev box, and checked
 against a content-hashed `ci_clips` manifest at job start. Engines are built on the Jetson's own
