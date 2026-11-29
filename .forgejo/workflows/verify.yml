@@ -72,3 +72,8 @@ jobs:
       - name: metrics post
         if: ${{ !cancelled() && steps.link.outcome == 'success' && inputs.runs-on == 'jetson' && contains(inputs.args, '--nightly') }}
         run: venv/bin/python -m auto_battlebot.verify.playback post
+      - name: record nightly sha
+        if: ${{ always() && inputs.runs-on == 'jetson' && contains(inputs.args, '--nightly') }}
+        env:
+          SHA: ${{ github.sha }}
+        run: echo "$SHA" > ~/ci-data/nightly_last_sha
