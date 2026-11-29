@@ -36,14 +36,14 @@ def test_first_nightly_runs_only_the_determinism_check() -> None:
     assert outcome.problems == []
     assert outcome.notes[-1] == "clip: no previous run stored; gated on its own two runs only"
     assert outcome.max_robot_move_um == pytest.approx(4.0)
-    assert outcome.to_doc()["gate"] == "pass"
+    assert outcome.entry().gate == "pass"
 
 
 def test_two_runs_that_disagree_fail_the_clip() -> None:
     first = digest({"/a": "1"})
     outcome = playback.gate_nightly("clip", first, digest({"/a": "2"}), None, None)
     assert outcome.problems[0] == "clip: its two runs disagree"
-    assert outcome.to_doc()["gate"] == "fail"
+    assert outcome.entry().gate == "fail"
 
 
 def test_a_metric_past_tolerance_of_the_previous_nightly_fails() -> None:
@@ -63,7 +63,7 @@ def test_a_change_inside_tolerance_passes_and_lists_the_differing_topics() -> No
         "clip", got, got, nightly("aaaaaaaa", digest({"/a": "1"})), None
     )
     assert outcome.problems == []
-    assert outcome.to_doc()["differing_topics"] == ["/a"]
+    assert outcome.entry().differing_topics == ["/a"]
 
 
 def test_slow_drift_trips_the_seven_back_gate() -> None:
@@ -146,11 +146,11 @@ def test_nightly_check_gates_on_the_reference_writes_a_new_one_and_a_clip_report
         ("aaaaaaaa", 1),
         ("eeeeeeee99", 61),
     ]
-    report = json.loads((run_dir / metrics_report.CLIPS_REPORT).read_text())
-    assert report["reference"] == {"previous": "aaaaaaaa", "seven_back": None}
-    assert report["tolerances"] == playback.CROSS_CLASS_TOLERANCE
-    (entry,) = report["clips"]
-    assert (entry["gate"], entry["differing_topics"]) == ("fail", ["/a"])
+    report = metrics_report.ClipReport.read(run_dir)
+    assert report.reference == metrics_report.Reference("aaaaaaaa", None)
+    assert report.tolerances == playback.CROSS_CLASS_TOLERANCE
+    (entry,) = report.clips
+    assert (entry.gate, entry.differing_topics) == ("fail", ["/a"])
 
 
 def test_a_clip_whose_app_fails_still_reports(
@@ -166,9 +166,9 @@ def test_a_clip_whose_app_fails_still_reports(
 
     monkeypatch.setattr(playback, "replay", crash)
     assert playback.check("lockstep", reference_dir=tmp_path / "last") == 1
-    (entry,) = json.loads((run_dir / metrics_report.CLIPS_REPORT).read_text())["clips"]
-    assert entry["problems"] == ["clip: app exited 139 with 0 MCAPs"]
-    assert entry["metrics"] == {}
+    (entry,) = metrics_report.ClipReport.read(run_dir).clips
+    assert entry.problems == ["clip: app exited 139 with 0 MCAPs"]
+    assert entry.metrics == {}
     assert playback.load_nightlies(playback.nightly_file("m", tmp_path / "last"))[0].clips == {}
 
 
@@ -179,13 +179,17 @@ def test_nightly_verify_passes_nightly_to_the_lockstep_check_only(tmp_path: Path
     assert "--nightly" not in realtime
 
 
+def entry(tier: str) -> metrics_report.ClipEntry:
+    return metrics_report.ClipEntry("sphinx", tier, {"frames": 1800.0}, [], [], None, "pass", [])
+
+
 def clip_report(run_dir: Path, tier: str, started_at: str, machine: str = "m") -> Path:
     run_dir.mkdir(parents=True)
-    clips = [{"clip": "sphinx", "tier": tier, "metrics": {"frames": 1800.0}, "gate": "pass"}]
-    reference = {"previous": "aaaaaaaa", "seven_back": None} if tier == "lockstep" else None
-    return metrics_report.write_clip_report(
-        run_dir, tier, machine, started_at, {"frames": 1.0}, clips, reference
+    reference = metrics_report.Reference("aaaaaaaa", None) if tier == "lockstep" else None
+    report = metrics_report.ClipReport(
+        tier, machine, started_at, {"frames": 1.0}, reference, [entry(tier)]
     )
+    return report.write(run_dir)
 
 
 def test_report_joins_the_tier_runs_into_one_document(tmp_path: Path) -> None:
@@ -197,14 +201,11 @@ def test_report_joins_the_tier_runs_into_one_document(tmp_path: Path) -> None:
         "2026-11-29T03-10-00_lockstep",
         "2026-11-29T03-30-00_realtime",
     ]
-    doc = metrics_report.build_report(run_dirs, "nightly", "nightly", "abc", 61)
-    assert doc["started_at"] == "2026-11-29T03:10:00Z"
-    assert doc["reference"] == {"previous": "aaaaaaaa", "seven_back": None}
-    assert [(c["clip"], c["tier"]) for c in doc["clips"]] == [
-        ("sphinx", "lockstep"),
-        ("sphinx", "realtime"),
-    ]
-    row = metrics_report.report_row(doc)
+    report = metrics_report.build_report(run_dirs, "nightly", "nightly", "abc", 61)
+    assert report.started_at == "2026-11-29T03:10:00Z"
+    assert report.reference == metrics_report.Reference("aaaaaaaa", None)
+    assert report.clips == [entry("lockstep"), entry("realtime")]
+    row = report.row()
     assert {key: row[key] for key in metrics_report.COLUMNS} == {
         "kind": "nightly",
         "side": "nightly",
@@ -215,7 +216,8 @@ def test_report_joins_the_tier_runs_into_one_document(tmp_path: Path) -> None:
         "machine_class": "m",
         "started_at": "2026-11-29T03:10:00Z",
     }
-    assert row["doc"] is doc
+    assert row["doc"] == report.to_json()
+    assert metrics_report.Report.from_json(row["doc"]) == report
 
 
 def test_report_refuses_runs_from_two_machine_classes(tmp_path: Path) -> None:
@@ -226,8 +228,10 @@ def test_report_refuses_runs_from_two_machine_classes(tmp_path: Path) -> None:
 
 
 def spooled(spool: Path, started_at: str) -> Path:
-    doc = {"started_at": started_at, "forgejo_run": 1, "machine_class": "m", "side": "nightly"}
-    return metrics_report.spool({**{c: None for c in metrics_report.COLUMNS}, **doc}, spool)
+    report = metrics_report.Report(
+        "nightly", "nightly", "abc", None, None, 1, "m", started_at, {}, None, [entry("lockstep")]
+    )
+    return metrics_report.spool(report, spool)
 
 
 def test_post_sends_the_backlog_oldest_first_and_stops_when_unreachable(tmp_path: Path) -> None:
@@ -363,8 +367,8 @@ def test_a_missing_binary_is_a_clip_problem_not_a_crash(
 
     monkeypatch.setattr(playback, "replay", missing)
     assert playback.check("lockstep", reference_dir=tmp_path / "ref") == 1
-    (entry,) = json.loads((run_dir / metrics_report.CLIPS_REPORT).read_text())["clips"]
-    assert entry["gate"] == "fail" and "No such file" in entry["problems"][0]
+    (entry,) = metrics_report.ClipReport.read(run_dir).clips
+    assert entry.gate == "fail" and "No such file" in entry.problems[0]
 
 
 def test_the_sha_of_another_checkout_ignores_github_sha(
@@ -397,3 +401,13 @@ def test_the_sha_of_another_checkout_ignores_github_sha(
 def test_one_run_with_nothing_stored_says_it_gated_nothing() -> None:
     outcome = playback.gate_nightly("clip", digest({"/a": "1"}), None, None, None)
     assert outcome.notes == ["clip: no previous run stored; nothing to gate on"]
+
+
+def test_an_unreadable_spooled_document_is_rejected_without_a_request(tmp_path: Path) -> None:
+    (tmp_path / "2026-11-29_broken.json").write_text('{"kind": "nightly"}')
+
+    def sender(request: metrics_report.urllib.request.Request) -> metrics_report.Response:
+        raise AssertionError("sent a document that does not parse")
+
+    result = metrics_report.post_spool("t", tmp_path, "https://api", sender)
+    assert result.rejected == [tmp_path / "rejected" / "2026-11-29_broken.json"]

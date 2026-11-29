@@ -854,17 +854,17 @@ class ClipOutcome:
     differing_topics: list[str] = field(default_factory=list)
     max_robot_move_um: float | None = None
 
-    def to_doc(self) -> dict[str, Any]:
-        return {
-            "clip": self.clip,
-            "tier": self.tier,
-            "metrics": self.digest.metrics if self.digest else {},
-            "red_checks": self.digest.red_checks if self.digest else [],
-            "differing_topics": self.differing_topics,
-            "max_robot_move_um": self.max_robot_move_um,
-            "gate": "fail" if self.problems else "pass",
-            "problems": self.problems,
-        }
+    def entry(self) -> metrics_report.ClipEntry:
+        return metrics_report.ClipEntry(
+            clip=self.clip,
+            tier=self.tier,
+            metrics=dict(self.digest.metrics) if self.digest else {},
+            red_checks=list(self.digest.red_checks) if self.digest else [],
+            differing_topics=self.differing_topics,
+            max_robot_move_um=self.max_robot_move_um,
+            gate="fail" if self.problems else "pass",
+            problems=self.problems,
+        )
 
 
 def gate_nightly(
@@ -978,19 +978,18 @@ def check(
     (run_dir / "results.json").write_text(json.dumps(results, indent=2, sort_keys=True) + "\n")
     reference = None
     if history is not None:
-        reference = {
-            "previous": history[-1].sha if history else None,
-            "seven_back": history[-SEVEN_BACK].sha if len(history) >= SEVEN_BACK else None,
-        }
-    metrics_report.write_clip_report(
-        run_dir,
-        tier,
-        machine,
-        started_at,
-        CROSS_CLASS_TOLERANCE,
-        [outcome.to_doc() for outcome in outcomes],
-        reference,
-    )
+        reference = metrics_report.Reference(
+            previous=history[-1].sha if history else None,
+            seven_back=history[-SEVEN_BACK].sha if len(history) >= SEVEN_BACK else None,
+        )
+    metrics_report.ClipReport(
+        tier=tier,
+        machine_class=machine,
+        started_at=started_at,
+        tolerances=dict(CROSS_CLASS_TOLERANCE),
+        reference=reference,
+        clips=[outcome.entry() for outcome in outcomes],
+    ).write(run_dir)
     if history is not None:
         digests = {o.clip: o.digest.lockstep_baseline() for o in outcomes if o.digest is not None}
         sha = metrics_report.current_sha(app_root)
@@ -1103,7 +1102,7 @@ def report(args: argparse.Namespace) -> int:
         print(f"no run directory with a {metrics_report.CLIPS_REPORT} in {RUNS_DIR}")
         return 1
     side = args.side or ("nightly" if args.kind == "nightly" else "head")
-    doc = metrics_report.build_report(
+    built = metrics_report.build_report(
         run_dirs,
         args.kind,
         side,
@@ -1112,15 +1111,12 @@ def report(args: argparse.Namespace) -> int:
         args.base_sha,
         args.pr,
     )
-    paths = []
-    if args.out:
-        args.out.write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n")
-        paths.append(args.out)
+    paths = [built.write(args.out)] if args.out else []
     if args.spool or not args.out:
-        paths.append(metrics_report.spool(doc))
-    gates = ", ".join(f"{c['clip']} {c['tier']} {c['gate']}" for c in doc["clips"])
+        paths.append(metrics_report.spool(built))
+    gates = ", ".join(f"{c.clip} {c.tier} {c.gate}" for c in built.clips)
     where = ", ".join(str(path) for path in paths)
-    print(f"report {doc['kind']}/{doc['side']} {doc['sha'][:8]} -> {where}: {gates}")
+    print(f"report {built.kind}/{built.side} {built.sha[:8]} -> {where}: {gates}")
     return 0
 
 
@@ -1132,7 +1128,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.action == "report":
         return report(args)
     if args.action == "comment":
-        base, head = (json.loads(path.read_text()) for path in (args.base, args.head))
+        base, head = (metrics_report.Report.read(path) for path in (args.base, args.head))
         forge = compare_comment.forge_from_env()
         print(f"commented on PR {args.pr}: {compare_comment.post(args.pr, base, head, forge)}")
         return 0

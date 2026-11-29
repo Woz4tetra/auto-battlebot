@@ -2,30 +2,27 @@
 
 from __future__ import annotations
 
-from typing import Any
+import pytest
 
 from auto_battlebot.verify import compare_comment
+from auto_battlebot.verify.metrics_report import ClipEntry, Report
 
 
 def side(
-    sha: str, coverage: float, red: list[str], gate: str = "pass", **extra: Any
-) -> dict[str, Any]:
-    clip = {
-        "clip": "sphinx",
-        "tier": "lockstep",
-        "metrics": {"opponent_coverage": coverage, "our_jumps_per_min": 9.0},
-        "red_checks": red,
-        "differing_topics": extra.get("topics", []),
-        "gate": gate,
-        "problems": [],
-    }
-    return {
-        "sha": sha,
-        "machine_class": "m",
-        "forgejo_run": 70,
-        "tolerances": {"opponent_coverage": 0.05, "our_jumps_per_min": 2.0},
-        "clips": [clip],
-    }
+    sha: str, coverage: float, red: list[str], gate: str = "pass", topics: list[str] | None = None
+) -> Report:
+    clip = ClipEntry(
+        clip="sphinx",
+        tier="lockstep",
+        metrics={"opponent_coverage": coverage, "our_jumps_per_min": 9.0},
+        red_checks=red,
+        differing_topics=topics or [],
+        max_robot_move_um=None,
+        gate=gate,
+        problems=[],
+    )
+    tolerances = {"opponent_coverage": 0.05, "our_jumps_per_min": 2.0}
+    return Report("compare", "head", sha, None, 15, 70, "m", "t", tolerances, None, [clip])
 
 
 def test_the_comment_tables_deltas_and_flags_the_ones_over_tolerance() -> None:
@@ -44,14 +41,15 @@ def test_the_comment_tables_deltas_and_flags_the_ones_over_tolerance() -> None:
 
 def test_a_side_without_results_is_named_instead_of_tabled() -> None:
     base = side("aaaaaaaa", 0.8, [])
-    base["clips"][0] |= {"metrics": {}, "problems": ["sphinx: app exited 139 with 0 MCAPs"]}
+    base.clips[0].metrics = {}
+    base.clips[0].problems = ["sphinx: app exited 139 with 0 MCAPs"]
     text = compare_comment.body(base, side("bbbbbbbb", 0.8, []))
     assert "- `sphinx`: no base result: sphinx: app exited 139 with 0 MCAPs" in text
     assert "| sphinx |" not in text
     assert text.rstrip().endswith("Inside the nightly gate.")
 
 
-def test_the_workflow_token_wins_over_the_config_file(monkeypatch: Any) -> None:
+def test_the_workflow_token_wins_over_the_config_file(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GITHUB_SERVER_URL", "https://h/forgejo/")
     monkeypatch.setenv("GITHUB_REPOSITORY", "beb/auto-battlebot")
     monkeypatch.setenv("FORGEJO_TOKEN", "t")

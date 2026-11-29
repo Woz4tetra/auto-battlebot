@@ -3,65 +3,66 @@
 from __future__ import annotations
 
 import os
-from typing import Any
 
 from auto_battlebot.ci.forge import CREATE_ISSUE_COMMENT, Client
 from auto_battlebot.ci.status import Forge, load_forge
+from auto_battlebot.verify.metrics_report import ClipEntry, Report
 
 HEADING = "Playback compare"
 
 
-def clips_by_name(doc: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    return {clip["clip"]: clip for clip in doc["clips"] if clip["tier"] == "lockstep"}
+def clips_by_name(report: Report) -> dict[str, ClipEntry]:
+    return {clip.clip: clip for clip in report.clips if clip.tier == "lockstep"}
 
 
-def metric_rows(
-    base: dict[str, Any], head: dict[str, Any], tolerances: dict[str, float]
-) -> list[str]:
+def metric_rows(base: ClipEntry, head: ClipEntry, tolerances: dict[str, float]) -> list[str]:
     rows = []
     for metric, tolerance in tolerances.items():
-        before, after = base["metrics"].get(metric), head["metrics"].get(metric)
+        before, after = base.metrics.get(metric), head.metrics.get(metric)
         if before is None or after is None:
             continue
         delta = after - before
         flag = " **over**" if abs(delta) > tolerance else ""
         rows.append(
-            f"| {head['clip']} | `{metric}` | {before:.4f} | {after:.4f} | {delta:+.4f}{flag}"
+            f"| {head.clip} | `{metric}` | {before:.4f} | {after:.4f} | {delta:+.4f}{flag}"
             f" | {tolerance} |"
         )
     return rows
 
 
-def body(base_doc: dict[str, Any], head_doc: dict[str, Any], run_url: str | None = None) -> str:
+def clip_details(name: str, base: ClipEntry | None, head: ClipEntry) -> list[str]:
+    if base is None:
+        return [f"- `{name}`: no base result: missing"]
+    if not base.metrics:
+        return [f"- `{name}`: no base result: {'; '.join(base.problems)}"]
+    if not head.metrics:
+        return [f"- `{name}`: no head result: {'; '.join(head.problems)}"]
+    topics = ", ".join(f"`{topic}`" for topic in head.differing_topics) or "none"
+    details = [f"- `{name}` differing topics: {topics}"]
+    new_red = sorted(set(head.red_checks) - set(base.red_checks))
+    if new_red:
+        details.append(f"- `{name}` new red checks: {', '.join(new_red)}")
+    return details
+
+
+def body(base_report: Report, head_report: Report, run_url: str | None = None) -> str:
     """Markdown for one compare run."""
-    base_clips, head_clips = clips_by_name(base_doc), clips_by_name(head_doc)
-    run = f" ([run {head_doc['forgejo_run']}]({run_url}))" if run_url else ""
+    base_clips, head_clips = clips_by_name(base_report), clips_by_name(head_report)
+    run = f" ([run {head_report.forgejo_run}]({run_url}))" if run_url else ""
     lines = [
-        f"**{HEADING}** base `{base_doc['sha'][:8]}` -> head `{head_doc['sha'][:8]}`"
-        f" on `{head_doc['machine_class']}`{run}",
+        f"**{HEADING}** base `{base_report.sha[:8]}` -> head `{head_report.sha[:8]}`"
+        f" on `{head_report.machine_class}`{run}",
         "",
         "| Clip | Metric | Base | Head | Delta | Tolerance |",
         "| --- | --- | --- | --- | --- | --- |",
     ]
     details = []
-    for name in sorted(head_clips):
-        head = head_clips[name]
+    for name, head in sorted(head_clips.items()):
         base = base_clips.get(name)
-        if base is None or not base["metrics"]:
-            details.append(
-                f"- `{name}`: no base result: {'; '.join(base['problems']) if base else 'missing'}"
-            )
-            continue
-        if not head["metrics"]:
-            details.append(f"- `{name}`: no head result: {'; '.join(head['problems'])}")
-            continue
-        lines += metric_rows(base, head, head_doc["tolerances"])
-        topics = ", ".join(f"`{topic}`" for topic in head["differing_topics"]) or "none"
-        details.append(f"- `{name}` differing topics: {topics}")
-        new_red = sorted(set(head["red_checks"]) - set(base["red_checks"]))
-        if new_red:
-            details.append(f"- `{name}` new red checks: {', '.join(new_red)}")
-    failed = [name for name, clip in sorted(head_clips.items()) if clip["gate"] == "fail"]
+        if base is not None and base.metrics and head.metrics:
+            lines += metric_rows(base, head, head_report.tolerances)
+        details += clip_details(name, base, head)
+    failed = [name for name, clip in sorted(head_clips.items()) if clip.gate == "fail"]
     verdict = (
         f"Over the nightly gate: {', '.join(failed)}." if failed else "Inside the nightly gate."
     )
@@ -84,8 +85,8 @@ def run_url(forge: Forge, run: int | None) -> str | None:
     return f"{forge.url}/{forge.repo}/actions/runs/{run}" if run is not None else None
 
 
-def post(pr: int, base_doc: dict[str, Any], head_doc: dict[str, Any], forge: Forge) -> str:
+def post(pr: int, base_report: Report, head_report: Report, forge: Forge) -> str:
     """Post the comment and return its URL."""
-    text = body(base_doc, head_doc, run_url(forge, head_doc["forgejo_run"]))
+    text = body(base_report, head_report, run_url(forge, head_report.forgejo_run))
     reply = Client(forge).json(CREATE_ISSUE_COMMENT, body={"body": text}, index=pr)
     return str(reply.get("html_url", ""))
