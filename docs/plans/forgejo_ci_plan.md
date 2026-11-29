@@ -1,18 +1,17 @@
 # Forgejo CI plan
 
 This plan builds phase 5 of `docs/plans/verification_plan.md` (WP-V12 to WP-V14). Most of it is
-built, and how it works now is in `ci/CLAUDE.md`. This plan holds what is left: the first nightly,
-lockstep against the previous nightly, the metrics history and its home-apps page, and the PR
-reviewer.
+built, and how it works now is in `ci/CLAUDE.md`. This plan holds what is left: lockstep against
+the previous nightly, the metrics history and its home-apps page, and the PR reviewer.
 
-## Status (2026-11-28)
+## Status (2026-11-29)
 
 - **WP-V12 done.** Forgejo 17.0.2 serves `/forgejo/`, the landing tile and README row are in
   home-apps, and `origin` points at Forgejo only.
-- **WP-V13 done except the nightly.** Push runs 17 and 18 passed on both runners. Forgejo `main`
+- **WP-V13 done.** Push runs 17 and 18 passed on both runners. Forgejo `main`
   protection requires both `verify` statuses. PR #1 merged and `github-sync` mirrored `main` to
   GitHub (500f2353) and deleted the head branch.
-- **WP-V14 done except the nightly.**
+- **WP-V14 done.**
   - Deploy warning: against red run 12 (652ab2a7), `warn_on_ci_status` printed one `WARNING:`
     line naming the failed `push / verify x86 (push)` job; on green `HEAD` it printed nothing.
   - Report-back: `forge run view 12 --log-failed` printed the failed step and each failing test
@@ -22,6 +21,8 @@ reviewer.
   (`docs/experiments/platform/2026-11-28_lockstep_depth_drift_jetson.md`).
 - **Jetson playback baselines:** PR #7 (310f6971), recorded on compute-1 from 434305b3. Push CI
   passed (run 33).
+- **WP-M0 done:** the first nightly passed. See "First nightly result" below.
+- **WP-M1 planned:** `docs/plans/metrics_app_plan.md`.
 - **Decisions (2026-11-28):** HIL stays a dev-box command, not a CI job. Forgejo stays on the 17
   major. `github-sync` replaced the question of Forgejo's built-in push mirror.
 
@@ -134,42 +135,8 @@ clears the branch first, so its plot is always base then head for the latest com
 
 ## Metrics app (home-apps)
 
-Bencher Self-Hosted at `/metrics/`. It lives in the home-apps repo (`~/home-app` on
-genericservername), not in this one, and follows that repo's "Adding an app" steps, except that
-there is no app code: two upstream images plus config.
-
-### Layout
-
-```
-metrics/
-  etc/bencher.json   API server config: console URL, SMTP off, database path
-  data/              bencher.db (bind mount, gitignored)
-  README.md
-```
-
-- Compose service `metrics-api`, container `home-apps-metrics-api`, image
-  `ghcr.io/bencherdev/bencher-api` pinned to an exact tag, port 6610. Mounts
-  `./metrics/etc:/etc/bencher` and `./metrics/data:/var/lib/bencher/data`.
-- Compose service `metrics-console`, container `home-apps-metrics-console`, image
-  `ghcr.io/bencherdev/bencher-console` at the same tag, port 3000.
-  `BENCHER_API_URL=https://<host>/metrics/api`, with `INTERNAL_API_URL=http://metrics-api:6610` for
-  server-side calls inside the compose network.
-- Caddy: `redir /metrics /metrics/ 301`, `handle_path /metrics/api/*` to `metrics-api:6610`, then
-  `handle_path /metrics/*` to `metrics-console:3000`.
-- Home shortcut: a landing card in `caddy/site/index.html`, with its own accent, linking to
-  `/metrics/console/projects/auto-battlebot/perf` with `main`, the default testbed
-  `aarch64_sm87_trt10.3_zed5.2`, every lockstep benchmark and `opponent_coverage` preselected. A
-  second link on the card goes to the project's plots page. Plus a row in the README table.
-- Auth: the tailnet is the boundary, like the other home apps. The `auto-battlebot` project is
-  public, so viewing needs no login. One admin account (me) and the `ci` user, created with SMTP
-  off, so the confirmation token comes from the API log.
-- Plots: one saved project plot per key metric (coverage, jumps per minute, command means, moving
-  fraction, `gate_pass`), each on `main` with the default testbed and every lockstep benchmark.
-  These replace the old Overview page.
-- Backup: `deploy/backup-metrics.sh`, the `backup-recipes.sh` pattern. It runs
-  `sqlite3 bencher.db ".backup bencher.db.bak"` and rsyncs the copy to
-  `megamind:backups/metrics-data` nightly, because a raw rsync of a live SQLite file can tear.
-  Losing it loses only history; the gate does not read it.
+Bencher Self-Hosted at `/metrics/` on genericservername, in the home-apps repo. Layout, compose,
+Caddy, users, plots, backup and the spike that comes first: `docs/plans/metrics_app_plan.md`.
 
 ### What the old page plan loses
 
@@ -180,20 +147,6 @@ metrics/
   artifact, and the compare PR comment carries the base against head table. Bencher reports link
   to the run through `--ci-number`.
 
-### Check first
-
-WP-M1 starts with a one-evening spike on genericservername, posting PR #7's recorded runs, before
-any compose or Caddy work:
-
-- The console works from the `/metrics/` subpath. If it does not, it gets its own port on the
-  tailnet and the landing card links there.
-- Self-hosted use for one project and two users needs no Bencher Plus license.
-- `bencher` ships a linux aarch64 binary for compute-1. If not, `playback post` calls the REST API
-  from Python instead.
-- A replayed spool post does not double a point. If Bencher keeps both, `playback post` checks
-  for a report with the same hash, branch and testbed before posting.
-- The saved-plot URL keeps the preselected testbed and benchmarks for the landing card link.
-
 ### Not in v1
 
 Other CI numbers (suite durations, test counts, the x86 runner) and a shared view outside the
@@ -201,10 +154,8 @@ tailnet. New `tier` values become new benchmarks with no schema change.
 
 ## Work packages
 
-1. **WP-M0: first nightly on the current rule.** Merge PR #7, run "First nightly" below.
-2. **WP-M1: metrics app**, in home-apps: the "Check first" spike, then compose, `bencher.json`,
-   Caddy, the landing card, the project, users and saved plots, README, backup. Seed it from
-   PR #7's recorded runs so the plots have data before the first post.
+1. **WP-M0: first nightly on the current rule.** Done (run 50).
+2. **WP-M1: metrics app**, in home-apps: `docs/plans/metrics_app_plan.md`.
 3. **WP-M2: nightly gate and report**, in this repo: `playback_last/`, the previous and 7-back
    gate, `playback report`, `playback post` and the spool, `playback history`, and the `record`
    job change. Updates `ci/CLAUDE.md` and `docs/reference/tools/playback_regression.md`.
@@ -212,17 +163,22 @@ tailnet. New `tier` values become new benchmarks with no schema change.
 5. **WP-M4: delete the committed lockstep tier** and `playback_series/` after two green nightlies
    on the new gate.
 
-## First nightly
+## First nightly result
 
-Nightly has not run yet: `~ci/ci-data/nightly_last_sha` does not exist. Run it once the Jetson
-baselines are on `main`, by `workflow_dispatch` or at 03:00 America/New_York, and check:
+Run 50, `workflow_dispatch` on 088ee1cd, 2026-11-29, green in 51m51s:
 
-1. Forgejo 17 honours job `outputs`, `needs` and `if` on jobs that call a reusable workflow. If it
-   does not, the `changed` gate moves into `verify.yml` as its first step.
-2. `verify jetson` passes lockstep and real-time playback against the `aarch64` baselines, plus
-   the release build and ASan gtest.
-3. `verify x86` runs the `slow` tests, and the `gpu` tests when no training job holds the GPU.
-4. `record` writes `nightly_last_sha`, and a second scheduled night on the same `main` skips.
+1. Forgejo 17 honours job `outputs`, `needs` and `if` on jobs that call a reusable workflow. All six
+   jobs (`changed`, `jetson`, `x86`, `record`, `verify jetson`, `verify x86`) ran in order, so the
+   `changed` gate stays in `nightly.yml`.
+2. `verify jetson` passed lockstep and real-time playback against the `aarch64` baselines on all 3
+   clips, plus the release build and ASan gtest.
+3. `verify x86` ran pytest with no `-m` filter, so `slow` and `gpu` tests were selected: 1178
+   passed, 33 skipped. I have not checked whether any of the 33 skips are `gpu` tests that found no
+   free GPU.
+4. `record` wrote `~ci/ci-data/nightly_last_sha` (088ee1cd). Run 51, on the same sha, finished in
+   2 s with `record` and both `verify` jobs skipped.
+
+Run 41 (9f835681) failed earlier in "Set up job" on both runners; run 50 did not repeat it.
 
 ## PR reviewer (later)
 
@@ -261,6 +217,7 @@ whether it reruns automatically on every push to the PR or only on request.
 
 ## Next steps
 
-1. Merge PR #7, then run the first nightly by `workflow_dispatch` and work through "First nightly".
-2. Build WP-M1 (metrics app) and WP-M2 (nightly gate) as separate PRs, the app first.
-3. When WP-M4 lands, move "PR reviewer (later)" into its own plan and delete this one.
+1. List the 33 skipped tests from a nightly x86 log (`pytest -rs`) and confirm the `gpu` tests ran.
+2. Run the WP-M1 spike in `docs/plans/metrics_app_plan.md`, then build the app.
+3. Build WP-M2 (nightly gate) as its own PR after WP-M1.
+4. When WP-M4 lands, move "PR reviewer (later)" into its own plan and delete this one.
