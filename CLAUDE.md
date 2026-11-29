@@ -109,7 +109,10 @@ the result with the run URL. A red run reopens the task. Push only when asked.
 Worktree setup (venv, `build/` link, data links): `docs/guides/git_worktrees.md`.
 
 Changes reach `main` only through a Forgejo PR, one PR per independent change, on its own branch
-off `main`. Push the branch, then open the PR with `python -m auto_battlebot.ci.forge pr create`.
+off `main`. Start the branch with `python -m auto_battlebot.ci.forge branch new <slug>` (add
+`-w <path>` for a worktree): it opens an issue and names the branch `<prefix>/<issue>-<slug>`, so
+names never collide. Push the branch, then open the PR with `python -m auto_battlebot.ci.forge pr
+create`, which adds `Closes #<issue>` to the body.
 `gh` talks to GitHub, a read-only mirror, so never use it for PRs. Never merge a PR; the user
 reviews and merges. `forge pr view --comments` reads the review comments.
 
