@@ -727,11 +727,10 @@ def compare_realtime(clip: str, got: Digest, baselines: Baselines, machine: str)
     problems = []
     for name in REALTIME_METRICS:
         bounds = own.metrics[name]
-        margin = max(bounds.high - bounds.low, REALTIME_FLOOR[name])
-        low, high = bounds.low - margin, bounds.high + margin
+        high = bounds.high + max(bounds.high - bounds.low, REALTIME_FLOOR[name])
         value = got.metrics[name]
-        if not low <= value <= high:
-            problems.append(f"{clip}: {name} {value:.4f} outside [{low:.4f}, {high:.4f}]")
+        if value > high:
+            problems.append(f"{clip}: {name} {value:.4f} above {high:.4f}")
     new_red = sorted(set(got.red_checks) - set(own.red_checks))
     if new_red:
         problems.append(f"{clip}: new red checks {new_red}")

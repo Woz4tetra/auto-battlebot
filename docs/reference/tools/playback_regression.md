@@ -182,9 +182,9 @@ The clips run under the normal playback profile (`playback/<robot>_playback`: re
 | `frame_drop_rate` | gaps in `/camera/frame_meta` `video_frame_index` |
 | red checks | `/diagnostics/performance_monitor` entries at level 2 |
 
-The baseline holds each metric's min and max over 5 A/A runs of the same code. A run passes when
-each metric is inside `[min - m, max + m]` with `m = max(max - min, floor)`; the floors are 5 ms
-and 0.02. A red check no A/A run saw fails. Run it on an idle box: other GPU or CPU load moves
+The baseline holds each metric's min and max over 5 A/A runs of the same code. Both metrics are
+better when lower, so a run fails only when a metric is above `max + m`, with
+`m = max(max - min, floor)`; the floors are 5 ms and 0.02. A red check no A/A run saw fails. Run it on an idle box: other GPU or CPU load moves
 latency more than any code change in the tier's range.
 
 ## Metrics

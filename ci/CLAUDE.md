@@ -28,8 +28,8 @@ Topology diagram: `docs/diagrams/forgejo_ci_topology.svg`.
 
 ```bash
 git remote -v   # origin = forgejo:beb/auto-battlebot.git (fetch, push); github = fetch only, push DISABLED
-python -m auto_battlebot.ci.forge branch new <slug>  # issue + branch <prefix>/<issue>-<slug> off origin/main
-python -m auto_battlebot.ci.forge branch new <slug> -w .claude/worktrees/<name>  # same, in a new worktree
+python -m auto_battlebot.ci.forge branch new <slug> --problem "<sentence>" --criterion "<check>"  # issue + branch <prefix>/<issue>-<slug> off origin/main
+python -m auto_battlebot.ci.forge branch new <slug> --problem ... --criterion ... -w .claude/worktrees/<name>  # same, in a new worktree
 python -m auto_battlebot.ci.forge pr create          # PR from the current branch into main, Closes #<issue>
 python -m auto_battlebot.ci.forge pr view --comments # current branch's PR, with review comments
 python -m auto_battlebot.ci.forge pr list
@@ -41,6 +41,8 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
 - `forge` and `status` read `~/.config/auto-battlebot/forgejo.toml` (`url`, `repo`, and the
   optional `branch_prefix`, e.g. `"benw"`) and `~/.config/auto-battlebot/forgejo_token` (a
   `write:repository` and `write:issue` token).
+- `branch new` writes the issue body as `## Problem` and an `## Acceptance criteria` checklist.
+  Both flags are required; `--criterion` repeats.
 - `branch new` takes the branch number from the issue Forgejo creates, so two machines or agents
   starting branches at once never get the same number. Issues and PRs share one counter, so the
   PR number is never the branch number.

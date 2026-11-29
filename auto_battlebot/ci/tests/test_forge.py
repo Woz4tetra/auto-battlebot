@@ -430,6 +430,16 @@ def remote_repo(tmp_path: Path) -> Path:
     return root
 
 
+TICKET = [
+    "--problem",
+    "The thing is broken.",
+    "--criterion",
+    "It works",
+    "--criterion",
+    "A test covers it",
+]
+
+
 def issue_stub(stub: Forgejo, number: int) -> None:
     stub.routes[("POST", f"{REPO}/issues")] = {
         "number": number,
@@ -444,9 +454,15 @@ def test_branch_new_opens_an_issue_and_branches_off_origin_main(
     issue_stub(stub, 17)
     client = stub.client()
     client.forge.branch_prefix = "benw"
-    args = forge.parser().parse_args(["branch", "new", "adds-a-feature", "--root", str(root)])
+    args = forge.parser().parse_args(
+        ["branch", "new", "adds-a-feature", *TICKET, "--root", str(root)]
+    )
     assert forge.cmd_branch_new(client, args, NOW) == 0
-    assert stub.posts == [(f"{REPO}/issues", {"title": "Adds a feature"})]
+    body = (
+        "## Problem\n\nThe thing is broken.\n\n"
+        "## Acceptance criteria\n\n- [ ] It works\n- [ ] A test covers it\n"
+    )
+    assert stub.posts == [(f"{REPO}/issues", {"title": "Adds a feature", "body": body})]
     assert git(root, "branch", "--show-current") == "benw/17-adds-a-feature"
     assert git(root, "rev-parse", "HEAD") == git(root, "rev-parse", "origin/main")
     upstream = git(
@@ -462,7 +478,7 @@ def test_branch_new_adds_a_worktree_without_a_prefix(stub: Forgejo, tmp_path: Pa
     issue_stub(stub, 5)
     tree = tmp_path / "tree"
     args = forge.parser().parse_args(
-        ["branch", "new", "fix-it", "-w", str(tree), "--root", str(root)]
+        ["branch", "new", "fix-it", *TICKET, "-w", str(tree), "--root", str(root)]
     )
     forge.cmd_branch_new(stub.client(), args, NOW)
     assert git(tree, "branch", "--show-current") == "5-fix-it"
@@ -473,7 +489,7 @@ def test_branch_new_adds_a_worktree_without_a_prefix(stub: Forgejo, tmp_path: Pa
 def test_branch_new_refuses_a_bad_slug_before_opening_an_issue(
     stub: Forgejo, tmp_path: Path, slug: str
 ) -> None:
-    args = forge.parser().parse_args(["branch", "new", slug, "--root", str(tmp_path)])
+    args = forge.parser().parse_args(["branch", "new", slug, *TICKET, "--root", str(tmp_path)])
     with pytest.raises(forge.ForgeError, match="slug"):
         forge.cmd_branch_new(stub.client(), args, NOW)
     assert stub.posts == []
@@ -561,3 +577,28 @@ def test_pr_reply_to_an_unknown_comment_posts_nothing(stub: Forgejo) -> None:
     with pytest.raises(forge.ForgeError, match="no review comment 99"):
         forge.cmd_pr_reply(stub.client(), args, NOW)
     assert stub.posts == []
+
+
+@pytest.mark.parametrize(
+    ("problem", "criteria", "match"),
+    [
+        ("", ["ok"], "one sentence"),
+        ("First line.\nSecond line.", ["ok"], "one sentence"),
+        ("Broken.", ["  "], "criterion"),
+    ],
+)
+def test_branch_new_refuses_an_incomplete_ticket_before_opening_an_issue(
+    stub: Forgejo, tmp_path: Path, problem: str, criteria: list[str], match: str
+) -> None:
+    flags = [arg for c in criteria for arg in ("--criterion", c)]
+    args = forge.parser().parse_args(
+        ["branch", "new", "fix-it", "--problem", problem, *flags, "--root", str(tmp_path)]
+    )
+    with pytest.raises(forge.ForgeError, match=match):
+        forge.cmd_branch_new(stub.client(), args, NOW)
+    assert stub.posts == []
+
+
+def test_branch_new_requires_a_problem_and_a_criterion() -> None:
+    with pytest.raises(SystemExit):
+        forge.parser().parse_args(["branch", "new", "fix-it", "--problem", "Broken."])

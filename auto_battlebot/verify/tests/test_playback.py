@@ -288,7 +288,7 @@ def realtime_digest(latency: float, drop: float, red: list[str] | None = None) -
     )
 
 
-def test_realtime_bounds_widen_by_the_aa_spread_with_a_floor() -> None:
+def test_realtime_bounds_fail_only_above_the_aa_spread_plus_a_floor() -> None:
     runs = [realtime_digest(20.0, 0.0), realtime_digest(30.0, 0.01, ["imu_link"])]
     bounds = playback.realtime_bounds(runs)
     assert bounds.metrics == {
@@ -299,7 +299,7 @@ def test_realtime_bounds_widen_by_the_aa_spread_with_a_floor() -> None:
     baselines.machine("m").realtime["clip"] = bounds
     assert playback.compare_realtime("clip", realtime_digest(39.9, 0.03), baselines, "m") == []
     assert (
-        playback.compare_realtime("clip", realtime_digest(10.5, 0.0, ["imu_link"]), baselines, "m")
+        playback.compare_realtime("clip", realtime_digest(1.0, 0.0, ["imu_link"]), baselines, "m")
         == []
     )
     slow = playback.compare_realtime("clip", realtime_digest(40.5, 0.0), baselines, "m")
