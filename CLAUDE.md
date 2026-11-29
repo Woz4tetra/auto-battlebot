@@ -34,6 +34,9 @@ Configs `extends` `config/_common.toml`; replay profiles and `recordings.toml` a
   is both importable and type-checked. `training/`, `scripts/`, `simulation/`, `tests/`, and `logo/`
   are not packages. Layout rules: `auto_battlebot/CLAUDE.md`.
 - Do not launch training directly. Submit it to the GPU queue (`training/CLAUDE.md`).
+- Avoid `Any`. Give structured data a dataclass with typed fields, not `dict[str, Any]`. Parse
+  JSON, TOML, or API replies into dataclasses at the boundary (a `from_json` classmethod) and
+  pass the dataclass inward. `Any` is acceptable only at that parse boundary.
 
 ## Architecture
 
