@@ -404,6 +404,81 @@ def test_a_detached_head_needs_an_explicit_head(stub: Forgejo, tmp_path: Path) -
         forge.cmd_pr_create(stub.client(), args, NOW)
 
 
+def test_pr_create_closes_the_issue_a_numbered_branch_names(stub: Forgejo, tmp_path: Path) -> None:
+    root = branch_repo(tmp_path, ["one"])
+    git(root, "branch", "-m", "benw/42-adds-a-feature")
+    stub.routes[("POST", f"{REPO}/pulls")] = pull(43, "benw/42-adds-a-feature")
+    for body in (["-b", "B"], []):
+        args = forge.parser().parse_args(["pr", "create", "-t", "T", *body, "--root", str(root)])
+        forge.cmd_pr_create(stub.client(), args, NOW)
+    assert [body["body"] for _, body in stub.posts] == ["B\n\nCloses #42", "Closes #42"]
+
+
+@pytest.mark.parametrize("head", ["agent/x", "benw/x-42-y", "42-a/b"])
+def test_link_issue_leaves_unnumbered_branches_alone(head: str) -> None:
+    assert forge.link_issue(head, "B") == "B"
+
+
+def remote_repo(tmp_path: Path) -> Path:
+    remote, root = tmp_path / "remote.git", tmp_path / "work"
+    git(tmp_path, "init", "-q", "--bare", "-b", "main", str(remote))
+    git(tmp_path, "init", "-q", "-b", "main", str(root))
+    git(root, "commit", "-q", "--allow-empty", "-m", "base")
+    git(root, "remote", "add", "origin", str(remote))
+    git(root, "push", "-q", "origin", "main")
+    git(root, "commit", "-q", "--allow-empty", "-m", "local only")
+    return root
+
+
+def issue_stub(stub: Forgejo, number: int) -> None:
+    stub.routes[("POST", f"{REPO}/issues")] = {
+        "number": number,
+        "html_url": f"https://forge/issues/{number}",
+    }
+
+
+def test_branch_new_opens_an_issue_and_branches_off_origin_main(
+    stub: Forgejo, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = remote_repo(tmp_path)
+    issue_stub(stub, 17)
+    client = stub.client()
+    client.forge.branch_prefix = "benw"
+    args = forge.parser().parse_args(["branch", "new", "adds-a-feature", "--root", str(root)])
+    assert forge.cmd_branch_new(client, args, NOW) == 0
+    assert stub.posts == [(f"{REPO}/issues", {"title": "Adds a feature"})]
+    assert git(root, "branch", "--show-current") == "benw/17-adds-a-feature"
+    assert git(root, "rev-parse", "HEAD") == git(root, "rev-parse", "origin/main")
+    upstream = git(
+        root, "for-each-ref", "--format=%(upstream)", "refs/heads/benw/17-adds-a-feature"
+    )
+    assert upstream == ""
+    out = capsys.readouterr().out.splitlines()
+    assert out == ["benw/17-adds-a-feature", "https://forge/issues/17"]
+
+
+def test_branch_new_adds_a_worktree_without_a_prefix(stub: Forgejo, tmp_path: Path) -> None:
+    root = remote_repo(tmp_path)
+    issue_stub(stub, 5)
+    tree = tmp_path / "tree"
+    args = forge.parser().parse_args(
+        ["branch", "new", "fix-it", "-w", str(tree), "--root", str(root)]
+    )
+    forge.cmd_branch_new(stub.client(), args, NOW)
+    assert git(tree, "branch", "--show-current") == "5-fix-it"
+    assert git(root, "branch", "--show-current") == "main"
+
+
+@pytest.mark.parametrize("slug", ["Adds-Feature", "adds_feature", "x-", "a--b", ""])
+def test_branch_new_refuses_a_bad_slug_before_opening_an_issue(
+    stub: Forgejo, tmp_path: Path, slug: str
+) -> None:
+    args = forge.parser().parse_args(["branch", "new", slug, "--root", str(tmp_path)])
+    with pytest.raises(forge.ForgeError, match="slug"):
+        forge.cmd_branch_new(stub.client(), args, NOW)
+    assert stub.posts == []
+
+
 def test_every_endpoint_is_in_the_forgejo_api_spec() -> None:
     spec = json.loads((Path(__file__).parent / "data" / "forgejo_api_paths.json").read_text())
     for endpoint in forge.ENDPOINTS:

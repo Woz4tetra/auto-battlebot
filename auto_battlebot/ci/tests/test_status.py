@@ -143,3 +143,9 @@ def test_forge_config_comes_from_toml_and_token_file(tmp_path: Path) -> None:
     (tmp_path / "token").write_text("abc\n")
     loaded = status.load_forge(tmp_path / "forgejo.toml", tmp_path / "token")
     assert loaded == status.Forge("https://forge/forgejo", "beb/r", "abc")
+
+
+def test_forge_config_reads_the_branch_prefix(tmp_path: Path) -> None:
+    (tmp_path / "forgejo.toml").write_text('url = "u"\nrepo = "r"\nbranch_prefix = "benw/"\n')
+    loaded = status.load_forge(tmp_path / "forgejo.toml", tmp_path / "missing")
+    assert loaded.branch_prefix == "benw"

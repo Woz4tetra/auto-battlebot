@@ -1,4 +1,4 @@
-"""Read Forgejo Actions runs and logs, and open and read PRs, with gh-style commands."""
+"""Read Forgejo Actions runs and logs, open and read PRs, and start numbered branches."""
 
 from __future__ import annotations
 
@@ -50,6 +50,7 @@ JOB_LOGS = Endpoint("GET", "/actions/jobs/{job_id}/logs")
 PULLS = Endpoint("GET", "/pulls")
 CREATE_PULL = Endpoint("POST", "/pulls")
 PULL = Endpoint("GET", "/pulls/{index}")
+CREATE_ISSUE = Endpoint("POST", "/issues")
 ISSUE_COMMENTS = Endpoint("GET", "/issues/{index}/comments")
 CREATE_ISSUE_COMMENT = Endpoint("POST", "/issues/{index}/comments")
 REVIEWS = Endpoint("GET", "/pulls/{index}/reviews")
@@ -63,6 +64,7 @@ ENDPOINTS = (
     PULLS,
     CREATE_PULL,
     PULL,
+    CREATE_ISSUE,
     ISSUE_COMMENTS,
     CREATE_ISSUE_COMMENT,
     REVIEWS,
@@ -70,6 +72,8 @@ ENDPOINTS = (
     CREATE_REVIEW,
 )
 REPLY_PREFIX = "Claude: "
+SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+NUMBERED_BRANCH = re.compile(r"(?:^|/)(\d+)-[^/]+$")
 
 
 def login(user: dict[str, Any] | None) -> str:
@@ -238,6 +242,10 @@ class Client:
     def create_pull(self, base: str, head: str, title: str, body: str) -> PullRequest:
         fields = {"base": base, "head": head, "title": title, "body": body}
         return PullRequest.from_api(self.json(CREATE_PULL, body=fields))
+
+    def create_issue(self, title: str) -> tuple[int, str]:
+        issue = self.json(CREATE_ISSUE, body={"title": title})
+        return int(issue["number"]), str(issue.get("html_url", ""))
 
     def issue_comments(self, number: int) -> list[Comment]:
         return [Comment.from_api(c) for c in self.json(ISSUE_COMMENTS, index=number)]
@@ -533,7 +541,37 @@ def cmd_pr_create(client: Client, args: argparse.Namespace, now: datetime) -> in
     if title is None:
         title, filled = fill_from_commits(args.root, args.base, head)
         body = filled if body is None else body
-    print(client.create_pull(args.base, head, title, body or "").html_url)
+    print(client.create_pull(args.base, head, title, link_issue(head, body or "")).html_url)
+    return 0
+
+
+def link_issue(head: str, body: str) -> str:
+    """The PR body with `Closes #N` appended when the branch is `<prefix>/<N>-<slug>`."""
+    match = NUMBERED_BRANCH.search(head)
+    if match is None:
+        return body
+    closes = f"Closes #{match.group(1)}"
+    return f"{body}\n\n{closes}" if body else closes
+
+
+def branch_name(prefix: str, number: int, slug: str) -> str:
+    name = f"{number}-{slug}"
+    return f"{prefix}/{name}" if prefix else name
+
+
+def cmd_branch_new(client: Client, args: argparse.Namespace, now: datetime) -> int:
+    if not SLUG.fullmatch(args.slug):
+        raise ForgeError(f"slug must be lowercase words joined by dashes: {args.slug!r}")
+    git_out(args.root, "fetch", "origin", args.base)
+    number, url = client.create_issue(args.slug.replace("-", " ").capitalize())
+    branch = branch_name(client.forge.branch_prefix, number, args.slug)
+    start = f"origin/{args.base}"
+    if args.worktree is None:
+        git_out(args.root, "switch", "-c", branch, "--no-track", start)
+    else:
+        git_out(args.root, "worktree", "add", "--no-track", "-b", branch, str(args.worktree), start)
+    print(branch)
+    print(url)
     return 0
 
 
@@ -615,6 +653,16 @@ def parser() -> argparse.ArgumentParser:
     reply.add_argument("-p", "--pr", type=int, help="Default: the current branch's open PR")
     reply.add_argument("--root", type=Path, default=Path.cwd(), help=argparse.SUPPRESS)
     reply.set_defaults(handler=cmd_pr_reply)
+
+    branch = groups.add_parser("branch", help="Branches").add_subparsers(dest="cmd", required=True)
+    new = branch.add_parser(
+        "new", help="Open an issue and branch <prefix>/<number>-<slug> off base"
+    )
+    new.add_argument("slug", help="Short descriptor, e.g. adds-a-feature")
+    new.add_argument("-B", "--base", default="main")
+    new.add_argument("-w", "--worktree", type=Path, help="Add a worktree here instead of switching")
+    new.add_argument("--root", type=Path, default=Path.cwd(), help=argparse.SUPPRESS)
+    new.set_defaults(handler=cmd_branch_new)
     return top
 
 

@@ -32,6 +32,7 @@ class Forge:
     url: str
     repo: str
     token: str | None
+    branch_prefix: str = ""
 
 
 @dataclass
@@ -41,10 +42,11 @@ class Result:
 
 
 def load_forge(config: Path = CONFIG_FILE, token_file: Path = TOKEN_FILE) -> Forge:
-    """The forge from `forgejo.toml` (`url`, `repo`) and the token file beside it."""
+    """The forge from `forgejo.toml` (`url`, `repo`, `branch_prefix`) and the token beside it."""
     data = tomllib.loads(config.read_text())
     token = token_file.read_text().strip() if token_file.exists() else None
-    return Forge(str(data["url"]).rstrip("/"), str(data["repo"]), token)
+    prefix = str(data.get("branch_prefix", "")).strip("/")
+    return Forge(str(data["url"]).rstrip("/"), str(data["repo"]), token, prefix)
 
 
 def git(root: Path, *args: str) -> str:
