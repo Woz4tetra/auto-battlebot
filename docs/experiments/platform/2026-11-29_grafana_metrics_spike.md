@@ -1,6 +1,6 @@
 # Grafana metrics spike
 
-2026-11-29, genericservername (x86_64), WP-M1 step 1 of `docs/plans/metrics_app_plan.md`. Images:
+2026-11-29, genericservername (x86_64), WP-M1 step 1 of the metrics app plan. Images:
 `postgres:18.7`, `postgrest/postgrest:v16.6`, `grafana/grafana:13.3.2`. The three containers
 ran by hand on `home-apps_default` behind the home-apps Caddy, with a scratch route.
 
@@ -187,8 +187,7 @@ grant usage on sequence report_id_seq to metrics_writer;
 PostgREST ran with `PGRST_DB_URI` (as `authenticator`), `PGRST_DB_ANON_ROLE=metrics_reader` and
 `PGRST_JWT_SECRET`, with no config file.
 
-## Next steps
+## Outcome
 
-1. Fold findings 1 to 7 into `docs/plans/metrics_app_plan.md` and the CI plan's "Metrics history"
-   section (`/metrics-api/`, `?on_conflict=`).
-2. Build step 2 in home-apps from the schema above.
+Findings 1 to 7 went into step 2, built in home-apps `361b426` and `065a73a`. How it works now:
+`docs/reference/tools/metrics_app.md`.
