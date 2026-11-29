@@ -365,3 +365,35 @@ def test_a_missing_binary_is_a_clip_problem_not_a_crash(
     assert playback.check("lockstep", reference_dir=tmp_path / "ref") == 1
     (entry,) = json.loads((run_dir / metrics_report.CLIPS_REPORT).read_text())["clips"]
     assert entry["gate"] == "fail" and "No such file" in entry["problems"][0]
+
+
+def test_the_sha_of_another_checkout_ignores_github_sha(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("GITHUB_SHA", "workflow")
+    assert metrics_report.current_sha() == "workflow"
+    side = tmp_path / "side"
+    metrics_report.subprocess.run(["git", "init", "-q", str(side)], check=True)
+    metrics_report.subprocess.run(
+        [
+            "git",
+            "-C",
+            str(side),
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "x",
+        ],
+        check=True,
+    )
+    assert len(metrics_report.current_sha(side)) == 40
+
+
+def test_one_run_with_nothing_stored_says_it_gated_nothing() -> None:
+    outcome = playback.gate_nightly("clip", digest({"/a": "1"}), None, None, None)
+    assert outcome.notes == ["clip: no previous run stored; nothing to gate on"]

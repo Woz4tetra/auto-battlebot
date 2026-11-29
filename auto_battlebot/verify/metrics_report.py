@@ -33,9 +33,9 @@ def utc_now() -> str:
 
 
 def current_sha(root: Path = REPO_ROOT) -> str:
-    """The commit under test: GITHUB_SHA in CI, HEAD elsewhere."""
+    """The commit checked out in root; GITHUB_SHA for the workflow's own checkout."""
     sha = os.environ.get("GITHUB_SHA")
-    if sha:
+    if sha and root.resolve() == REPO_ROOT.resolve():
         return sha
     return subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, check=True

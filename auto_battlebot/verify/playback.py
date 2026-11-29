@@ -883,9 +883,11 @@ def gate_nightly(
         _, worst = robot_problem(clip, first.series.robots, second.series.robots)
         outcome.problems, outcome.notes, outcome.max_robot_move_um = problems, notes, worst * 1e6
     reference = previous.clips.get(clip) if previous else None
-    if previous is None or reference is None:
+    if (previous is None or reference is None) and second is not None:
         outcome.notes.append(f"{clip}: no previous run stored; gated on its own two runs only")
-    else:
+    elif previous is None or reference is None:
+        outcome.notes.append(f"{clip}: no previous run stored; nothing to gate on")
+    if previous is not None and reference is not None:
         where = f"on the previous run {previous.sha[:8]}"
         outcome.differing_topics = changed_topics(reference, first)
         outcome.problems += metric_problems(clip, first.metrics, reference.metrics, where)
