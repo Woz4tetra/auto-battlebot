@@ -334,3 +334,34 @@ def test_check_cli_takes_a_reference_runs_and_app_root() -> None:
     nightly_args = playback.parse_args(["check", "--nightly"])
     assert nightly_args.reference == playback.NIGHTLY_REFERENCE_DIR
     assert playback.parse_args(["check"]).reference is None
+
+
+def test_a_relative_app_root_runs_the_binary_it_names(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (tmp_path / "side" / "build").mkdir(parents=True)
+    (tmp_path / "side" / "build" / "auto_battlebot").write_text("")
+    monkeypatch.chdir(tmp_path)
+    seen: list[Path] = []
+    monkeypatch.setattr(
+        playback, "check", lambda tier, names, ref, runs, root: seen.append(root) or 0
+    )
+    assert playback.main(["check", "--app-root", "side"]) == 0
+    assert seen == [tmp_path / "side"]
+
+
+def test_a_missing_binary_is_a_clip_problem_not_a_crash(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    monkeypatch.setattr(playback, "new_run_dir", lambda tier: run_dir)
+    fake_replays(monkeypatch, [])
+
+    def missing(clip: playback.Clip, tier: str, out_dir: Path, app_root: Path) -> playback.Digest:
+        raise FileNotFoundError(2, "No such file or directory", "build/auto_battlebot")
+
+    monkeypatch.setattr(playback, "replay", missing)
+    assert playback.check("lockstep", reference_dir=tmp_path / "ref") == 1
+    (entry,) = json.loads((run_dir / metrics_report.CLIPS_REPORT).read_text())["clips"]
+    assert entry["gate"] == "fail" and "No such file" in entry["problems"][0]

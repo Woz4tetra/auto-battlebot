@@ -965,7 +965,7 @@ def check(
         start = time.monotonic()
         try:
             outcome = check_clip(clip, tier, run_dir, baselines, machine, history, runs, app_root)
-        except (RuntimeError, subprocess.TimeoutExpired) as error:
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
             outcome = ClipOutcome(clip.name, tier, None, [f"{clip.name}: {error}"])
         mark = "FAIL" if outcome.problems else "ok  "
         print(f"{mark} {clip.name} ({time.monotonic() - start:.0f} s)", flush=True)
@@ -1140,7 +1140,7 @@ def main(argv: list[str] | None = None) -> int:
         return metrics_report.history(
             args.clip, args.metric, args.last, args.tier, args.machine_class, args.kind
         )
-    app_root = getattr(args, "app_root", REPO_ROOT)
+    app_root = getattr(args, "app_root", REPO_ROOT).resolve()
     binary = app_root / BINARY.relative_to(REPO_ROOT)
     if not binary.exists():
         print(f"{binary} is missing; run scripts/build.sh", file=sys.stderr)
