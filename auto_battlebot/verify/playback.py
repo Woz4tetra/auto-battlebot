@@ -22,7 +22,7 @@ from auto_battlebot.compat import tomllib
 from auto_battlebot.paths import REPO_ROOT
 from auto_battlebot.recording import mcap_io
 from auto_battlebot.recording.recording_catalog import load_catalog
-from auto_battlebot.verify import metrics_report
+from auto_battlebot.verify import compare_comment, metrics_report
 
 CLIPS_FILE = Path(__file__).with_name("playback_clips.toml")
 BASELINE_FILE = Path(__file__).with_name("playback_baselines.json")
@@ -177,15 +177,15 @@ def clip_profile_text(clip: Clip, tier: str, out_dir: Path) -> str:
     )
 
 
-def run_clip(clip: Clip, tier: str, out_dir: Path, binary: Path = BINARY) -> Path:
-    """Replay one clip through the app and return its output MCAP."""
+def run_clip(clip: Clip, tier: str, out_dir: Path, app_root: Path = REPO_ROOT) -> Path:
+    """Replay one clip through the app built in app_root and return its output MCAP."""
     out_dir.mkdir(parents=True, exist_ok=True)
     profile = out_dir / "clip.toml"
     profile.write_text(clip_profile_text(clip, tier, out_dir))
     with (out_dir / "app.log").open("w") as log:
         code = subprocess.run(
-            [str(binary), "-c", str(profile)],
-            cwd=REPO_ROOT,
+            [str(app_root / BINARY.relative_to(REPO_ROOT)), "-c", str(profile)],
+            cwd=app_root,
             stdout=log,
             stderr=subprocess.STDOUT,
             timeout=CLIP_TIMEOUT_S,
@@ -854,37 +854,41 @@ class ClipOutcome:
     differing_topics: list[str] = field(default_factory=list)
     max_robot_move_um: float | None = None
 
-    def to_doc(self) -> dict[str, Any]:
-        return {
-            "clip": self.clip,
-            "tier": self.tier,
-            "metrics": self.digest.metrics if self.digest else {},
-            "red_checks": self.digest.red_checks if self.digest else [],
-            "differing_topics": self.differing_topics,
-            "max_robot_move_um": self.max_robot_move_um,
-            "gate": "fail" if self.problems else "pass",
-            "problems": self.problems,
-        }
+    def entry(self) -> metrics_report.ClipEntry:
+        return metrics_report.ClipEntry(
+            clip=self.clip,
+            tier=self.tier,
+            metrics=dict(self.digest.metrics) if self.digest else {},
+            red_checks=list(self.digest.red_checks) if self.digest else [],
+            differing_topics=self.differing_topics,
+            max_robot_move_um=self.max_robot_move_um,
+            gate="fail" if self.problems else "pass",
+            problems=self.problems,
+        )
 
 
 def gate_nightly(
     clip: str,
     first: Digest,
-    second: Digest,
+    second: Digest | None,
     previous: Nightly | None,
     seven_back: Nightly | None,
 ) -> ClipOutcome:
-    """Two runs of one clip against each other, the previous nightly, and the one 7 runs back."""
-    problems, notes = match_lockstep(clip, first.lockstep_baseline(), second)
-    if problems:
-        problems.insert(0, f"{clip}: its two runs disagree")
-    _, worst = robot_problem(clip, first.series.robots, second.series.robots)
-    outcome = ClipOutcome(clip, "lockstep", first, problems, notes, [], worst * 1e6)
+    """Two runs of one clip against each other, the previous run, and the one 7 runs back."""
+    outcome = ClipOutcome(clip, "lockstep", first)
+    if second is not None:
+        problems, notes = match_lockstep(clip, first.lockstep_baseline(), second)
+        if problems:
+            problems.insert(0, f"{clip}: its two runs disagree")
+        _, worst = robot_problem(clip, first.series.robots, second.series.robots)
+        outcome.problems, outcome.notes, outcome.max_robot_move_um = problems, notes, worst * 1e6
     reference = previous.clips.get(clip) if previous else None
-    if previous is None or reference is None:
-        outcome.notes.append(f"{clip}: no previous nightly; ran the determinism check only")
-    else:
-        where = f"on the previous nightly {previous.sha[:8]}"
+    if (previous is None or reference is None) and second is not None:
+        outcome.notes.append(f"{clip}: no previous run stored; gated on its own two runs only")
+    elif previous is None or reference is None:
+        outcome.notes.append(f"{clip}: no previous run stored; nothing to gate on")
+    if previous is not None and reference is not None:
+        where = f"on the previous run {previous.sha[:8]}"
         outcome.differing_topics = changed_topics(reference, first)
         outcome.problems += metric_problems(clip, first.metrics, reference.metrics, where)
         new_red = sorted(set(first.red_checks) - set(reference.red_checks))
@@ -899,19 +903,21 @@ def gate_nightly(
             outcome.notes += [f"{clip}:   {line}" for line in deltas]
     old = seven_back.clips.get(clip) if seven_back else None
     if seven_back is not None and old is not None:
-        where = f"on the nightly 7 runs back {seven_back.sha[:8]}"
+        where = f"on the run 7 back {seven_back.sha[:8]}"
         outcome.problems += metric_problems(clip, first.metrics, old.metrics, where)
     return outcome
 
 
-def replay(clip: Clip, tier: str, out_dir: Path) -> Digest:
-    return digest_mcap(run_clip(clip, tier, out_dir), tier)
+def replay(clip: Clip, tier: str, out_dir: Path, app_root: Path = REPO_ROOT) -> Digest:
+    return digest_mcap(run_clip(clip, tier, out_dir, app_root), tier)
 
 
-def nightly_lockstep(clip: Clip, run_dir: Path, history: list[Nightly]) -> ClipOutcome:
-    """Replay a clip twice and gate it on the stored nightlies."""
-    first = replay(clip, "lockstep", run_dir / f"{clip.name}_0")
-    second = replay(clip, "lockstep", run_dir / f"{clip.name}_1")
+def nightly_lockstep(
+    clip: Clip, run_dir: Path, history: list[Nightly], runs: int, app_root: Path
+) -> ClipOutcome:
+    """Replay a clip once or twice and gate it on the stored runs."""
+    first = replay(clip, "lockstep", run_dir / f"{clip.name}_0", app_root)
+    second = replay(clip, "lockstep", run_dir / f"{clip.name}_1", app_root) if runs > 1 else None
     previous = history[-1] if history else None
     seven_back = history[-SEVEN_BACK] if len(history) >= SEVEN_BACK else None
     return gate_nightly(clip.name, first, second, previous, seven_back)
@@ -924,6 +930,8 @@ def check_clip(
     baselines: Baselines,
     machine: str,
     history: list[Nightly] | None,
+    runs: int = 2,
+    app_root: Path = REPO_ROOT,
 ) -> ClipOutcome:
     if tier == "realtime":
         got = replay(clip, tier, run_dir / clip.name)
@@ -931,7 +939,7 @@ def check_clip(
             clip.name, tier, got, compare_realtime(clip.name, got, baselines, machine)
         )
     if history is not None:
-        return nightly_lockstep(clip, run_dir, history)
+        return nightly_lockstep(clip, run_dir, history, runs, app_root)
     got, problems, notes = lockstep_with_retry(clip, run_dir, baselines, machine)
     own = baselines.lockstep(machine, clip.name)
     topics = differing_topics(own.hashes, got.hashes) if own else []
@@ -941,24 +949,25 @@ def check_clip(
 def check(
     tier: str,
     names: list[str] | None = None,
-    nightly: bool = False,
-    reference_dir: Path = NIGHTLY_REFERENCE_DIR,
+    reference_dir: Path | None = None,
+    runs: int = 2,
+    app_root: Path = REPO_ROOT,
 ) -> int:
-    """Replay each clip and gate it on the committed baseline, or on past nightlies."""
+    """Replay each clip and gate it on the committed baseline, or on the runs in reference_dir."""
     machine = machine_class()
     started_at = metrics_report.utc_now()
     baselines = load_baselines()
-    gate_on_nightlies = nightly and tier == "lockstep"
-    history_path = nightly_file(machine, reference_dir)
-    history = load_nightlies(history_path) if gate_on_nightlies else None
+    gated_on_runs = reference_dir is not None and tier == "lockstep"
+    history_path = nightly_file(machine, reference_dir or NIGHTLY_REFERENCE_DIR)
+    history = load_nightlies(history_path) if gated_on_runs else None
     run_dir = new_run_dir(tier)
     print(f"playback {tier} on {machine}; output in {run_dir}", flush=True)
     outcomes: list[ClipOutcome] = []
     for clip in selected_clips(names):
         start = time.monotonic()
         try:
-            outcome = check_clip(clip, tier, run_dir, baselines, machine, history)
-        except (RuntimeError, subprocess.TimeoutExpired) as error:
+            outcome = check_clip(clip, tier, run_dir, baselines, machine, history, runs, app_root)
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
             outcome = ClipOutcome(clip.name, tier, None, [f"{clip.name}: {error}"])
         mark = "FAIL" if outcome.problems else "ok  "
         print(f"{mark} {clip.name} ({time.monotonic() - start:.0f} s)", flush=True)
@@ -969,24 +978,23 @@ def check(
     (run_dir / "results.json").write_text(json.dumps(results, indent=2, sort_keys=True) + "\n")
     reference = None
     if history is not None:
-        reference = {
-            "previous": history[-1].sha if history else None,
-            "seven_back": history[-SEVEN_BACK].sha if len(history) >= SEVEN_BACK else None,
-        }
-    metrics_report.write_clip_report(
-        run_dir,
-        tier,
-        machine,
-        started_at,
-        CROSS_CLASS_TOLERANCE,
-        [outcome.to_doc() for outcome in outcomes],
-        reference,
-    )
+        reference = metrics_report.Reference(
+            previous=history[-1].sha if history else None,
+            seven_back=history[-SEVEN_BACK].sha if len(history) >= SEVEN_BACK else None,
+        )
+    metrics_report.ClipReport(
+        tier=tier,
+        machine_class=machine,
+        started_at=started_at,
+        tolerances=dict(CROSS_CLASS_TOLERANCE),
+        reference=reference,
+        clips=[outcome.entry() for outcome in outcomes],
+    ).write(run_dir)
     if history is not None:
         digests = {o.clip: o.digest.lockstep_baseline() for o in outcomes if o.digest is not None}
-        sha = metrics_report.current_sha()
+        sha = metrics_report.current_sha(app_root)
         save_nightly(history_path, Nightly(sha, metrics_report.forgejo_run(), started_at, digests))
-        print(f"wrote nightly reference {sha[:8]} to {history_path}", flush=True)
+        print(f"wrote reference {sha[:8]} to {history_path}", flush=True)
     failed = any(outcome.problems for outcome in outcomes)
     print(f"playback {tier}: " + ("FAIL" if failed else "PASS"))
     return 1 if failed else 0
@@ -1036,10 +1044,24 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         action = actions.add_parser(name)
         action.add_argument("--tier", choices=TIERS, default="lockstep")
         action.add_argument("--clip", action="append", help="Limit to these clips")
-    actions.choices["check"].add_argument(
+    check_args = actions.choices["check"]
+    check_args.add_argument(
+        "--reference",
+        type=Path,
+        help="Gate lockstep on the runs stored in this directory and append this one",
+    )
+    check_args.add_argument(
         "--nightly",
-        action="store_true",
-        help=f"Gate lockstep on past nightlies in {NIGHTLY_REFERENCE_DIR} and record this one",
+        dest="reference",
+        action="store_const",
+        const=NIGHTLY_REFERENCE_DIR,
+        help=f"--reference {NIGHTLY_REFERENCE_DIR}",
+    )
+    check_args.add_argument(
+        "--runs", type=int, choices=(1, 2), default=2, help="Runs per clip with --reference"
+    )
+    check_args.add_argument(
+        "--app-root", type=Path, default=REPO_ROOT, help="Checkout whose build/ and config/ run"
     )
     actions.choices["baseline"].add_argument(
         "--runs", type=int, default=AA_RUNS, help="A/A runs for a realtime baseline"
@@ -1057,6 +1079,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     report.add_argument(
         "--out", type=Path, help=f"Default: a new file in {metrics_report.SPOOL_DIR}"
     )
+    report.add_argument("--spool", action="store_true", help="Spool the document as well as --out")
+    comment = actions.add_parser("comment", help="Post a compare run's PR comment")
+    comment.add_argument("--pr", type=int, required=True)
+    comment.add_argument("--base", type=Path, required=True, help="The base side's report")
+    comment.add_argument("--head", type=Path, required=True, help="The head side's report")
     post = actions.add_parser("post", help="Post every spooled report document")
     post.add_argument("--spool", type=Path, default=metrics_report.SPOOL_DIR)
     history = actions.add_parser("history", help="Print one metric's history")
@@ -1075,7 +1102,7 @@ def report(args: argparse.Namespace) -> int:
         print(f"no run directory with a {metrics_report.CLIPS_REPORT} in {RUNS_DIR}")
         return 1
     side = args.side or ("nightly" if args.kind == "nightly" else "head")
-    doc = metrics_report.build_report(
+    built = metrics_report.build_report(
         run_dirs,
         args.kind,
         side,
@@ -1084,13 +1111,12 @@ def report(args: argparse.Namespace) -> int:
         args.base_sha,
         args.pr,
     )
-    if args.out:
-        args.out.write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n")
-        path = args.out
-    else:
-        path = metrics_report.spool(doc)
-    gates = ", ".join(f"{c['clip']} {c['tier']} {c['gate']}" for c in doc["clips"])
-    print(f"report {doc['kind']}/{doc['side']} {doc['sha'][:8]} -> {path}: {gates}")
+    paths = [built.write(args.out)] if args.out else []
+    if args.spool or not args.out:
+        paths.append(metrics_report.spool(built))
+    gates = ", ".join(f"{c.clip} {c.tier} {c.gate}" for c in built.clips)
+    where = ", ".join(str(path) for path in paths)
+    print(f"report {built.kind}/{built.side} {built.sha[:8]} -> {where}: {gates}")
     return 0
 
 
@@ -1101,18 +1127,25 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.action == "report":
         return report(args)
+    if args.action == "comment":
+        base, head = (metrics_report.Report.read(path) for path in (args.base, args.head))
+        forge = compare_comment.forge_from_env()
+        print(f"commented on PR {args.pr}: {compare_comment.post(args.pr, base, head, forge)}")
+        return 0
     if args.action == "post":
         return metrics_report.post(args.spool)
     if args.action == "history":
         return metrics_report.history(
             args.clip, args.metric, args.last, args.tier, args.machine_class, args.kind
         )
-    if not BINARY.exists():
-        print(f"{BINARY} is missing; run scripts/build.sh", file=sys.stderr)
+    app_root = getattr(args, "app_root", REPO_ROOT).resolve()
+    binary = app_root / BINARY.relative_to(REPO_ROOT)
+    if not binary.exists():
+        print(f"{binary} is missing; run scripts/build.sh", file=sys.stderr)
         return 2
     if args.action == "baseline":
         return record_baseline(args.tier, args.clip, args.runs)
-    return check(args.tier, args.clip, args.nightly)
+    return check(args.tier, args.clip, args.reference, args.runs, app_root)
 
 
 if __name__ == "__main__":

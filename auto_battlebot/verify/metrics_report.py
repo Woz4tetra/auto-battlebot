@@ -9,7 +9,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -33,9 +33,9 @@ def utc_now() -> str:
 
 
 def current_sha(root: Path = REPO_ROOT) -> str:
-    """The commit under test: GITHUB_SHA in CI, HEAD elsewhere."""
+    """The commit checked out in root; GITHUB_SHA for the workflow's own checkout."""
     sha = os.environ.get("GITHUB_SHA")
-    if sha:
+    if sha and root.resolve() == REPO_ROOT.resolve():
         return sha
     return subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, check=True
@@ -47,27 +47,159 @@ def forgejo_run() -> int | None:
     return int(number) if number else None
 
 
-def write_clip_report(
-    run_dir: Path,
-    tier: str,
-    machine_class: str,
-    started_at: str,
-    tolerances: dict[str, float],
-    clips: list[dict[str, Any]],
-    reference: dict[str, str | None] | None = None,
-) -> Path:
+@dataclass
+class ClipEntry:
+    """One clip's result in a report document."""
+
+    clip: str
+    tier: str
+    metrics: dict[str, float]
+    red_checks: list[str]
+    differing_topics: list[str]
+    max_robot_move_um: float | None
+    gate: str
+    problems: list[str]
+
+    def to_json(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> ClipEntry:
+        move = data.get("max_robot_move_um")
+        return cls(
+            clip=str(data["clip"]),
+            tier=str(data["tier"]),
+            metrics={name: float(value) for name, value in data["metrics"].items()},
+            red_checks=[str(name) for name in data.get("red_checks", [])],
+            differing_topics=[str(topic) for topic in data.get("differing_topics", [])],
+            max_robot_move_um=None if move is None else float(move),
+            gate=str(data["gate"]),
+            problems=[str(line) for line in data.get("problems", [])],
+        )
+
+
+@dataclass(frozen=True)
+class Reference:
+    """The shas a lockstep gate compared against."""
+
+    previous: str | None
+    seven_back: str | None
+
+    def to_json(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any] | None) -> Reference | None:
+        if data is None:
+            return None
+        return cls(data.get("previous"), data.get("seven_back"))
+
+
+@dataclass
+class ClipReport:
     """One tier's clip entries, the part of a report document a single check run knows."""
-    path = run_dir / CLIPS_REPORT
-    body = {
-        "tier": tier,
-        "machine_class": machine_class,
-        "started_at": started_at,
-        "tolerances": tolerances,
-        "reference": reference,
-        "clips": clips,
-    }
-    path.write_text(json.dumps(body, indent=2, sort_keys=True) + "\n")
-    return path
+
+    tier: str
+    machine_class: str
+    started_at: str
+    tolerances: dict[str, float]
+    reference: Reference | None
+    clips: list[ClipEntry]
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "tier": self.tier,
+            "machine_class": self.machine_class,
+            "started_at": self.started_at,
+            "tolerances": self.tolerances,
+            "reference": self.reference.to_json() if self.reference else None,
+            "clips": [clip.to_json() for clip in self.clips],
+        }
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> ClipReport:
+        return cls(
+            tier=str(data["tier"]),
+            machine_class=str(data["machine_class"]),
+            started_at=str(data["started_at"]),
+            tolerances={name: float(value) for name, value in data["tolerances"].items()},
+            reference=Reference.from_json(data.get("reference")),
+            clips=[ClipEntry.from_json(clip) for clip in data["clips"]],
+        )
+
+    def write(self, run_dir: Path) -> Path:
+        path = run_dir / CLIPS_REPORT
+        path.write_text(json.dumps(self.to_json(), indent=2, sort_keys=True) + "\n")
+        return path
+
+    @classmethod
+    def read(cls, run_dir: Path) -> ClipReport:
+        return cls.from_json(json.loads((run_dir / CLIPS_REPORT).read_text()))
+
+
+@dataclass
+class Report:
+    """One report document: a nightly, or one side of a compare run."""
+
+    kind: str
+    side: str
+    sha: str
+    base_sha: str | None
+    pr: int | None
+    forgejo_run: int | None
+    machine_class: str
+    started_at: str
+    tolerances: dict[str, float]
+    reference: Reference | None
+    clips: list[ClipEntry]
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "kind": self.kind,
+            "side": self.side,
+            "sha": self.sha,
+            "base_sha": self.base_sha,
+            "pr": self.pr,
+            "forgejo_run": self.forgejo_run,
+            "machine_class": self.machine_class,
+            "started_at": self.started_at,
+            "tolerances": self.tolerances,
+            "reference": self.reference.to_json() if self.reference else None,
+            "clips": [clip.to_json() for clip in self.clips],
+        }
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> Report:
+        return cls(
+            kind=str(data["kind"]),
+            side=str(data["side"]),
+            sha=str(data["sha"]),
+            base_sha=data.get("base_sha"),
+            pr=data.get("pr"),
+            forgejo_run=data.get("forgejo_run"),
+            machine_class=str(data["machine_class"]),
+            started_at=str(data["started_at"]),
+            tolerances={name: float(value) for name, value in data["tolerances"].items()},
+            reference=Reference.from_json(data.get("reference")),
+            clips=[ClipEntry.from_json(clip) for clip in data["clips"]],
+        )
+
+    def write(self, path: Path) -> Path:
+        path.write_text(json.dumps(self.to_json(), indent=2, sort_keys=True) + "\n")
+        return path
+
+    @classmethod
+    def read(cls, path: Path) -> Report:
+        return cls.from_json(json.loads(path.read_text()))
+
+    def spool_name(self) -> str:
+        stamp = self.started_at.replace(":", "-")
+        return f"{stamp}_{self.forgejo_run}_{self.machine_class}_{self.side}.json"
+
+    def row(self) -> dict[str, Any]:
+        """The `report` table row: the key columns beside the whole document."""
+        doc = self.to_json()
+        return {**{column: doc[column] for column in COLUMNS}, "doc": doc}
 
 
 def newest_run_dirs(runs_dir: Path, tiers: tuple[str, ...]) -> list[Path]:
@@ -88,46 +220,33 @@ def build_report(
     forgejo_run: int | None,
     base_sha: str | None = None,
     pr: int | None = None,
-) -> dict[str, Any]:
+) -> Report:
     """One report document from the clip reports of one or more tier runs on one box."""
-    parts = [json.loads((run_dir / CLIPS_REPORT).read_text()) for run_dir in run_dirs]
+    parts = [ClipReport.read(run_dir) for run_dir in run_dirs]
     if not parts:
         raise ValueError("no clip reports to build a report from")
-    classes = sorted({part["machine_class"] for part in parts})
+    classes = sorted({part.machine_class for part in parts})
     if len(classes) != 1:
         raise ValueError(f"clip reports come from more than one machine class: {classes}")
-    reference: dict[str, Any] = {}
-    for part in parts:
-        reference.update(part.get("reference") or {})
-    return {
-        "kind": kind,
-        "side": side,
-        "sha": sha,
-        "base_sha": base_sha,
-        "pr": pr,
-        "forgejo_run": forgejo_run,
-        "machine_class": classes[0],
-        "started_at": min(part["started_at"] for part in parts),
-        "tolerances": parts[0]["tolerances"],
-        "reference": reference or None,
-        "clips": [clip for part in parts for clip in part["clips"]],
-    }
+    references = [part.reference for part in parts if part.reference is not None]
+    return Report(
+        kind=kind,
+        side=side,
+        sha=sha,
+        base_sha=base_sha,
+        pr=pr,
+        forgejo_run=forgejo_run,
+        machine_class=classes[0],
+        started_at=min(part.started_at for part in parts),
+        tolerances=parts[0].tolerances,
+        reference=references[0] if references else None,
+        clips=[clip for part in parts for clip in part.clips],
+    )
 
 
-def spool_name(doc: dict[str, Any]) -> str:
-    stamp = doc["started_at"].replace(":", "-")
-    return f"{stamp}_{doc['forgejo_run']}_{doc['machine_class']}_{doc['side']}.json"
-
-
-def spool(doc: dict[str, Any], spool_dir: Path = SPOOL_DIR) -> Path:
+def spool(report: Report, spool_dir: Path = SPOOL_DIR) -> Path:
     spool_dir.mkdir(parents=True, exist_ok=True)
-    path = spool_dir / spool_name(doc)
-    path.write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n")
-    return path
-
-
-def report_row(doc: dict[str, Any]) -> dict[str, Any]:
-    return {**{column: doc[column] for column in COLUMNS}, "doc": doc}
+    return report.write(spool_dir / report.spool_name())
 
 
 @dataclass(frozen=True)
@@ -151,11 +270,11 @@ def send(request: urllib.request.Request) -> Response:
         return Response(0, str(error))
 
 
-def post_request(doc: dict[str, Any], token: str, api: str = METRICS_API) -> urllib.request.Request:
+def post_request(report: Report, token: str, api: str = METRICS_API) -> urllib.request.Request:
     query = urllib.parse.urlencode({"on_conflict": UNIQUE_KEY}, safe=",")
     return urllib.request.Request(
         f"{api}/report?{query}",
-        data=json.dumps(report_row(doc)).encode(),
+        data=json.dumps(report.row()).encode(),
         method="POST",
         headers={
             "Content-Type": "application/json",
@@ -181,7 +300,12 @@ def post_spool(
     pending = sorted(spool_dir.glob("*.json")) if spool_dir.exists() else []
     result = PostResult([], [], [])
     for index, path in enumerate(pending):
-        reply = sender(post_request(json.loads(path.read_text()), token, api))
+        try:
+            report = Report.read(path)
+        except (ValueError, KeyError, TypeError) as error:
+            reply = Response(400, f"unreadable document: {error!r}")
+        else:
+            reply = sender(post_request(report, token, api))
         if reply.status in (200, 201):
             path.unlink()
             result.posted.append(path)
@@ -232,20 +356,43 @@ def history_request(
     return urllib.request.Request(f"{api}/measure?{urllib.parse.urlencode(query)}")
 
 
-def history_lines(rows: list[dict[str, Any]]) -> list[str]:
+@dataclass(frozen=True)
+class MeasureRow:
+    """One row of the `measure` view."""
+
+    started_at: str
+    sha: str
+    forgejo_run: int | None
+    side: str
+    value: float
+    tolerance: float | None
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> MeasureRow:
+        tolerance = data.get("tolerance")
+        return cls(
+            started_at=str(data["started_at"]),
+            sha=str(data["sha"]),
+            forgejo_run=data.get("forgejo_run"),
+            side=str(data["side"]),
+            value=float(data["value"]),
+            tolerance=None if tolerance is None else float(tolerance),
+        )
+
+
+def history_lines(rows: list[MeasureRow]) -> list[str]:
     """Oldest first, with each value's change from the row before it."""
     lines = [f"{'started_at':<25} {'sha':<8} {'run':>5} {'side':<7} {'value':>12} {'delta':>10}"]
     previous: float | None = None
     for row in reversed(rows):
-        value = float(row["value"])
-        delta = "" if previous is None else f"{value - previous:+.4f}"
-        run = "" if row["forgejo_run"] is None else str(row["forgejo_run"])
+        delta = "" if previous is None else f"{row.value - previous:+.4f}"
+        run = "" if row.forgejo_run is None else str(row.forgejo_run)
         lines.append(
-            f"{row['started_at']:<25} {row['sha'][:8]:<8} {run:>5} {row['side']:<7}"
-            f" {value:>12.4f} {delta:>10}"
+            f"{row.started_at:<25} {row.sha[:8]:<8} {run:>5} {row.side:<7}"
+            f" {row.value:>12.4f} {delta:>10}"
         )
-        previous = value
-    tolerances = {row["tolerance"] for row in rows if row["tolerance"] is not None}
+        previous = row.value
+    tolerances = {row.tolerance for row in rows if row.tolerance is not None}
     if tolerances:
         lines.append(f"tolerance {', '.join(str(t) for t in sorted(tolerances))}")
     return lines
@@ -264,7 +411,7 @@ def history(
     if reply.status != 200:
         print(f"metrics: {reply.status}: {reply.body}")
         return 1
-    rows = json.loads(reply.body)
+    rows = [MeasureRow.from_json(row) for row in json.loads(reply.body)]
     if not rows:
         print(f"no {kind} rows for {clip} {metric}")
         return 0

@@ -52,6 +52,7 @@ CREATE_PULL = Endpoint("POST", "/pulls")
 PULL = Endpoint("GET", "/pulls/{index}")
 CREATE_ISSUE = Endpoint("POST", "/issues")
 ISSUE_COMMENTS = Endpoint("GET", "/issues/{index}/comments")
+CREATE_ISSUE_COMMENT = Endpoint("POST", "/issues/{index}/comments")
 REVIEWS = Endpoint("GET", "/pulls/{index}/reviews")
 REVIEW_COMMENTS = Endpoint("GET", "/pulls/{index}/reviews/{id}/comments")
 CREATE_REVIEW = Endpoint("POST", "/pulls/{index}/reviews")
@@ -65,6 +66,7 @@ ENDPOINTS = (
     PULL,
     CREATE_ISSUE,
     ISSUE_COMMENTS,
+    CREATE_ISSUE_COMMENT,
     REVIEWS,
     REVIEW_COMMENTS,
     CREATE_REVIEW,

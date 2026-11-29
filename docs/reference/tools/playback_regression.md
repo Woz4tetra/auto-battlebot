@@ -141,6 +141,21 @@ series stays within tolerance of the previous nightly's, the list is empty, sinc
 changes those hashes between runs of the same code. `max_robot_move_um` is the largest robot
 move between the clip's two runs.
 
+`check --reference DIR` is the same gate on any directory of stored runs; `--nightly` is
+`--reference ~/ci-data/playback_last`. `--runs 1` replays each clip once and skips the two-run
+check. `--app-root DIR` runs `DIR/build/auto_battlebot` with `DIR` as its working directory, so
+the profile's `extends` resolves against that checkout's `config/` while this checkout's harness
+hashes and scores the output.
+
+## Comparing a PR
+
+`.forgejo/workflows/compare.yml` replays the lockstep clips at a PR's merge base, stores them in a
+fresh `compare_ref/`, then replays the head once and gates it on the base. `playback comment`
+posts one PR comment: a table of base and head values for each metric in `CROSS_CLASS_TOLERANCE`
+with `**over**` past tolerance, each clip's differing topics, new red checks, and the clips over
+the gate. Both documents go to the spool as `kind: compare`, `side: base` and `side: head`, with
+`base_sha` and `pr` set, and `metrics post` sends them. The run never fails on the gate.
+
 ## Report document
 
 `playback report` joins the `clips.json` of the newest run of each tier (or each `--run-dir`) into
