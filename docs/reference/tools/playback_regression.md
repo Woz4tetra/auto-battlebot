@@ -130,13 +130,15 @@ committed lockstep tier. It replays each clip twice and fails a clip on any of:
 - the app failing on the clip.
 
 The reference is `~/ci-data/playback_last/<machine class>.json`: the last 7 nightlies, oldest
-first, each with its sha, Forgejo run, start time, and per clip the topic hashes, metrics and red
-checks (no series). The check appends this nightly after every run, pass or fail, so an intended
+first, each with its sha, Forgejo run, start time, and per clip the topic hashes, metrics, red
+checks and the first run's series, about 600 KB per nightly for 3 clips. The check appends this nightly after every run, pass or fail, so an intended
 change turns one nightly red and the next compares against it. With no stored nightly for the
 machine class or the clip, only the two-run check gates.
 
 The log and `clips.json` list every topic whose hash differs from the previous nightly, with the
-metric deltas, even when nothing crosses a tolerance. `max_robot_move_um` is the largest robot
+metric deltas, even when nothing crosses a tolerance. When only depth-driven topics differ and the
+series stays within tolerance of the previous nightly's, the list is empty, since depth noise
+changes those hashes between runs of the same code. `max_robot_move_um` is the largest robot
 move between the clip's two runs.
 
 ## Report document

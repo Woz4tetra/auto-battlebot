@@ -94,8 +94,25 @@ def test_the_reference_keeps_the_newest_seven_nightlies(tmp_path: Path) -> None:
     stored = playback.load_nightlies(path)
     assert [entry.sha for entry in stored] == [f"sha{i}" for i in range(2, 9)]
     assert stored[-1].clips["clip"].hashes == {"/a": "8"}
-    assert stored[-1].clips["clip"].series is None
-    assert "series" not in path.read_text()
+    assert stored[-1].clips["clip"].series == digest({}).series
+
+
+def test_depth_noise_against_the_previous_nightly_is_not_a_differing_topic() -> None:
+    previous = nightly("aaaaaaaa", digest({"/a": "1", DEPTH_TOPIC: "1"}))
+    noisy = digest({"/a": "1", DEPTH_TOPIC: "2"}, x=1.000004)
+    moved = digest({"/a": "1", DEPTH_TOPIC: "2"}, x=1.01)
+    upstream = digest({"/a": "2", DEPTH_TOPIC: "2"}, x=1.000004)
+    assert playback.gate_nightly("clip", noisy, noisy, previous, None).differing_topics == []
+    assert playback.gate_nightly("clip", moved, moved, previous, None).differing_topics == [
+        DEPTH_TOPIC
+    ]
+    assert playback.gate_nightly("clip", upstream, upstream, previous, None).differing_topics == [
+        "/a",
+        DEPTH_TOPIC,
+    ]
+    bare = playback.Nightly("aaaaaaaa", 1, "t", {"clip": previous.clips["clip"]})
+    bare.clips["clip"].series = None
+    assert playback.gate_nightly("clip", noisy, noisy, bare, None).differing_topics == [DEPTH_TOPIC]
 
 
 def fake_replays(monkeypatch: pytest.MonkeyPatch, results: list[playback.Digest]) -> None:

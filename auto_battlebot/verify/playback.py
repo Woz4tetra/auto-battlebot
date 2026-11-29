@@ -792,13 +792,33 @@ class Nightly:
             "sha": self.sha,
             "forgejo_run": self.forgejo_run,
             "started_at": self.started_at,
-            "clips": {name: entry.to_json() for name, entry in sorted(self.clips.items())},
+            "clips": {name: nightly_clip_json(entry) for name, entry in sorted(self.clips.items())},
         }
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> Nightly:
-        clips = {name: LockstepBaseline.from_json(e, None) for name, e in data["clips"].items()}
+        clips = {
+            name: LockstepBaseline.from_json(
+                entry, Series.from_json(entry["series"]) if "series" in entry else None
+            )
+            for name, entry in data["clips"].items()
+        }
         return cls(data["sha"], data["forgejo_run"], data["started_at"], clips)
+
+
+def nightly_clip_json(entry: LockstepBaseline) -> dict[str, Any]:
+    series = {"series": entry.series.to_json()} if entry.series is not None else {}
+    return entry.to_json() | series
+
+
+def changed_topics(reference: LockstepBaseline, got: Digest) -> list[str]:
+    """Topics whose hash differs, less depth-driven ones whose series stays within tolerance."""
+    differing = differing_topics(reference.hashes, got.hashes)
+    upstream = [topic for topic in differing if topic not in DEPTH_DRIVEN_TOPICS]
+    if reference.series is None or upstream or not differing:
+        return differing
+    issues, _ = series_problems("", reference.series, got.series)
+    return differing if issues else []
 
 
 def nightly_file(machine: str, directory: Path = NIGHTLY_REFERENCE_DIR) -> Path:
@@ -818,7 +838,7 @@ def save_nightly(path: Path, nightly: Nightly, kept: int = SEVEN_BACK) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     scratch = path.with_suffix(".tmp")
     body = {"nightlies": [entry.to_json() for entry in history]}
-    scratch.write_text(json.dumps(body, indent=2) + "\n")
+    scratch.write_text(json.dumps(body, separators=(",", ":")) + "\n")
     scratch.replace(path)
 
 
@@ -865,7 +885,7 @@ def gate_nightly(
         outcome.notes.append(f"{clip}: no previous nightly; ran the determinism check only")
     else:
         where = f"on the previous nightly {previous.sha[:8]}"
-        outcome.differing_topics = differing_topics(reference.hashes, first.hashes)
+        outcome.differing_topics = changed_topics(reference, first)
         outcome.problems += metric_problems(clip, first.metrics, reference.metrics, where)
         new_red = sorted(set(first.red_checks) - set(reference.red_checks))
         if new_red:
