@@ -3,7 +3,7 @@
 WP-M1 of `docs/plans/forgejo_ci_plan.md`. It puts Grafana OSS at `/metrics/` on genericservername,
 backed by Postgres, with PostgREST as the write and read API. The nightly gate (WP-M2) and the
 compare workflow (WP-M3) post their report documents there. All of the work is in the home-apps
-repo (`~/home-app` on genericservername). This repo gets no code in WP-M1, only this plan and the
+repo (`~/home-apps` on genericservername). This repo gets no code in WP-M1, only this plan and the
 CI plan's status line.
 
 ## Why three services
@@ -65,12 +65,17 @@ create table report (
   `CROSS_CLASS_TOLERANCE` as the gate used it that night. The dashboards read the numbers from the
   data, so `auto_battlebot/verify/playback.py` stays the only place they are set.
 - Roles:
-  - `metrics_writer`: `insert` on `report` and the sequence, nothing else.
+  - `metrics_writer`: `insert` on `report`, `usage` on the sequence, and `select` on the four
+    unique-key columns only. `ON CONFLICT DO NOTHING` needs that `select`; without it every post
+    gets 403. The writer still can't read `doc`.
   - `metrics_reader`: `select` on `report` and the views. PostgREST's anonymous role, and the role
     Grafana's datasource logs in as.
+  - `authenticator`: the login role PostgREST connects as, `noinherit`, granted both roles above.
   - The owner role runs migrations only.
 
-The schema lives in `metrics/db/init/*.sql`, which the Postgres image runs on first start. Later
+The schema lives in `metrics/db/init/`: `00_roles.sh` creates the roles with passwords from the
+container environment, and `01_schema.sql` holds the table, trigger, views and grants. Both are in
+the spike doc as they passed. The Postgres image runs them on first start. Later
 changes go in numbered migration files that are applied by hand with `psql`, each logged in the
 home-apps README.
 
@@ -86,41 +91,20 @@ Every dashboard has variables `machine_class` (default `aarch64_sm87_trt10.3_zed
 1. **Nightly** (home): one time-series panel per key metric (coverage, jumps per minute, command
    means, moving fraction, `gate_pass`), one series per clip, with the sha and Forgejo run in the
    tooltip. Below that is a table of the latest nightly from `measure_delta`: value, `delta_prev`
-   and `delta_7`. Cells are colored on `ratio_prev` and `ratio_7`, red at 1 or over, so a single
-   threshold works for every metric's tolerance.
+   and `delta_7`. A field override on `ratio_prev` (and one on `ratio_7`) sets a colored-background
+   cell, red at 1 or over, applied to the entire row, so a single threshold works for every
+   metric's tolerance and the delta cells turn red with it.
 2. **Run**: variable `forgejo_run`. Red checks, differing topics and problems per clip, read from
    `doc`, plus a link to `/forgejo/beb/auto-battlebot/actions/runs/<n>`.
 3. **Compare**: variable `pr`, which selects the latest compare run for that PR. Base against head
    per clip and metric, with the delta, and the differing topics.
 
-## Step 1: spike (one evening)
+## Step 1: spike (done)
 
-Run the three images by hand on genericservername with `docker run` on a scratch Docker network,
-plus a scratch Caddy route, before any compose work. Each check decides part of step 2 and gets
-recorded in `docs/experiments/platform/YYYY-MM-DD_grafana_metrics_spike.md`.
-
-| Check | Pass | If it fails |
-| --- | --- | --- |
-| Grafana under `/metrics/` with `root_url` and `serve_from_sub_path = true` | Pages, assets, the API and live reload all load through Caddy `handle /metrics/*` with no prefix strip | Grafana gets its own tailnet port and the landing card links there |
-| PostgREST under `/metrics/api/` with `handle_path` | `GET /metrics/api/measure?limit=1` returns JSON | Move it to `/metrics-api/` |
-| Anonymous viewer (`[auth.anonymous] enabled = true`, `org_role = Viewer`) | Dashboards open with no login; editing and Explore need the admin login | Turn Explore off with `[explore] enabled = false` |
-| Telemetry off (`[analytics] reporting_enabled`, `check_for_updates`, `check_for_plugin_updates` all `false`, and `[news] news_feed_enabled = false`) | Over 24 h, `conntrack` on the host shows no connection from the Grafana container outside the Docker network | Put Grafana on an `internal: true` network with Postgres only, with Caddy joined to both |
-| JWT write through PostgREST (`Prefer: resolution=ignore-duplicates`) | Insert with the token returns 201; the same body again leaves one row; no token returns 401 | Write an `rpc/post_report` function that does `on conflict do nothing` |
-| The column-versus-`doc` trigger | A body whose `sha` disagrees with `doc.sha` is rejected | Drop the copied columns and index on `doc` expressions instead |
-| `measure_delta` table coloring on `ratio_*` | Cells at 1 or over render red; deltas below tolerance don't | Color on a boolean `over_tol` column computed in SQL instead |
-| `pg_dump -Fc` restore into a fresh container | Row counts match | Fix the dump flags before writing the backup script |
-
-### Seed data
-
-The seed is one report document per tier, built by hand from
-`auto_battlebot/verify/playback_baselines.json` as it stands after PR #7. It has `kind: nightly`,
-`side: nightly`, sha 434305b3, `forgejo_run: 33`, and the `aarch64_sm87_trt10.3_zed5.2` entries
-for all 3 clips. `tolerances` holds today's `CROSS_CLASS_TOLERANCE`.
-
-Post it with `curl` and the writer token. That tests the document shape and the views before WP-M2
-writes the code. If the shape doesn't fit, fix the CI plan's "Metrics history" section, not the
-seed. Keep the seed files and the `curl` command in the spike doc, because WP-M2's tests use them
-as fixtures.
+Done 2026-11-29: `docs/experiments/platform/2026-11-29_grafana_metrics_spike.md`. 7 of 8 checks
+passed; the 24 h telemetry watch was skipped for the `internal: true` network below. The doc holds
+the passing schema, the seed documents, the `curl` post and the token command, which WP-M2's tests
+use as fixtures. Its findings are folded into step 2.
 
 ## Step 2: build it in home-apps
 
@@ -128,10 +112,10 @@ as fixtures.
 
 ```
 metrics/
-  db/init/*.sql            schema, views, roles (first start only)
+  db/init/00_roles.sh      roles, passwords from .env (first start only)
+  db/init/01_schema.sql    table, trigger, views, grants (first start only)
   db/migrations/*.sql      later changes, applied by hand
   db/data/                 Postgres data dir (bind mount, gitignored)
-  postgrest/postgrest.conf
   grafana/grafana.ini
   grafana/provisioning/datasources/metrics.yaml
   grafana/provisioning/dashboards/metrics.yaml
@@ -141,33 +125,46 @@ metrics/
   README.md                roles, token rotation, migrations, restore
 ```
 
-Secrets go in `metrics/.env`, which is gitignored: the Postgres owner password, the reader
-password, the PostgREST JWT secret and the Grafana admin password.
+Secrets go in `metrics/.env`, which is gitignored, mode 600: the Postgres owner, reader and
+`authenticator` passwords, the PostgREST JWT secret and the Grafana admin password. Each is
+`openssl rand -hex 24` (`-hex 32` for the JWT secret, which PostgREST needs at 32 characters or
+more). Create the data directories under the default `umask 002`: Postgres runs as UID 999 and
+fails with `Permission denied` on a directory only `ben` can enter.
 
 ### Compose
 
 Image-only services like `forgejo`, with no `build:`, all `restart: unless-stopped`, reached only
 through Caddy (`expose`, no `ports`):
 
-- `metrics-db`, container `home-apps-metrics-db`, `postgres:<tag>`. Mounts `./metrics/db/init` at
-  `/docker-entrypoint-initdb.d` and `./metrics/db/data` at `/var/lib/postgresql/data`.
-- `metrics-api`, container `home-apps-metrics-api`, `postgrest/postgrest:<tag>`, port 3000. Config
-  comes from `postgrest.conf`, with `db-anon-role = "metrics_reader"` and `jwt-secret` from
-  `.env`.
-- `metrics-grafana`, container `home-apps-metrics-grafana`, `grafana/grafana-oss:<tag>`, port 3000.
-  Mounts `grafana.ini`, `provisioning/` and `dashboards/` read-only and `grafana/data/` read-write.
+- `metrics-db`, container `home-apps-metrics-db`, `postgres:18.7`. Mounts `./metrics/db/init` at
+  `/docker-entrypoint-initdb.d` and `./metrics/db/data` at `/var/lib/postgresql`. The 18 image
+  refuses a mount at `/var/lib/postgresql/data`; the data lands in `db/data/18/docker/`.
+- `metrics-api`, container `home-apps-metrics-api`, `postgrest/postgrest:v16.6`, port 3000. Config
+  is all environment: `PGRST_DB_URI` as `authenticator`, `PGRST_DB_ANON_ROLE=metrics_reader` and
+  `PGRST_JWT_SECRET` from `.env`. No `postgrest.conf`.
+- `metrics-grafana`, container `home-apps-metrics-grafana`, `grafana/grafana:13.3.2`, port 3000.
+  `grafana/grafana-oss` stopped at 13.0.2; `grafana/grafana` is the OSS build. Mounts
+  `grafana.ini`, `provisioning/` and `dashboards/` read-only and `grafana/data/` read-write.
 
-Pin each `<tag>` to the exact release the spike passed on. Upgrade on purpose, with a backup first.
+These are the tags the spike passed on. Upgrade on purpose, with a backup first.
+
+The three metrics services join only `metrics-internal`, a network with `internal: true`, so none
+of them has a route off the host. `caddy` joins both `default` and `metrics-internal` to proxy
+them, and lists `default` explicitly because naming any network drops the implicit one. This
+holds Grafana to "sends nothing to grafana.com" whatever `grafana.ini` says, including after an
+upgrade adds a call the settings don't cover. Grafana can't install plugins at runtime, which
+WP-M1 doesn't need: the Postgres datasource is built in.
 
 ### Caddy
 
-The API route goes first so it wins. Grafana keeps its prefix (`handle`, not `handle_path`),
-because `serve_from_sub_path` expects to see `/metrics/`.
+PostgREST gets its own prefix, `/metrics-api/`, because Grafana serves its backend under
+`/metrics/api/` (`frontend/settings`, `user`, `live/ws`). Grafana keeps its prefix (`handle`, not
+`handle_path`), because `serve_from_sub_path` expects to see `/metrics/`.
 
 ```
 redir /metrics /metrics/ 301
 
-handle_path /metrics/api/* {
+handle_path /metrics-api/* {
     reverse_proxy metrics-api:3000
 }
 
@@ -179,14 +176,24 @@ handle /metrics/* {
 ### Token
 
 A JWT with `{"role": "metrics_writer"}`, signed with the PostgREST secret and with no expiry,
-stored at `~ci/.config/auto-battlebot/metrics_token` on compute-1, mode 600, owner `ci`. Rotating
-it means a new secret in `.env`, a PostgREST restart and a new token file. The README has the
-steps.
+stored at `~ci/.config/auto-battlebot/metrics_token` on compute-1, mode 600, owner `ci`. The
+spike doc has the standard-library command that mints it. Rotating it means a new secret in
+`.env`, a PostgREST restart and a new token file. The README has the steps.
+
+Every post goes to
+`/metrics-api/report?on_conflict=forgejo_run,machine_class,side,started_at` with
+`Prefer: resolution=ignore-duplicates`. Without `on_conflict`, PostgREST targets the `id` primary
+key and the post fails with 403.
 
 ### Landing card and README
 
-- A card in `caddy/site/index.html` with its own accent, linking to `/metrics/`, which opens the
-  Nightly dashboard (set as the org home dashboard). A second link goes to the Run dashboard.
+- A Grafana tile on the Caddy home page (`caddy/site/index.html`), after the `megamind-sensors`
+  tile: `<a class="app" href="/metrics/" style="--app: #a67ce8">` with the same `mark`, `label` and
+  `go` structure as the others. Name `Metrics`, description "Grafana: nightly playback metrics per
+  clip, with deltas against the previous and 7-back nightly", and a chart-line `mark` icon. The
+  accent is a purple no other tile uses. `/metrics/` opens the Nightly dashboard, set as the org
+  home dashboard; the Run and Compare dashboards are one click away in Grafana, since a tile is a
+  single link.
 - A row in the home-apps README table.
 
 ### Backup
@@ -196,6 +203,11 @@ steps.
 1. `docker exec home-apps-metrics-db pg_dump -U <owner> -Fc metrics > metrics/backup/metrics.dump`
 2. `rsync -a --delete metrics/backup/ megamind:backups/metrics-data/`, with the destination
    overridable through `METRICS_BACKUP_DEST`.
+
+The dump carries the grants but not the roles. A restore starts a fresh `postgres:18.7` with
+`.env` and only `00_roles.sh` in `/docker-entrypoint-initdb.d`, then runs
+`pg_restore -d metrics --exit-on-error`. The README has the steps; the spike restored this way
+with matching row counts.
 
 Cron at `53 3 * * *`, after the recipes backup at 03:47. Grafana's own SQLite holds only the admin
 user and preferences, since dashboards and the datasource are provisioned, so it isn't backed up.
@@ -210,10 +222,12 @@ Losing the database loses only history; the gate never reads it.
      then delete it as the owner.
    - Post it twice and check that it is one row.
    - Post it without the token and check that it gets 401.
-3. Run `backup-metrics.sh` by hand, restore the dump on megamind into a scratch `postgres`
-   container, and compare row counts.
+3. Run `backup-metrics.sh` by hand, restore the dump on megamind into a scratch `postgres:18.7`
+   container that ran `00_roles.sh` first, and compare row counts.
 4. `docker compose restart metrics-db metrics-api metrics-grafana`. The seed survives, and the
    dashboards come back from files.
+5. `docker exec home-apps-metrics-grafana wget -q -T 5 -O /dev/null https://grafana.com` fails,
+   because `metrics-internal` has no route out.
 
 ## Not in WP-M1
 
@@ -225,7 +239,7 @@ Losing the database loses only history; the gate never reads it.
 
 ## Next steps
 
-1. Run the spike and record each check in the spike doc.
-2. Fix the CI plan's "Metrics history" section wherever the spike disagrees with it.
-3. Build step 2 as one home-apps commit and run "Verify". Then mark WP-M1 done in the CI plan and
+1. Build step 2 as one home-apps commit and run "Verify". Then mark WP-M1 done in the CI plan and
    delete this file.
+2. Tear down the spike: remove the `spike-metrics-*` containers and the scratch Caddy route
+   (home-apps `c8d9458`), and delete `~/metrics-spike/` once step 2 has what it needs.

@@ -22,7 +22,9 @@ the previous nightly, the metrics history and its home-apps page, and the PR rev
 - **Jetson playback baselines:** PR #7 (310f6971), recorded on compute-1 from 434305b3. Push CI
   passed (run 33).
 - **WP-M0 done:** the first nightly passed. See "First nightly result" below.
-- **WP-M1 planned:** `docs/plans/metrics_app_plan.md`.
+- **WP-M1 spike done:** 7 of 8 checks passed
+  (`docs/experiments/platform/2026-11-29_grafana_metrics_spike.md`); step 2 is next in
+  `docs/plans/metrics_app_plan.md`.
 - **Decisions (2026-11-28):** HIL stays a dev-box command, not a CI job. Forgejo stays on the 17
   major. `github-sync` replaced the question of Forgejo's built-in push mirror.
 
@@ -99,7 +101,7 @@ as a Forgejo run artifact:
 
 - `auto_battlebot.verify.playback report` builds it from the run directory.
 - `auto_battlebot.verify.playback post` sends it unchanged as the `doc` of one `report` row: a
-  `POST /metrics/api/report` through PostgREST with the writer token and
+  `POST /metrics-api/report?on_conflict=forgejo_run,machine_class,side,started_at` through PostgREST with the writer token and
   `Prefer: resolution=ignore-duplicates`. The nightly's `record` job calls it. The schema and
   the views that break the document into per-metric rows are in `docs/plans/metrics_app_plan.md`.
 - The post never decides the nightly. If the database is unreachable, the document goes to
@@ -109,10 +111,10 @@ as a Forgejo run artifact:
   `tolerances` the gate used, so the dashboards color deltas against the same numbers without a
   second copy. Grafana raises no alerts.
 - `python -m auto_battlebot.verify.playback history --clip sphinx --metric opponent_coverage
-  --last 30` reads `GET /metrics/api/measure` and prints the table, for agents and the terminal. It
+  --last 30` reads `GET /metrics-api/measure` and prints the table, for agents and the terminal. It
   needs no token: reads use PostgREST's anonymous `metrics_reader` role.
-- Token: a PostgREST JWT for role `metrics_writer`, which can insert into `report` and nothing
-  else, at `~ci/.config/auto-battlebot/metrics_token` on compute-1. Any job on compute-1 runs
+- Token: a PostgREST JWT for role `metrics_writer`, which can insert into `report` and read
+  only its four unique-key columns, at `~ci/.config/auto-battlebot/metrics_token` on compute-1. Any job on compute-1 runs
   pushed code as `ci` and can read it, so a pushed branch could post a fake run. Each report
   carries its sha and Forgejo run, so a fake shows up as a point with no matching nightly; I accept
   that.
@@ -202,6 +204,6 @@ whether it reruns automatically on every push to the PR or only on request.
 ## Next steps
 
 1. List the 33 skipped tests from a nightly x86 log (`pytest -rs`) and confirm the `gpu` tests ran.
-2. Run the WP-M1 spike in `docs/plans/metrics_app_plan.md`, then build the app.
+2. Build WP-M1 step 2 in home-apps from `docs/plans/metrics_app_plan.md`.
 3. Build WP-M2 (nightly gate) as its own PR after WP-M1.
 4. When WP-M4 lands, move "PR reviewer (later)" into its own plan and delete this one.
