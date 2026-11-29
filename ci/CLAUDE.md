@@ -48,7 +48,7 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
 | File | Trigger | Jobs |
 | --- | --- | --- |
 | `.forgejo/workflows/push.yml` | every branch push | `verify jetson`: `--fast --target jetson`; `verify x86`: `--fast --target x86` |
-| `.forgejo/workflows/nightly.yml` | 03:00 UTC, `workflow_dispatch` | `verify jetson`: `--nightly --playback --target jetson`; `verify x86`: `--nightly --target x86` |
+| `.forgejo/workflows/nightly.yml` | 03:00 America/New_York, `workflow_dispatch` | `verify jetson`: `--nightly --playback --target jetson`; `verify x86`: `--nightly --target x86` |
 | `.forgejo/workflows/verify.yml` | `workflow_call` | checkout, `ci/link_data.sh`, on the Jetson `ci_clips check` and `ci/build_engines.sh`, then one `scripts/verify <args> --stream --group <name>` step per group, gated on `runs-on` and `--nightly` |
 
 - Checkout is plain `git fetch --depth=1` with `github.token`. `actions/checkout` drops the

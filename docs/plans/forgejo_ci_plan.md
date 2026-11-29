@@ -215,7 +215,7 @@ tailnet. New `tier` values become new benchmarks with no schema change.
 ## First nightly
 
 Nightly has not run yet: `~ci/ci-data/nightly_last_sha` does not exist. Run it once the Jetson
-baselines are on `main`, by `workflow_dispatch` or at 03:00 UTC, and check:
+baselines are on `main`, by `workflow_dispatch` or at 03:00 America/New_York, and check:
 
 1. Forgejo 17 honours job `outputs`, `needs` and `if` on jobs that call a reusable workflow. If it
    does not, the `changed` gate moves into `verify.yml` as its first step.
