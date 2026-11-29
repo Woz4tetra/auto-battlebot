@@ -36,11 +36,3 @@ jobs:
     with:
       runs-on: x86
       args: --nightly --target x86
-  record:
-    needs: [changed, jetson, x86]
-    if: always() && needs.changed.outputs.run == 'true'
-    runs-on: jetson
-    steps:
-      - env:
-          SHA: ${{ github.sha }}
-        run: echo "$SHA" > ~/ci-data/nightly_last_sha

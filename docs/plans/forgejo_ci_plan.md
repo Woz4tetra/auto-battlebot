@@ -112,7 +112,7 @@ already fails on the `/forgejo/` sub-path), and the database and the spool hold 
 - `auto_battlebot.verify.playback post` sends it unchanged as the `doc` of one `report` row: a
   `POST /metrics-api/report?on_conflict=forgejo_run,machine_class,side,started_at` through PostgREST with the writer token and
   `Prefer: resolution=ignore-duplicates`. The Jetson nightly job's `metrics post` step calls it;
-  `record` has no checkout or venv, so it only writes `nightly_last_sha`. The schema and
+  The Jetson job's `record nightly sha` step writes `nightly_last_sha`. The schema and
   the views that break the document into per-metric rows are in
   `docs/reference/tools/metrics_app.md`.
 - The post never decides the nightly. If the database is unreachable, the document goes to
