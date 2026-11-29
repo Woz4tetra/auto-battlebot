@@ -34,7 +34,7 @@ PROFILE_SUFFIX = {"lockstep": "lockstep", "realtime": "playback"}
 CAMERA_FPS = 30.0
 RUNS_KEPT = 5
 CLIP_TIMEOUT_S = 900.0
-AA_RUNS = 5
+AA_RUNS = 20
 NIGHTLY_REFERENCE_DIR = Path.home() / "ci-data" / "playback_last"
 SEVEN_BACK = 7
 
