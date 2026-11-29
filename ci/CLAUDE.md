@@ -61,9 +61,9 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
   `workflow_dispatch` always runs. Forgejo runs `schedule` only from the default branch, so a
   nightly change takes effect after it merges.
 - `compare.yml` checks out the dispatched `main` for the harness and adds worktrees
-  `sides/base` (merge base) and `sides/head` (`refs/pull/<n>/head`). Each side gets
-  `ci/link_data.sh --data-only`, `ci/build_engines.sh --root sides/<side>` and a release build of
-  `auto_battlebot` in `sides/<side>/build/`; `playback check --app-root sides/<side>` runs that
+  `sides/base` (merge base) and `sides/head` (`refs/pull/<n>/head`). Each side gets this
+  checkout's `ci/link_data.sh --data-only` and `ci/build_engines.sh --root sides/<side>`, and a
+  release build of `auto_battlebot` in `sides/<side>/build/`; `playback check --app-root sides/<side>` runs that
   build from that tree, so its `config/` applies. Base runs first and writes `compare_ref/`; head
   is gated on it with `--runs 1`. Neither side's gate fails the run. Start it from Actions >
   compare > Run workflow.
