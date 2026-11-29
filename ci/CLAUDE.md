@@ -28,7 +28,9 @@ Topology diagram: `docs/diagrams/forgejo_ci_topology.svg`.
 
 ```bash
 git remote -v   # origin = forgejo:beb/auto-battlebot.git (fetch, push); github = fetch only, push DISABLED
-python -m auto_battlebot.ci.forge pr create          # PR from the current branch into main
+python -m auto_battlebot.ci.forge branch new <slug>  # issue + branch <prefix>/<issue>-<slug> off origin/main
+python -m auto_battlebot.ci.forge branch new <slug> -w .claude/worktrees/<name>  # same, in a new worktree
+python -m auto_battlebot.ci.forge pr create          # PR from the current branch into main, Closes #<issue>
 python -m auto_battlebot.ci.forge pr view --comments # current branch's PR, with review comments
 python -m auto_battlebot.ci.forge pr list
 python -m auto_battlebot.ci.forge run list
@@ -36,8 +38,12 @@ python -m auto_battlebot.ci.forge run view [N|URL] --log-failed
 python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure, 2 pending, 3 unreachable or dirty
 ```
 
-- `forge` and `status` read `~/.config/auto-battlebot/forgejo.toml` (url, repo) and
-  `~/.config/auto-battlebot/forgejo_token` (a `write:repository` token).
+- `forge` and `status` read `~/.config/auto-battlebot/forgejo.toml` (`url`, `repo`, and the
+  optional `branch_prefix`, e.g. `"benw"`) and `~/.config/auto-battlebot/forgejo_token` (a
+  `write:repository` and `write:issue` token).
+- `branch new` takes the branch number from the issue Forgejo creates, so two machines or agents
+  starting branches at once never get the same number. Issues and PRs share one counter, so the
+  PR number is never the branch number.
 - `main` protection: no direct pushes, PR required, required checks `push / verify jetson (push)`
   and `push / verify x86 (push)`. Merged head branches are deleted by default.
 - `scripts/deploy_to_jetson.sh` runs `ci.status HEAD` (5 s timeout, 15 s cap) before rsync and
