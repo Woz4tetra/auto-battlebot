@@ -135,7 +135,7 @@ def verify(
 
     tiers = playback + tuple(t for t in nightly_tiers(target, nightly) if t not in playback)
     groups = suites.plan(root, selection, fast, target, nightly, gpu_ok) + [
-        suites.playback_group(root, tier) for tier in tiers
+        suites.playback_group(root, tier, nightly) for tier in tiers
     ]
     if group is not None:
         before, groups = suites.only_group(before, groups, group)

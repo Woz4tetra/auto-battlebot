@@ -74,8 +74,9 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
 | firmware native (`pio test -e native`) | | yes | | yes |
 | web check and vitest | | yes | | yes |
 | lint (`scripts/lint --dry-run --strict` plus) | `--only=protocol`, after the gtest build | `--skip=protocol --quick` | `--only=protocol`, after the gtest build | `--skip=protocol --skip=clang-tidy` |
-| playback lockstep (`--playback`) | | | yes | |
+| playback lockstep (`--playback`) | | | against the past nightlies | |
 | playback real time | | | yes | |
+| metrics report and post | | | yes | |
 | release build of every target in `build/` | | | yes | |
 | gtest under ASan in `build-asan/` | | | yes | |
 
@@ -86,6 +87,12 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
   `gpu_queue.gpu_busy_processes`, so a training run defers gpu tests to a later nightly.
 - `--nightly` without `--target` exits 2. `--strict` fails a step on a missing lint tool.
 - `--playback` configures `build/` as a release build when `build/Makefile` is missing.
+- With `--nightly`, the lockstep group runs `playback check --tier lockstep --nightly`: each clip
+  twice, gated on the previous nightly and the one 7 runs back in `~ci/ci-data/playback_last/`,
+  never on `playback_baselines.json`. Rules: `docs/reference/tools/playback_regression.md`.
+- `metrics report` joins both tiers' `clips.json` into one document in `~ci/ci-data/metrics_spool/`;
+  `metrics post` sends the spool to the metrics app oldest first and always exits 0
+  (`docs/reference/tools/metrics_app.md`).
 
 ## CI data on the Jetson
 
@@ -96,6 +103,8 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
   engines/<sha256 prefix>_trt<v>/  engines built on this box, plus timing_<trt version>.cache
   ccache/  npm/  third_party/foxglove/
   nightly_last_sha
+  playback_last/<machine class>.json  the last 7 nightlies' lockstep hashes, metrics and red checks
+  metrics_spool/                   report documents not yet posted; rejected/ holds the 400s
 ```
 
 - `python -m auto_battlebot.verify.ci_clips write` hashes every clip and engine source into
@@ -106,10 +115,10 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
   engine the clip profiles name on a cache miss and symlinks the name the config expects to the
   cached engine. Engines are never copied between boxes. `ci_engines list --tag aarch64_sm87`
   prints the mapping.
-- Playback baselines live in `auto_battlebot/verify/playback_baselines.json`, one entry per
+- Committed playback baselines live in `auto_battlebot/verify/playback_baselines.json`, one entry per
   machine class (`python -m auto_battlebot.verify.playback machine`). Record them on the box that
   runs them, in a `ci` checkout of the commit, with the runner stopped so no job moves the
-  real-time bounds:
+  real-time bounds. The nightly reads only the `realtime` tier from it:
   ```bash
   venv/bin/python -m auto_battlebot.verify.playback baseline --tier lockstep
   venv/bin/python -m auto_battlebot.verify.playback baseline --tier realtime

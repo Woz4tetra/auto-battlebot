@@ -302,7 +302,7 @@ def release_group(root: Path) -> Group:
     return Group("release", [*([configure] if configure else []), build])
 
 
-def playback_group(root: Path, tier: str) -> Group:
+def playback_group(root: Path, tier: str, nightly: bool = False) -> Group:
     """Build the app, then replay the clips for one playback tier."""
     configure = release_configure_step(root)
     build = Step(
@@ -319,6 +319,8 @@ def playback_group(root: Path, tier: str) -> Group:
         root,
     )
     command = [python_bin(root), "-m", "auto_battlebot.verify.playback", "check", "--tier", tier]
+    if nightly and tier == "lockstep":
+        command.append("--nightly")
     steps = [*([configure] if configure else []), build, Step(f"playback {tier}", command, root)]
     return Group(f"playback {tier}", steps)
 
