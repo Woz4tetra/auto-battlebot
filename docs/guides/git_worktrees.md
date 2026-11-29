@@ -9,12 +9,13 @@ Branch from `origin/main` by hand. `isolation: "worktree"` in an agent call bran
 base.
 
 ```bash
-python -m auto_battlebot.ci.forge branch new <slug> -w .claude/worktrees/<name>
+python -m auto_battlebot.ci.forge branch new <slug> --problem "<sentence>" \
+  --criterion "<check>" -w .claude/worktrees/<name>
 cd .claude/worktrees/<name>
 ```
 
-`branch new` fetches `origin/main`, opens an issue, and names the branch
-`<prefix>/<issue>-<slug>`.
+`branch new` fetches `origin/main`, opens an issue with the problem and acceptance criteria, and
+names the branch `<prefix>/<issue>-<slug>`.
 
 ## Lint and push
 

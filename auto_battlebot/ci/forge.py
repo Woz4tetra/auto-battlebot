@@ -243,8 +243,8 @@ class Client:
         fields = {"base": base, "head": head, "title": title, "body": body}
         return PullRequest.from_api(self.json(CREATE_PULL, body=fields))
 
-    def create_issue(self, title: str) -> tuple[int, str]:
-        issue = self.json(CREATE_ISSUE, body={"title": title})
+    def create_issue(self, title: str, body: str) -> tuple[int, str]:
+        issue = self.json(CREATE_ISSUE, body={"title": title, "body": body})
         return int(issue["number"]), str(issue.get("html_url", ""))
 
     def issue_comments(self, number: int) -> list[Comment]:
@@ -559,11 +559,30 @@ def branch_name(prefix: str, number: int, slug: str) -> str:
     return f"{prefix}/{name}" if prefix else name
 
 
+@dataclass(frozen=True)
+class Ticket:
+    """The issue body a branch starts from: the problem and how to tell it is solved."""
+
+    problem: str
+    criteria: list[str]
+
+    def __post_init__(self) -> None:
+        if not self.problem.strip() or "\n" in self.problem.strip():
+            raise ForgeError(f"--problem must be one sentence on one line: {self.problem!r}")
+        if not self.criteria or not all(c.strip() for c in self.criteria):
+            raise ForgeError("give at least one non-empty --criterion")
+
+    def body(self) -> str:
+        checks = "\n".join(f"- [ ] {criterion.strip()}" for criterion in self.criteria)
+        return f"## Problem\n\n{self.problem.strip()}\n\n## Acceptance criteria\n\n{checks}\n"
+
+
 def cmd_branch_new(client: Client, args: argparse.Namespace, now: datetime) -> int:
     if not SLUG.fullmatch(args.slug):
         raise ForgeError(f"slug must be lowercase words joined by dashes: {args.slug!r}")
+    ticket = Ticket(args.problem, args.criterion)
     git_out(args.root, "fetch", "origin", args.base)
-    number, url = client.create_issue(args.slug.replace("-", " ").capitalize())
+    number, url = client.create_issue(args.slug.replace("-", " ").capitalize(), ticket.body())
     branch = branch_name(client.forge.branch_prefix, number, args.slug)
     start = f"origin/{args.base}"
     if args.worktree is None:
@@ -659,6 +678,13 @@ def parser() -> argparse.ArgumentParser:
         "new", help="Open an issue and branch <prefix>/<number>-<slug> off base"
     )
     new.add_argument("slug", help="Short descriptor, e.g. adds-a-feature")
+    new.add_argument("--problem", required=True, help="One sentence: the problem the branch solves")
+    new.add_argument(
+        "--criterion",
+        action="append",
+        required=True,
+        help="One acceptance criterion; repeat for each",
+    )
     new.add_argument("-B", "--base", default="main")
     new.add_argument("-w", "--worktree", type=Path, help="Add a worktree here instead of switching")
     new.add_argument("--root", type=Path, default=Path.cwd(), help=argparse.SUPPRESS)
