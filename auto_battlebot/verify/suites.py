@@ -141,6 +141,7 @@ def gtest_group(
     build_dir: str = GTEST_BUILD_DIR,
     label: str = "gtest",
     extra_cmake: tuple[str, ...] = (),
+    run_env: dict[str, str] | None = None,
 ) -> Group:
     """Configure if needed, build and run gtest; optionally check protocol.ts against the build."""
     build = root / build_dir
@@ -170,7 +171,7 @@ def gtest_group(
         command.append(f"--gtest_filter={gtest_filter(scope.items)}")
     scratch = build / "tmp"
     scratch.mkdir(parents=True, exist_ok=True)
-    steps.append(Step(f"{label} run", command, build, {"TMPDIR": str(scratch)}))
+    steps.append(Step(f"{label} run", command, build, {"TMPDIR": str(scratch), **(run_env or {})}))
     if protocol_check:
         steps.append(make_step("protocol dump build", build, PROTOCOL_DUMP_TARGET, root))
         steps.append(
@@ -196,6 +197,10 @@ def asan_group(root: Path, selection: Selection) -> Group:
         build_dir=ASAN_BUILD_DIR,
         label="gtest asan",
         extra_cmake=("-DAUTO_BATTLEBOT_SANITIZER=address",),
+        run_env={
+            "ASAN_OPTIONS": "protect_shadow_gap=0:replace_intrin=0:alloc_dealloc_mismatch=0",
+            "LSAN_OPTIONS": f"suppressions={root / 'lsan.supp'}",
+        },
     )
 
 

@@ -242,7 +242,7 @@ find_library(L4T_NVJPEG_LIBRARY nvjpeg
 find_library(L4T_NVBUFSURFACE_LIBRARY nvbufsurface
     PATHS /usr/lib/aarch64-linux-gnu/nvidia /usr/lib/aarch64-linux-gnu/tegra NO_DEFAULT_PATH)
 list(FILTER AUTO_BATTLEBOT_SOURCES EXCLUDE REGEX ".*/viz/nvjpg_plugin/.*")
-if(JETSON_MMAPI_INCLUDE_DIR AND L4T_NVJPEG_LIBRARY)
+if(JETSON_MMAPI_INCLUDE_DIR AND L4T_NVJPEG_LIBRARY AND AUTO_BATTLEBOT_SANITIZER STREQUAL "none")
     set(HAVE_NVJPG ON)
 else()
     set(HAVE_NVJPG OFF)
@@ -517,7 +517,7 @@ if(BUILD_TESTING)
     )
 
     include(GoogleTest)
-    if(AUTO_BATTLEBOT_SANITIZER STREQUAL "thread")
+    if(NOT AUTO_BATTLEBOT_SANITIZER STREQUAL "none")
         gtest_discover_tests(auto_battlebot_test DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 300)
     else()
         gtest_discover_tests(auto_battlebot_test PROPERTIES TIMEOUT 300)

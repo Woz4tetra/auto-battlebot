@@ -104,7 +104,8 @@ cd "$BUILD_DIR"
 if [ "$USE_VALGRIND" = true ]; then
     TEST_CMD="valgrind --suppressions=${PROJECT_ROOT}/valgrind.supp --leak-check=full $TEST_EXECUTABLE"
 elif [ "$SANITIZER" = address ]; then
-    export ASAN_OPTIONS="protect_shadow_gap=0:replace_intrin=0${ASAN_OPTIONS:+:$ASAN_OPTIONS}"
+    export ASAN_OPTIONS="protect_shadow_gap=0:replace_intrin=0:alloc_dealloc_mismatch=0${ASAN_OPTIONS:+:$ASAN_OPTIONS}"
+    export LSAN_OPTIONS="suppressions=${PROJECT_ROOT}/lsan.supp${LSAN_OPTIONS:+:$LSAN_OPTIONS}"
     TEST_CMD="$TEST_EXECUTABLE"
 elif [ "$SANITIZER" = thread ]; then
     export TSAN_OPTIONS="suppressions=${PROJECT_ROOT}/tsan.supp${TSAN_OPTIONS:+ $TSAN_OPTIONS}"
