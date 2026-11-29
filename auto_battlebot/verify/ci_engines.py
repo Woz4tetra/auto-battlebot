@@ -149,9 +149,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("action", choices=("build", "list"))
     parser.add_argument("--cache", type=Path, default=DEFAULT_CACHE)
     parser.add_argument("--tag", help="Platform tag to list for (default: this box)")
+    parser.add_argument(
+        "--root", type=Path, default=REPO_ROOT, help="Checkout whose configs name the engines"
+    )
     args = parser.parse_args(argv)
     if args.action == "build":
-        return build(args.cache)
+        return build(args.cache, args.root.resolve())
     targets, missing = required_engines(args.tag or platform_tag())
     for target in targets:
         print(f"{target.engine.relative_to(REPO_ROOT)} <- {target.cli}")

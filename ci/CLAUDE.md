@@ -49,6 +49,7 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
 | --- | --- | --- |
 | `.forgejo/workflows/push.yml` | every branch push | `verify jetson`: `--fast --target jetson`; `verify x86`: `--fast --target x86` |
 | `.forgejo/workflows/nightly.yml` | 03:00 America/New_York, `workflow_dispatch` | `verify jetson`: `--nightly --playback --target jetson`; `verify x86`: `--nightly --target x86` |
+| `.forgejo/workflows/compare.yml` | `workflow_dispatch` with `pr` | `compare PR <n>` on the Jetson: lockstep clips at the PR's merge base and head, one PR comment, both documents to the metrics app |
 | `.forgejo/workflows/verify.yml` | `workflow_call` | checkout, `ci/link_data.sh`, on the Jetson `ci_clips check` and `ci/build_engines.sh`, then one `scripts/verify <args> --stream --group <name>` step per group, gated on `runs-on` and `--nightly` |
 
 - Checkout is plain `git fetch --depth=1` with `github.token`. `actions/checkout` drops the
@@ -59,6 +60,13 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
   `~ci/ci-data/nightly_last_sha`, and `record` writes it after both jobs, pass or fail.
   `workflow_dispatch` always runs. Forgejo runs `schedule` only from the default branch, so a
   nightly change takes effect after it merges.
+- `compare.yml` checks out the dispatched `main` for the harness and adds worktrees
+  `sides/base` (merge base) and `sides/head` (`refs/pull/<n>/head`). Each side gets
+  `ci/link_data.sh --data-only`, `ci/build_engines.sh --root sides/<side>` and a release build of
+  `auto_battlebot` in `sides/<side>/build/`; `playback check --app-root sides/<side>` runs that
+  build from that tree, so its `config/` applies. Base runs first and writes `compare_ref/`; head
+  is gated on it with `--runs 1`. Neither side's gate fails the run. Start it from Actions >
+  compare > Run workflow.
 - `ci/link_data.sh` links `~ci/venv`, `~ci/ci-data/{svo,models,third_party/foxglove}` into the
   checkout, re-points the venv's editable install at it (`pip install -e . --no-deps`), and runs
   `npm ci --prefix web` with a cache in `~ci/ci-data/npm`. Rebuild `~ci/venv` with

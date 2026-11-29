@@ -25,6 +25,7 @@ the previous nightly, the metrics history and its home-apps page, and the PR rev
 - **WP-M2 built** on `benw/nightly-gate`, waiting on review and a dispatched nightly. Code in
   `auto_battlebot/verify/playback.py` and `metrics_report.py`, rules in
   `docs/reference/tools/playback_regression.md`.
+- **WP-M3 built** on `benw/compare-workflow`, stacked on WP-M2.
 - **WP-M1 done:** Grafana, Postgres and PostgREST at `/metrics/` and `/metrics-api/`, home-apps
   `361b426` and `065a73a`, seeded with run 33. Every check in the plan's Verify passed on
   2026-11-29: compute-1's `ci` posts with its token (201, a replay leaves one row, no token 401),

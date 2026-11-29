@@ -34,7 +34,7 @@ def test_first_nightly_runs_only_the_determinism_check() -> None:
     second = digest({"/a": "1", DEPTH_TOPIC: "2"}, x=1.000004)
     outcome = playback.gate_nightly("clip", first, second, None, None)
     assert outcome.problems == []
-    assert outcome.notes[-1] == "clip: no previous nightly; ran the determinism check only"
+    assert outcome.notes[-1] == "clip: no previous run stored; gated on its own two runs only"
     assert outcome.max_robot_move_um == pytest.approx(4.0)
     assert outcome.to_doc()["gate"] == "pass"
 
@@ -51,7 +51,7 @@ def test_a_metric_past_tolerance_of_the_previous_nightly_fails() -> None:
     previous = nightly("aaaaaaaa1", digest({"/a": "1"}, opponent_coverage=0.5))
     outcome = playback.gate_nightly("clip", got, got, previous, None)
     assert outcome.problems == [
-        "clip: opponent_coverage 0.6000 vs 0.5000 on the previous nightly aaaaaaaa (tolerance 0.05)"
+        "clip: opponent_coverage 0.6000 vs 0.5000 on the previous run aaaaaaaa (tolerance 0.05)"
     ]
     assert outcome.differing_topics == ["/a"]
     assert "clip:   opponent_coverage: 0.500000 -> 0.600000" in outcome.notes
@@ -72,8 +72,7 @@ def test_slow_drift_trips_the_seven_back_gate() -> None:
     seven_back = nightly("cccccccc", digest({"/a": "1"}, our_jumps_per_min=1.0))
     outcome = playback.gate_nightly("clip", got, got, previous, seven_back)
     assert outcome.problems == [
-        "clip: our_jumps_per_min 3.5000 vs 1.0000 on the nightly 7 runs back cccccccc"
-        " (tolerance 2.0)"
+        "clip: our_jumps_per_min 3.5000 vs 1.0000 on the run 7 back cccccccc (tolerance 2.0)"
     ]
 
 
@@ -82,9 +81,7 @@ def test_a_red_check_the_previous_nightly_did_not_have_fails() -> None:
     outcome = playback.gate_nightly(
         "clip", got, got, nightly("dddddddd", digest({"/a": "1"})), None
     )
-    assert outcome.problems == [
-        "clip: red checks ['camera'] not seen on the previous nightly dddddddd"
-    ]
+    assert outcome.problems == ["clip: red checks ['camera'] not seen on the previous run dddddddd"]
 
 
 def test_the_reference_keeps_the_newest_seven_nightlies(tmp_path: Path) -> None:
@@ -117,7 +114,7 @@ def test_depth_noise_against_the_previous_nightly_is_not_a_differing_topic() -> 
 
 def fake_replays(monkeypatch: pytest.MonkeyPatch, results: list[playback.Digest]) -> None:
     queue = list(results)
-    monkeypatch.setattr(playback, "replay", lambda clip, tier, out_dir: queue.pop(0))
+    monkeypatch.setattr(playback, "replay", lambda clip, tier, out_dir, app_root: queue.pop(0))
     monkeypatch.setattr(playback, "machine_class", lambda: "m")
     monkeypatch.setattr(
         playback,
@@ -142,7 +139,7 @@ def test_nightly_check_gates_on_the_reference_writes_a_new_one_and_a_clip_report
     moved = digest({"/a": "2"}, moving_fraction=0.9)
     fake_replays(monkeypatch, [moved, moved])
 
-    assert playback.check("lockstep", nightly=True, reference_dir=reference) == 1
+    assert playback.check("lockstep", reference_dir=reference) == 1
 
     stored = playback.load_nightlies(playback.nightly_file("m", reference))
     assert [(entry.sha, entry.forgejo_run) for entry in stored] == [
@@ -164,11 +161,11 @@ def test_a_clip_whose_app_fails_still_reports(
     monkeypatch.setattr(playback, "new_run_dir", lambda tier: run_dir)
     fake_replays(monkeypatch, [])
 
-    def crash(clip: playback.Clip, tier: str, out_dir: Path) -> playback.Digest:
+    def crash(clip: playback.Clip, tier: str, out_dir: Path, app_root: Path) -> playback.Digest:
         raise RuntimeError("app exited 139 with 0 MCAPs")
 
     monkeypatch.setattr(playback, "replay", crash)
-    assert playback.check("lockstep", nightly=True, reference_dir=tmp_path / "last") == 1
+    assert playback.check("lockstep", reference_dir=tmp_path / "last") == 1
     (entry,) = json.loads((run_dir / metrics_report.CLIPS_REPORT).read_text())["clips"]
     assert entry["problems"] == ["clip: app exited 139 with 0 MCAPs"]
     assert entry["metrics"] == {}
@@ -302,3 +299,38 @@ def test_history_reads_measure_and_prints_oldest_first(capsys: pytest.CaptureFix
     assert lines[1].split()[:2] == ["2026-11-28T03:00:00+00:00", "aaaaaaaa"]
     assert lines[2].split()[-1] == "+0.0200"
     assert lines[-1] == "tolerance 0.05"
+
+
+def test_one_run_per_clip_skips_the_determinism_check() -> None:
+    got = digest({"/a": "2"})
+    outcome = playback.gate_nightly(
+        "clip", got, None, nightly("aaaaaaaa", digest({"/a": "1"})), None
+    )
+    assert (outcome.problems, outcome.max_robot_move_um) == ([], None)
+    assert outcome.differing_topics == ["/a"]
+
+
+def test_run_clip_runs_the_app_from_its_own_checkout(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    seen: list[tuple[list[str], Path]] = []
+
+    def run(command: list[str], cwd: Path, **kwargs: object) -> object:
+        seen.append((command, cwd))
+        (tmp_path / "out" / "x.mcap").write_bytes(b"")
+        return type("Done", (), {"returncode": 0})()
+
+    monkeypatch.setattr(playback.subprocess, "run", run)
+    c = playback.Clip("clip", "rec", "mrs_buff_mk3", 10, 0, Path("/x.svo2"))
+    playback.run_clip(c, "lockstep", tmp_path / "out", tmp_path / "side")
+    ((command, cwd),) = seen
+    assert command[0] == str(tmp_path / "side" / "build" / "auto_battlebot")
+    assert cwd == tmp_path / "side"
+
+
+def test_check_cli_takes_a_reference_runs_and_app_root() -> None:
+    args = playback.parse_args(["check", "--reference", "ref", "--runs", "1", "--app-root", "side"])
+    assert (args.reference, args.runs, args.app_root) == (Path("ref"), 1, Path("side"))
+    nightly_args = playback.parse_args(["check", "--nightly"])
+    assert nightly_args.reference == playback.NIGHTLY_REFERENCE_DIR
+    assert playback.parse_args(["check"]).reference is None

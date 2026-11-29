@@ -1,0 +1,64 @@
+name: compare
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: PR number
+        required: true
+jobs:
+  compare:
+    name: compare PR ${{ inputs.pr }}
+    runs-on: jetson
+    env:
+      PR: ${{ inputs.pr }}
+    steps:
+      - name: checkout
+        env:
+          TOKEN: ${{ github.token }}
+          SERVER: ${{ github.server_url }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          git -c init.defaultBranch=main init -q .
+          git -c http.extraHeader="Authorization: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)" \
+            fetch -q "$SERVER/$REPO.git" "$SHA" "+refs/pull/$PR/head:refs/compare/head" "+refs/heads/main:refs/compare/main"
+          git checkout -q --detach "$SHA"
+          base=$(git merge-base refs/compare/head refs/compare/main)
+          head=$(git rev-parse refs/compare/head)
+          git worktree add -q --detach sides/base "$base"
+          git worktree add -q --detach sides/head "$head"
+          echo "BASE_SHA=$base" >> "$GITHUB_ENV"
+          echo "HEAD_SHA=$head" >> "$GITHUB_ENV"
+          echo "PR $PR: base $base, head $head"
+      - name: link data
+        run: |
+          ci/link_data.sh
+          (cd sides/base && ci/link_data.sh --data-only)
+          (cd sides/head && ci/link_data.sh --data-only)
+      - name: check clips
+        run: venv/bin/python -m auto_battlebot.verify.ci_clips check
+      - name: base
+        run: |
+          ci/build_engines.sh --root sides/base
+          cmake -S sides/base -B sides/base/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build sides/base/build --target auto_battlebot -j6
+          venv/bin/python -m auto_battlebot.verify.playback check --tier lockstep \
+            --reference compare_ref --runs 1 --app-root sides/base || true
+          venv/bin/python -m auto_battlebot.verify.playback report --kind compare --side base \
+            --sha "$BASE_SHA" --base-sha "$BASE_SHA" --pr "$PR" --out base.json --spool
+      - name: head
+        run: |
+          ci/build_engines.sh --root sides/head
+          cmake -S sides/head -B sides/head/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build sides/head/build --target auto_battlebot -j6
+          venv/bin/python -m auto_battlebot.verify.playback check --tier lockstep \
+            --reference compare_ref --runs 1 --app-root sides/head || true
+          venv/bin/python -m auto_battlebot.verify.playback report --kind compare --side head \
+            --sha "$HEAD_SHA" --base-sha "$BASE_SHA" --pr "$PR" --out head.json --spool
+      - name: comment
+        env:
+          FORGEJO_TOKEN: ${{ github.token }}
+        run: venv/bin/python -m auto_battlebot.verify.playback comment --pr "$PR" --base base.json --head head.json
+      - name: metrics post
+        if: ${{ !cancelled() }}
+        run: venv/bin/python -m auto_battlebot.verify.playback post
