@@ -22,6 +22,9 @@ the previous nightly, the metrics history and its home-apps page, and the PR rev
 - **Jetson playback baselines:** PR #7 (310f6971), recorded on compute-1 from 434305b3. Push CI
   passed (run 33).
 - **WP-M0 done:** the first nightly passed. See "First nightly result" below.
+- **WP-M2 built** on `benw/nightly-gate`, waiting on review and a dispatched nightly. Code in
+  `auto_battlebot/verify/playback.py` and `metrics_report.py`, rules in
+  `docs/reference/tools/playback_regression.md`.
 - **WP-M1 done:** Grafana, Postgres and PostgREST at `/metrics/` and `/metrics-api/`, home-apps
   `361b426` and `065a73a`, seeded with run 33. Every check in the plan's Verify passed on
   2026-11-29: compute-1's `ci` posts with its token (201, a replay leaves one row, no token 401),
@@ -74,8 +77,9 @@ before.
 
 ## Metrics history
 
-Every nightly and every `compare` run writes one JSON document to its run directory and uploads it
-as a Forgejo run artifact:
+Every nightly and every `compare` run writes one JSON document to `~ci/ci-data/metrics_spool/`.
+There is no Forgejo run artifact: the workflows run no `actions/*` steps (`actions/checkout`
+already fails on the `/forgejo/` sub-path), and the database and the spool hold every document.
 
 ```json
 {
@@ -106,7 +110,8 @@ as a Forgejo run artifact:
 - `auto_battlebot.verify.playback report` builds it from the run directory.
 - `auto_battlebot.verify.playback post` sends it unchanged as the `doc` of one `report` row: a
   `POST /metrics-api/report?on_conflict=forgejo_run,machine_class,side,started_at` through PostgREST with the writer token and
-  `Prefer: resolution=ignore-duplicates`. The nightly's `record` job calls it. The schema and
+  `Prefer: resolution=ignore-duplicates`. The Jetson nightly job's `metrics post` step calls it;
+  `record` has no checkout or venv, so it only writes `nightly_last_sha`. The schema and
   the views that break the document into per-metric rows are in
   `docs/reference/tools/metrics_app.md`.
 - The post never decides the nightly. If the database is unreachable, the document goes to

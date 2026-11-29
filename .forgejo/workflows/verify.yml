@@ -66,3 +66,9 @@ jobs:
       - name: playback realtime
         if: ${{ !cancelled() && steps.link.outcome == 'success' && inputs.runs-on == 'jetson' && contains(inputs.args, '--nightly') }}
         run: scripts/verify ${{ inputs.args }} --stream --group playback-realtime
+      - name: metrics report
+        if: ${{ !cancelled() && steps.link.outcome == 'success' && inputs.runs-on == 'jetson' && contains(inputs.args, '--nightly') }}
+        run: venv/bin/python -m auto_battlebot.verify.playback report --kind nightly
+      - name: metrics post
+        if: ${{ !cancelled() && steps.link.outcome == 'success' && inputs.runs-on == 'jetson' && contains(inputs.args, '--nightly') }}
+        run: venv/bin/python -m auto_battlebot.verify.playback post

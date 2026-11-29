@@ -14,12 +14,17 @@ venv/bin/python -m auto_battlebot.verify.playback check --tier lockstep --clip s
 venv/bin/python -m auto_battlebot.verify.playback baseline --tier lockstep
 venv/bin/python -m auto_battlebot.verify.playback baseline --tier realtime --runs 5
 venv/bin/python -m auto_battlebot.verify.playback machine    # this box's machine class
+venv/bin/python -m auto_battlebot.verify.playback check --tier lockstep --nightly
+venv/bin/python -m auto_battlebot.verify.playback report --kind nightly   # into the spool
+venv/bin/python -m auto_battlebot.verify.playback post
+venv/bin/python -m auto_battlebot.verify.playback history --clip sphinx --metric opponent_coverage --last 30
 ```
 
 A tier flag alone runs only that tier. With `--fast`, `--changed`, or `--suite` the suites run
 too, in parallel with the tier. Each clip's app log, scratch profile, and MCAP land in
 `data/verify/playback/<stamp>_<tier>/<clip>/`; the newest 5 runs are kept. `results.json` in the
-run directory holds every clip's hashes and metrics.
+run directory holds every clip's hashes and metrics, and `clips.json` holds each clip's entry
+for the report document.
 
 `baseline` writes `auto_battlebot/verify/playback_baselines.json`. `check` never writes it, so a
 baseline change always shows in the diff next to the code that caused it.
@@ -111,6 +116,45 @@ moves the projected keypoint 0.7 to 10 µm in the field plane. The tolerance on 
 topics absorbs that. Measurements:
 `docs/experiments/platform/2026-11-22_lockstep_playback_determinism.md`,
 `docs/experiments/platform/2026-11-28_lockstep_depth_drift_jetson.md`.
+
+## Nightly lockstep gate
+
+`scripts/verify --nightly --playback` passes `--nightly` to the lockstep check. It never reads the
+committed lockstep tier. It replays each clip twice and fails a clip on any of:
+
+- its two runs disagreeing under the pass rule above (exact upstream hashes, 1 mm and 0.001 on
+  the depth-driven series),
+- a metric past `CROSS_CLASS_TOLERANCE` against the previous nightly,
+- the same against the nightly 7 runs back, so drift under the per-night step still trips,
+- a red check the previous nightly did not have,
+- the app failing on the clip.
+
+The reference is `~/ci-data/playback_last/<machine class>.json`: the last 7 nightlies, oldest
+first, each with its sha, Forgejo run, start time, and per clip the topic hashes, metrics, red
+checks and the first run's series, about 600 KB per nightly for 3 clips. The check appends this nightly after every run, pass or fail, so an intended
+change turns one nightly red and the next compares against it. With no stored nightly for the
+machine class or the clip, only the two-run check gates.
+
+The log and `clips.json` list every topic whose hash differs from the previous nightly, with the
+metric deltas, even when nothing crosses a tolerance. When only depth-driven topics differ and the
+series stays within tolerance of the previous nightly's, the list is empty, since depth noise
+changes those hashes between runs of the same code. `max_robot_move_um` is the largest robot
+move between the clip's two runs.
+
+## Report document
+
+`playback report` joins the `clips.json` of the newest run of each tier (or each `--run-dir`) into
+one document: `kind`, `side`, `sha`, `base_sha`, `pr`, `forgejo_run` (`GITHUB_RUN_NUMBER`),
+`machine_class`, `started_at` (the earliest tier start), `tolerances` (`CROSS_CLASS_TOLERANCE`),
+`reference` (the previous and 7-back shas), and `clips`. Each clip entry has `clip`, `tier`,
+`metrics`, `red_checks`, `differing_topics`, `max_robot_move_um`, `gate` and `problems`. Without
+`--out` it writes the document to `~/ci-data/metrics_spool/`.
+
+`playback post` sends each spooled document oldest first to `POST /metrics-api/report` with the
+token in `~/.config/auto-battlebot/metrics_token`. A 201 deletes the file, a 400 moves it to
+`metrics_spool/rejected/`, and anything else stops the pass and leaves the rest for the next run.
+It always exits 0. `playback history` reads `GET /metrics-api/measure` with no token and prints the
+rows oldest first with each change. Schema and views: `docs/reference/tools/metrics_app.md`.
 
 ## Real-time tier
 
