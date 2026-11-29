@@ -63,7 +63,8 @@ before.
 1. On the Jetson, replay the lockstep clips at the PR's merge base and at its head (about 15 min).
 2. Post one PR comment through the forge client: a table of metric deltas per clip, the topics that
    differ, and new red checks. It never fails the PR; the merge gate stays the two push statuses.
-3. Post the result to Bencher as a `compare` run.
+3. Post the base and head documents to the metrics database as `kind: compare`, `side: base` and
+   `side: head`.
 
 ## Metrics history
 
@@ -73,12 +74,14 @@ as a Forgejo run artifact:
 ```json
 {
   "kind": "nightly",
+  "side": "nightly",
   "sha": "434305b3...",
   "base_sha": null,
   "pr": null,
   "forgejo_run": 34,
   "machine_class": "aarch64_sm87_trt10.3_zed5.2",
   "started_at": "2026-11-29T03:00:12Z",
+  "tolerances": {"opponent_coverage": 0.05, "our_jumps_per_min": 2.0},
   "clips": [
     {
       "clip": "sphinx",
@@ -94,71 +97,52 @@ as a Forgejo run artifact:
 }
 ```
 
-- `auto_battlebot.verify.playback report` builds it from the run directory. The document is the
-  full record: the lists (`red_checks`, `differing_topics`, `problems`) live only here and in the
-  run's summary, and Bencher gets the numbers.
-- `auto_battlebot.verify.playback post` turns the document into Bencher Metric Format and runs
-  `bencher run --adapter json --file` (mapping below). The nightly's `record` job calls it.
-- The post never decides the nightly. If Bencher is unreachable, the document goes to
-  `~ci/ci-data/metrics_spool/` and the next nightly posts the backlog first, oldest first, each with
-  its original `--hash`.
-- The gate thresholds live in `auto_battlebot/verify/playback.py`. Bencher gets no thresholds, so it
-  never raises an alert of its own; the gate result arrives as the `gate_pass` measure.
+- `auto_battlebot.verify.playback report` builds it from the run directory.
+- `auto_battlebot.verify.playback post` sends it unchanged as the `doc` of one `report` row: a
+  `POST /metrics/api/report` through PostgREST with the writer token and
+  `Prefer: resolution=ignore-duplicates`. The nightly's `record` job calls it. The schema and
+  the views that break the document into per-metric rows are in `docs/plans/metrics_app_plan.md`.
+- The post never decides the nightly. If the database is unreachable, the document goes to
+  `~ci/ci-data/metrics_spool/` and the next nightly posts the backlog first, oldest first. A replay
+  that already landed is ignored by the table's unique key.
+- The gate thresholds live in `auto_battlebot/verify/playback.py`. The document carries the
+  `tolerances` the gate used, so the dashboards color deltas against the same numbers without a
+  second copy. Grafana raises no alerts.
 - `python -m auto_battlebot.verify.playback history --clip sphinx --metric opponent_coverage
-  --last 30` resolves the names to UUIDs, reads `GET /v0/projects/auto-battlebot/perf`, and prints
-  the table, for agents and the terminal.
-- Token: a Bencher API key for a `ci` user with write access to the `auto-battlebot` project only,
-  at `~ci/.config/auto-battlebot/bencher_key` on compute-1. Any job on compute-1 runs pushed code as
-  `ci` and can read it, so a pushed branch could post a fake run. Each report carries its sha and
-  `--ci-number` (the Forgejo run), so a fake shows up as a point with no matching nightly; I accept
+  --last 30` reads `GET /metrics/api/measure` and prints the table, for agents and the terminal. It
+  needs no token: reads use PostgREST's anonymous `metrics_reader` role.
+- Token: a PostgREST JWT for role `metrics_writer`, which can insert into `report` and nothing
+  else, at `~ci/.config/auto-battlebot/metrics_token` on compute-1. Any job on compute-1 runs
+  pushed code as `ci` and can read it, so a pushed branch could post a fake run. Each report
+  carries its sha and Forgejo run, so a fake shows up as a point with no matching nightly; I accept
   that.
 - Egress: `ci` already reaches `100.97.149.90:443`, the Caddy in front of every home app, so
-  `ci_egress.nft` needs no change.
-
-### Mapping to Bencher
-
-| Document | Bencher |
-| --- | --- |
-| `machine_class` | testbed |
-| `kind: nightly` | branch `main` |
-| `kind: compare` | branch `pr-<n>`, `--start-point main --start-point-hash <base_sha> --start-point-reset` |
-| `sha` | `--hash` |
-| `forgejo_run` | `--ci-number` |
-| `clip` + `tier` | benchmark `<clip>/<tier>`, for example `sphinx/lockstep` |
-| each key in `metrics` | measure of the same name |
-| `max_robot_move_um` | measure `max_robot_move_um` |
-| `red_checks`, `differing_topics` | measures `red_check_count`, `differing_topic_count` |
-| `gate` | measure `gate_pass`, 1 or 0 |
-
-A `compare` run posts twice to `pr-<n>`: the merge base, then the head. `--start-point-reset`
-clears the branch first, so its plot is always base then head for the latest compare.
+  neither `ci_egress.nft` nor the tailnet grant changes.
 
 ## Metrics app (home-apps)
 
-Bencher Self-Hosted at `/metrics/` on genericservername, in the home-apps repo. Layout, compose,
-Caddy, users, plots, backup and the spike that comes first: `docs/plans/metrics_app_plan.md`.
+Grafana OSS at `/metrics/` on genericservername, with Postgres for storage and PostgREST as the
+HTTP API, all in the home-apps repo. Schema, dashboards, compose, Caddy, token, backup and the spike
+that comes first: `docs/plans/metrics_app_plan.md`.
 
-### What the old page plan loses
-
-- The Overview table with deltas to the previous nightly and to 7 back, and red cells for failing
-  metrics. The nightly's run summary carries those deltas instead; Bencher shows the trend.
-- The tolerance band on the chart.
-- Run and Compare pages with topic lists and problems. Those stay in the Forgejo run summary and
-  artifact, and the compare PR comment carries the base against head table. Bencher reports link
-  to the run through `--ci-number`.
+Grafana replaced Bencher on 2026-11-29. Bencher Self-Hosted sends usage statistics after a 7-day
+grace period, and turning that off needs an Enterprise license. Grafana's telemetry switches off in
+`grafana.ini` for free. Grafana also gives back the per-night delta table with red cells, which
+the Bencher design dropped. It costs a schema and dashboards we write ourselves.
 
 ### Not in v1
 
 Other CI numbers (suite durations, test counts, the x86 runner) and a shared view outside the
-tailnet. New `tier` values become new benchmarks with no schema change.
+tailnet. New `tier` values and new metric keys show up in the `measure` view with no schema change.
 
 ## Work packages
 
 1. **WP-M0: first nightly on the current rule.** Done (run 50).
-2. **WP-M1: metrics app**, in home-apps: `docs/plans/metrics_app_plan.md`.
+2. **WP-M1: metrics app** (Grafana, Postgres, PostgREST), in home-apps:
+   `docs/plans/metrics_app_plan.md`.
 3. **WP-M2: nightly gate and report**, in this repo: `playback_last/`, the previous and 7-back
-   gate, `playback report`, `playback post` and the spool, `playback history`, and the `record`
-   job change. Updates `ci/CLAUDE.md` and `docs/reference/tools/playback_regression.md`.
+   gate, `playback report` (with `side` and `tolerances`), `playback post` and the spool,
+   `playback history`, and the `record` job change. Updates `ci/CLAUDE.md` and `docs/reference/tools/playback_regression.md`.
 4. **WP-M3: compare workflow** and its PR comment.
 5. **WP-M4: delete the committed lockstep tier** and `playback_series/` after two green nightlies
    on the new gate.
