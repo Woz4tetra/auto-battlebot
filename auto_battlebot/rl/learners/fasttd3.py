@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
 
 import torch
 from torch import nn
 from torch.nn import functional
 
 from auto_battlebot.rl.env import VecEnv
-from auto_battlebot.rl.learners.base import LEARNERS, EpisodeLog
+from auto_battlebot.rl.learners.base import (
+    LEARNERS,
+    EpisodeLog,
+    LearnerState,
+    state_number,
+    state_table,
+)
 from auto_battlebot.rl.policies.mlp import MlpGaussianPolicy, RunningNorm, mlp
 
 STEPS_PER_ITERATION = 16
@@ -258,7 +263,7 @@ class FastTd3:
         out.update(self.episodes.summary())
         return out
 
-    def state_dict(self) -> dict[str, Any]:
+    def state_dict(self) -> LearnerState:
         return {
             "policy": self.policy.state_dict(),
             "target_actor": self.target_actor.state_dict(),
@@ -270,12 +275,12 @@ class FastTd3:
             "env_steps": self.env_steps,
         }
 
-    def load_state_dict(self, state: dict[str, Any]) -> None:
-        self.policy.load_state_dict(state["policy"])
-        self.target_actor.load_state_dict(state["target_actor"])
-        self.critic.load_state_dict(state["critic"])
-        self.target_critic.load_state_dict(state["target_critic"])
-        self.priv_norm.load_state_dict(state["priv_norm"])
-        self.actor_opt.load_state_dict(state["actor_opt"])
-        self.critic_opt.load_state_dict(state["critic_opt"])
-        self.env_steps = int(state["env_steps"])
+    def load_state_dict(self, state: LearnerState) -> None:
+        self.policy.load_state_dict(state_table(state, "policy"))
+        self.target_actor.load_state_dict(state_table(state, "target_actor"))
+        self.critic.load_state_dict(state_table(state, "critic"))
+        self.target_critic.load_state_dict(state_table(state, "target_critic"))
+        self.priv_norm.load_state_dict(state_table(state, "priv_norm"))
+        self.actor_opt.load_state_dict(state_table(state, "actor_opt"))
+        self.critic_opt.load_state_dict(state_table(state, "critic_opt"))
+        self.env_steps = int(state_number(state, "env_steps"))

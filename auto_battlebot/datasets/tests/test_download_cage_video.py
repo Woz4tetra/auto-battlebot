@@ -37,7 +37,7 @@ def test_bot_fights_keyed_by_gameid_reach_build_clip_as_id(monkeypatch) -> None:
     payload = {"fights": [{"gameID": "g7", "tournamentID": "t1", "matchLength": 180}]}
     monkeypatch.setattr(dl, "api_get", lambda path, key: payload)
     (fight,) = dl.bot_fights("bot", None, None, 60)
-    assert fight["id"] == "g7"
+    assert fight.game_id == "g7"
 
     requested: list[str] = []
 

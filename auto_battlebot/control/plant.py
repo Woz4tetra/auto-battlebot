@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Iterable, Sequence
 
 import numpy as np
+import numpy.typing as npt
 
 from auto_battlebot.compat import tomllib
 from auto_battlebot.config_profile import expand_section_files
+from auto_battlebot.json_types import ParsedTable, as_dict, as_float
 
 SUBSTEP_S = 0.002
 
@@ -58,16 +60,16 @@ class PlantParams:
         return replace(self, **{n: float(v) for n, v in zip(names, values)})
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> PlantParams:
+    def from_dict(cls, data: ParsedTable) -> PlantParams:
         known = {f.name for f in fields(cls)}
-        return cls(**{k: float(v) for k, v in data.items() if k in known})
+        return cls(**{k: as_float(v, k) for k, v in data.items() if k in known})
 
     @classmethod
     def from_toml(cls, path: Path | str, table: str = "plant") -> PlantParams:
         with open(path, "rb") as handle:
             data = tomllib.load(handle)
         expand_section_files(data, Path(path))
-        return cls.from_dict(data.get(table, data))
+        return cls.from_dict(as_dict(data.get(table, data), table))
 
     def to_toml(self, table: str = "plant") -> str:
         lines = [f"[{table}]"]
@@ -170,7 +172,9 @@ def effective_command(u: np.ndarray, dz_pos: float, dz_neg: float) -> np.ndarray
     return out
 
 
-def steady_state(u_lin: np.ndarray, u_ang: np.ndarray, p: PlantParams) -> tuple[Any, Any]:
+def steady_state(
+    u_lin: np.ndarray, u_ang: np.ndarray, p: PlantParams
+) -> tuple[np.ndarray, np.ndarray]:
     """Target body speed and yaw rate for a held command, coupling included."""
     lin_eff = effective_command(u_lin, p.dz_lin_fwd, p.dz_lin_rev)
     ang_eff = effective_command(u_ang, p.dz_ang_l, p.dz_ang_r)
@@ -187,10 +191,11 @@ def steady_state(u_lin: np.ndarray, u_ang: np.ndarray, p: PlantParams) -> tuple[
     return v_target, w_target
 
 
-def _lag_alpha(dt: float, tau: Any) -> Any:
+def _lag_alpha(dt: float, tau: npt.ArrayLike) -> np.ndarray:
     """Exact first-order discretization over dt. tau = 0 means no lag (the M0/M1 rungs)."""
-    tau = np.asarray(tau, dtype=float)
-    return np.where(tau > 1e-9, np.exp(-dt / np.maximum(tau, 1e-9)), 0.0)
+    t = np.asarray(tau, dtype=float)
+    out: np.ndarray = np.where(t > 1e-9, np.exp(-dt / np.maximum(t, 1e-9)), 0.0)
+    return out
 
 
 @dataclass
@@ -222,8 +227,8 @@ class PlantState:
 
 def integrate_step(
     state: PlantState,
-    v_target: Any,
-    w_target: Any,
+    v_target: np.ndarray | float,
+    w_target: np.ndarray | float,
     dt: float,
     p: PlantParams,
 ) -> PlantState:

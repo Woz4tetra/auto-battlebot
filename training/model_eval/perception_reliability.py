@@ -6,7 +6,7 @@ import argparse
 import csv
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -15,6 +15,9 @@ from auto_battlebot.recording.mcap_io import (
     decode_diagnostic_array,
     iter_messages,
 )
+
+if TYPE_CHECKING:
+    from matplotlib.axes import Axes
 
 
 @dataclass
@@ -211,7 +214,7 @@ def save_plot(path: Path, rel: Reliability) -> None:
     opp_gaps = opponent_gaps(frames)
     our_gaps = our_robot_gaps(frames)
 
-    def _hist(axis: Any, gaps: Gaps, color: str, title: str) -> None:
+    def _hist(axis: Axes, gaps: Gaps, color: str, title: str) -> None:
         if gaps.count:
             axis.hist(gaps.gap_ms, bins=30, color=color, alpha=0.8)
             axis.axvline(

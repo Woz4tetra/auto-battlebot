@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import NamedTuple
 
 import cv2
 import numpy as np
+
+from auto_battlebot.json_types import JsonObject, as_dict, as_float, as_int, as_list, as_str
 
 DEEPLAB_CHECKPOINT = Path("data/models/field_deeplabv3p_r50_2026-07-29.pth")
 FLOOR_CLASS = 1
@@ -104,9 +107,49 @@ def median_frame(video_path: Path, samples: int = MEDIAN_SAMPLES) -> np.ndarray:
     return np.asarray(np.median(np.stack(frames), axis=0)).astype(np.uint8)
 
 
+@dataclass(frozen=True)
+class HullRecord:
+    video: str
+    width: int
+    height: int
+    samples: int
+    polygon: list[list[int]]
+    raw_mask_fraction: float
+    hull_fraction: float
+
+    @classmethod
+    def from_json(cls, text: str) -> HullRecord:
+        """Parse a ``.hull.json`` file's text."""
+        data = as_dict(json.loads(text), "hull")
+        return cls(
+            video=as_str(data["video"], "video"),
+            width=as_int(data["width"], "width"),
+            height=as_int(data["height"], "height"),
+            samples=as_int(data["samples"], "samples"),
+            polygon=[
+                [as_int(v, "polygon") for v in as_list(point, "polygon")]
+                for point in as_list(data["polygon"], "polygon")
+            ],
+            raw_mask_fraction=as_float(data["raw_mask_fraction"], "raw_mask_fraction"),
+            hull_fraction=as_float(data["hull_fraction"], "hull_fraction"),
+        )
+
+    def to_json(self) -> JsonObject:
+        """The record as a JSON object."""
+        out: JsonObject = asdict(self)
+        return out
+
+
+@dataclass(frozen=True)
+class ComputedHull:
+    record: HullRecord
+    hull: np.ndarray
+    background: np.ndarray
+
+
 def compute_hull(
     video_path: Path, segmenter: FieldSegmenter, samples: int = MEDIAN_SAMPLES
-) -> dict[str, Any]:
+) -> ComputedHull:
     """Median frame, DeepLab floor mask, convex hull. One call per clip."""
     background = median_frame(video_path, samples)
     mask = segmenter.raw_mask(background)
@@ -114,17 +157,16 @@ def compute_hull(
 
     height, width = background.shape[:2]
     frame_area = float(height * width)
-    return {
-        "video": video_path.name,
-        "width": width,
-        "height": height,
-        "samples": samples,
-        "polygon": [] if polygon is None else polygon.reshape(-1, 2).tolist(),
-        "raw_mask_fraction": float((mask > 0).sum()) / frame_area,
-        "hull_fraction": float((hull > 0).sum()) / frame_area,
-        "_hull": hull,
-        "_background": background,
-    }
+    record = HullRecord(
+        video=video_path.name,
+        width=width,
+        height=height,
+        samples=samples,
+        polygon=[] if polygon is None else polygon.reshape(-1, 2).tolist(),
+        raw_mask_fraction=float((mask > 0).sum()) / frame_area,
+        hull_fraction=float((hull > 0).sum()) / frame_area,
+    )
+    return ComputedHull(record=record, hull=hull, background=background)
 
 
 def hull_mask_from_polygon(polygon: list[list[int]], shape: tuple[int, int]) -> np.ndarray:
@@ -134,11 +176,9 @@ def hull_mask_from_polygon(polygon: list[list[int]], shape: tuple[int, int]) -> 
     return mask
 
 
-def save_hull(record: dict[str, Any], destination: Path) -> None:
-    payload = {key: value for key, value in record.items() if not key.startswith("_")}
-    destination.write_text(json.dumps(payload, indent=2) + "\n")
+def save_hull(record: HullRecord, destination: Path) -> None:
+    destination.write_text(json.dumps(record.to_json(), indent=2) + "\n")
 
 
-def load_hull(path: Path) -> dict[str, Any]:
-    record: dict[str, Any] = json.loads(path.read_text())
-    return record
+def load_hull(path: Path) -> HullRecord:
+    return HullRecord.from_json(path.read_text())

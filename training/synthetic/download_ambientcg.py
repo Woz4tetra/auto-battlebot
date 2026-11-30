@@ -5,7 +5,7 @@ import json
 import random
 import shutil
 import tempfile
-import tomllib
+import tomllib  # noqa: TID251
 import urllib.request
 import zipfile
 from pathlib import Path

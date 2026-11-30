@@ -12,6 +12,7 @@ import numpy as np
 import numpy.typing as npt
 import torch
 
+from auto_battlebot.json_types import JsonObject
 from auto_battlebot.rl.export.rtneural import dense_layers, fold_normalization, run_json, to_json
 from auto_battlebot.rl.policies.mlp import MlpGaussianPolicy
 
@@ -35,7 +36,7 @@ class BundleSpec:
     obs_spec_version: int
     obs_dim: int
     action_dim: int
-    model: dict[str, object]
+    model: JsonObject
     selftest_obs: Float32Matrix
     selftest_actions: Float32Matrix
     decoder_scale: tuple[float, ...] = (1.0, 1.0)

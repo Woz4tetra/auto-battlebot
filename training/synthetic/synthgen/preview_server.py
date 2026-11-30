@@ -7,11 +7,11 @@ import math
 import mimetypes
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Protocol, TypeAlias, TypedDict
 from urllib.parse import parse_qs, urlparse
 
 import numpy as np
@@ -36,6 +36,7 @@ from synthgen.freefly import (
     mount_residual,
 )
 from synthgen.logsetup import get_logger
+from synthgen.value_types import JsonObject, JsonValue
 
 logger = get_logger(__name__)
 
@@ -70,7 +71,7 @@ class Command:
     """Work the render loop has to do on the main thread, in the order it was asked for."""
 
     kind: str
-    payload: dict[str, Any] = field(default_factory=dict)
+    payload: JsonObject = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -203,16 +204,22 @@ class Mailbox:
             return self._status
 
 
-def pose_from_json(data: dict[str, Any]) -> FreeflyPose:
+def _to_float(value: JsonValue) -> float:
+    if isinstance(value, (str, int, float)):
+        return float(value)
+    raise TypeError(f"expected a number, got {type(value).__name__}")
+
+
+def pose_from_json(data: JsonObject) -> FreeflyPose:
     """Read a pose the page sent, clamped. The server owns the clamp so the TOML cannot disagree."""
     return clamp_pose(
         FreeflyPose(
-            x_m=float(data["x_m"]),
-            y_m=float(data["y_m"]),
-            z_m=float(data["z_m"]),
-            yaw_deg=float(data["yaw_deg"]),
-            pitch_deg=float(data["pitch_deg"]),
-            roll_deg=float(data.get("roll_deg", 0.0)),
+            x_m=_to_float(data["x_m"]),
+            y_m=_to_float(data["y_m"]),
+            z_m=_to_float(data["z_m"]),
+            yaw_deg=_to_float(data["yaw_deg"]),
+            pitch_deg=_to_float(data["pitch_deg"]),
+            roll_deg=_to_float(data.get("roll_deg", 0.0)),
         )
     )
 
@@ -243,8 +250,8 @@ class Overlay(TypedDict):
 
 
 class MountReadout(TypedDict):
-    mount: dict[str, Any]
-    clamped: dict[str, Any]
+    mount: dict[str, str | float]
+    clamped: dict[str, str | float]
     in_ranges: dict[str, bool]
     residual_m: float
     residual_deg: float
@@ -287,6 +294,11 @@ COMPASS: tuple[tuple[str, int, int], ...] = (
     ("W", -1, 0),
     ("NW", -1, 1),
 )
+_FlatTable: TypeAlias = "Mapping[str, str | float | bool]"
+PayloadValue: TypeAlias = (
+    "JsonValue | Sequence[str | float] | _FlatTable | Sequence[_FlatTable] | Overlay"
+)
+Payload: TypeAlias = "Mapping[str, PayloadValue] | MountReadout"
 MAT_MARGIN_M = 0.20
 NEAR_PLANE_M = 0.02
 
@@ -427,7 +439,7 @@ class Response:
     headers: tuple[tuple[str, str], ...] = ()
 
     @staticmethod
-    def json(payload: Mapping[str, Any], code: int = 200) -> Response:
+    def json(payload: Payload, code: int = 200) -> Response:
         return Response(code, json.dumps(payload).encode(), "application/json")
 
 
@@ -450,7 +462,7 @@ class Router:
         self._spec = spec
         self._out_dir = out_dir
 
-    def outputs(self) -> list[dict[str, Any]]:
+    def outputs(self) -> list[dict[str, str | float]]:
         """Files written under `--out`, newest first, so the page can link them for download."""
         if self._out_dir is None or not self._out_dir.is_dir():
             return []
@@ -489,7 +501,7 @@ class Router:
             return Response.json({"files": self.outputs()})
         return Response(404, b"no such endpoint\n")
 
-    def post(self, path: str, body: dict[str, Any]) -> Response:
+    def post(self, path: str, body: JsonObject) -> Response:
         if path == "/pose":
             return self._pose(body)
         if path == "/snap":
@@ -499,9 +511,9 @@ class Router:
             return Response(204)
         return Response(404, b"no such endpoint\n")
 
-    def state(self) -> dict[str, Any]:
+    def state(self) -> dict[str, PayloadValue]:
         request = self._mailbox.latest_request
-        state: dict[str, Any] = {
+        state: dict[str, PayloadValue] = {
             "scene": asdict(self._scene),
             "ranges": asdict(self._ranges),
             "views": list(VIEWS),
@@ -515,12 +527,19 @@ class Router:
             state["view"] = request.view
             state["alpha"] = request.alpha
             state["show_robots"] = request.show_robots
-            state.update(
-                mount_readout(request.pose, self._scene, self._ranges, self._spec, request.alpha)
+            readout = mount_readout(
+                request.pose, self._scene, self._ranges, self._spec, request.alpha
             )
+            state["mount"] = readout["mount"]
+            state["clamped"] = readout["clamped"]
+            state["in_ranges"] = readout["in_ranges"]
+            state["residual_m"] = readout["residual_m"]
+            state["residual_deg"] = readout["residual_deg"]
+            state["overlay"] = readout["overlay"]
+            state["glass_hidden"] = readout["glass_hidden"]
         return state
 
-    def _pose(self, body: dict[str, Any]) -> Response:
+    def _pose(self, body: JsonObject) -> Response:
         try:
             request = RenderRequest(
                 pose=pose_from_json(body),
@@ -535,7 +554,7 @@ class Router:
             mount_readout(request.pose, self._scene, self._ranges, self._spec, request.alpha)
         )
 
-    def _snap(self, body: dict[str, Any]) -> Response:
+    def _snap(self, body: JsonObject) -> Response:
         try:
             pose = pose_from_json(body)
         except (KeyError, TypeError, ValueError) as error:
@@ -561,12 +580,29 @@ def frame_response(mailbox: Mailbox, since: int) -> Response:
     )
 
 
-def read_json_body(headers: Any, stream: Any) -> dict[str, Any]:
+class RequestHeaders(Protocol):
+    """The header lookup `read_json_body` needs from `http.client.HTTPMessage`."""
+
+    def get(self, name: str, default: str) -> str: ...
+
+
+class RequestBody(Protocol):
+    """The read side of the request's input stream."""
+
+    def read(self, size: int) -> bytes: ...
+
+
+def read_json_body(headers: RequestHeaders, stream: RequestBody) -> JsonObject:
     """The POST body as a dict, with a cap so a stray request cannot exhaust memory."""
     length = int(headers.get("Content-Length", "0"))
     if length > _MAX_BODY_BYTES:
         raise ValueError(f"request body of {length} bytes is too large")
-    return dict(json.loads(stream.read(length))) if length > 0 else {}
+    if length <= 0:
+        return {}
+    body: JsonValue = json.loads(stream.read(length))
+    if not isinstance(body, dict):
+        raise TypeError(f"request body is {type(body).__name__}, not an object")
+    return dict(body)
 
 
 def make_handler(mailbox: Mailbox, router: Router) -> type[BaseHTTPRequestHandler]:
@@ -576,7 +612,7 @@ def make_handler(mailbox: Mailbox, router: Router) -> type[BaseHTTPRequestHandle
         protocol_version = "HTTP/1.1"
         disable_nagle_algorithm = True
 
-        def log_message(self, format: str, *args: Any) -> None:
+        def log_message(self, format: str, *args: str | int) -> None:
             logger.debug("%s %s", self.address_string(), format % args)
 
         def _reply(self, response: Response) -> None:
@@ -645,15 +681,15 @@ def fov_degrees(k: np.ndarray, width: int, height: int) -> tuple[float, float]:
     )
 
 
-def _valid_view(view: Any) -> str:
+def _valid_view(view: JsonValue) -> str:
     name = str(view)
     if name not in VIEWS:
         raise ValueError(f"unknown view {name!r}; valid views are {list(VIEWS)}")
     return name
 
 
-def _valid_alpha(alpha: Any) -> float:
-    value = float(alpha)
+def _valid_alpha(alpha: JsonValue) -> float:
+    value = _to_float(alpha)
     if value not in ALPHAS:
         raise ValueError(f"unknown alpha {value!r}; valid alphas are {list(ALPHAS)}")
     return value

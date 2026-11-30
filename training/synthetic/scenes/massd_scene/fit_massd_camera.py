@@ -8,11 +8,11 @@ import csv
 import json
 import math
 from pathlib import Path
-from typing import Any
 
 import cv2
 import numpy as np
 
+from auto_battlebot.json_types import JsonObject
 from auto_battlebot.perception.cage_calibration import (
     CageCalibration,
     camera_from_world,
@@ -234,8 +234,8 @@ def main() -> None:
 
     poses_dir = args.scene_dir / "poses"
     poses_dir.mkdir(parents=True, exist_ok=True)
-    rows: list[dict[str, Any]] = []
-    intrinsics: dict[str, Any] | None = None
+    rows: list[JsonObject] = []
+    intrinsics: JsonObject | None = None
 
     for target_dir in sorted((args.scene_dir / "targets").iterdir()):
         target_path = target_dir / "target.png"
@@ -313,7 +313,7 @@ def main() -> None:
             "focal_ok": 400.0 < focal < 4000.0,
             "two_edges_seen": len(edges["a"]) > 1,
         }
-        row: dict[str, Any] = {
+        row: JsonObject = {
             "clip": meta["clip"],
             "event": meta.get("event_group", meta.get("event")),
             "focal_px": round(focal, 2),

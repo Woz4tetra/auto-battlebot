@@ -6,6 +6,7 @@ import importlib.util
 import re
 import sys
 from types import ModuleType
+from typing import Protocol
 
 import pytest
 
@@ -36,7 +37,14 @@ def ota() -> ModuleType:
     return module
 
 
-def status(ota: ModuleType, next_offset: int) -> object:
+class _OtaStatus(Protocol):
+    state: int
+    next_offset: int
+    error: int
+    running_md5: bytes
+
+
+def status(ota: ModuleType, next_offset: int) -> _OtaStatus:
     return ota.OtaStatus(ota.OTA_RECEIVING, next_offset, 0, b"\x00" * 16)
 
 

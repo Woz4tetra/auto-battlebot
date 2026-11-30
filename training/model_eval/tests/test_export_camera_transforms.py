@@ -37,15 +37,13 @@ def test_field_size_uses_latest_markers(exporter, monkeypatch, tmp_path: Path) -
     stamp = 5_000
     (sub / "images" / f"{stamp}.png").write_bytes(b"x")
     identity = np.eye(4)
-    recording = {
-        "image_stamps": np.array([stamp], dtype=np.int64),
-        "camera_infos": [
-            {k: 0 for k in ("width", "height", "distortion_model", "D", "K", "R", "P")}
-        ],
-        "dynamic": [(stamp, identity)],
-        "field_from_cameraworld": [(4_000, identity), (4_900, identity)],
-        "field_sizes": [(1_000, 4.0, 3.0), (6_000, 9.0, 9.0)],
-    }
+    recording = exporter.Recording(
+        image_stamps=np.array([stamp], dtype=np.int64),
+        camera_infos=[{k: 0 for k in ("width", "height", "distortion_model", "D", "K", "R", "P")}],
+        dynamic=[(stamp, identity)],
+        field_from_cameraworld=[(4_000, identity), (4_900, identity)],
+        field_sizes=[(1_000, 4.0, 3.0), (6_000, 9.0, 9.0)],
+    )
     monkeypatch.setattr(exporter, "read_recording", lambda path: recording)
     exporter.export_sub_dataset(sub, dry_run=False)
     record = json.loads((sub / "camera_transforms" / f"{stamp}.json").read_text())

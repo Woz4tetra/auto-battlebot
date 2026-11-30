@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from types import ModuleType
+from typing import Protocol
 
 import numpy as np
 
@@ -15,7 +17,32 @@ MEAS, MUJOCO, GREY, OTHER, YOLO = "#2a78d6", "#1baf7a", "#eb6834", "#6250d6", "#
 INK, MUTED, SURF, GRID = "#0b0b0b", "#52514e", "#fcfcfb", "#e6e5e1"
 
 
-def _plt() -> Any:
+class FitStageRecord(Protocol):
+    @property
+    def stage(self) -> str: ...
+
+    @property
+    def history(self) -> Sequence[float]: ...
+
+
+class FitRunRecord(Protocol):
+    @property
+    def zero_mode(self) -> str: ...
+
+    @property
+    def seed(self) -> int: ...
+
+    @property
+    def loss(self) -> float: ...
+
+    @property
+    def best(self) -> Mapping[str, float | bool]: ...
+
+    @property
+    def stages(self) -> Sequence[FitStageRecord]: ...
+
+
+def _plt() -> ModuleType:
     import matplotlib
 
     matplotlib.use("Agg")
@@ -40,27 +67,27 @@ def _plt() -> Any:
     return plt
 
 
-def plot_loss(doc: dict[str, Any], out: Path) -> None:
+def plot_loss(runs: Sequence[FitRunRecord], out: Path) -> None:
     plt = _plt()
     fig, ax = plt.subplots(figsize=(11, 4.5), constrained_layout=True)
     colors = {"brake": MUJOCO, "coast": OTHER}
     edges: list[tuple[float, str]] = []
-    for k, run in enumerate(doc["runs"]):
+    for k, run in enumerate(runs):
         x0 = 0
-        for stage in run["stages"]:
-            hist = np.asarray(stage["history"], dtype=float)
+        for stage in run.stages:
+            hist = np.asarray(stage.history, dtype=float)
             xs = x0 + np.arange(len(hist))
-            label = f"{run['zero_mode']} seed {run['seed']}" if x0 == 0 else None
+            label = f"{run.zero_mode} seed {run.seed}" if x0 == 0 else None
             ax.plot(
                 xs,
                 hist,
-                color=colors.get(run["zero_mode"], MUTED),
+                color=colors.get(run.zero_mode, MUTED),
                 lw=1.2,
                 alpha=0.5 + 0.5 * (k % 2),
                 label=label,
             )
             if k == 0:
-                edges.append((x0, stage["stage"]))
+                edges.append((x0, stage.stage))
             x0 += len(hist)
     for x, name in edges:
         ax.axvline(x, color=MUTED, lw=0.6, ls="--")
@@ -68,7 +95,7 @@ def plot_loss(doc: dict[str, Any], out: Path) -> None:
     ax.set_yscale("log")
     ax.set_xlabel("generation, stages in order")
     ax.set_ylabel("best loss (Huber, noise units)")
-    best = min(run["loss"] for run in doc["runs"])
+    best = min(run.loss for run in runs)
     ax.set_title(
         f"CMA-ES best loss per generation, every restart. Final best {best:.2f}. "
         "Curves still falling at a stage's end want more generations",
@@ -79,25 +106,24 @@ def plot_loss(doc: dict[str, Any], out: Path) -> None:
     plt.close(fig)
 
 
-def plot_params(doc: dict[str, Any], out: Path) -> None:
+def plot_params(runs: Sequence[FitRunRecord], out: Path) -> None:
     plt = _plt()
-    runs = doc["runs"]
-    best_k = int(np.argmin([r["loss"] if np.isfinite(r["loss"]) else np.inf for r in runs]))
+    best_k = int(np.argmin([r.loss if np.isfinite(r.loss) else np.inf for r in runs]))
     names = [s.name for s in PARAM_SPECS]
     fig, ax = plt.subplots(figsize=(10, 0.32 * len(names) + 1.5), constrained_layout=True)
     for i, spec in enumerate(PARAM_SPECS):
         for k, run in enumerate(runs):
-            v = run["best"].get(spec.name)
+            v = run.best.get(spec.name)
             if v is None:
                 continue
             u = spec.to_unit(float(v))
             mark = (
                 dict(s=60, color=INK, marker="*", zorder=4)
                 if k == best_k
-                else dict(s=18, color=MUJOCO if run["zero_mode"] == "brake" else OTHER, alpha=0.8)
+                else dict(s=18, color=MUJOCO if run.zero_mode == "brake" else OTHER, alpha=0.8)
             )
             ax.scatter([u], [i], **mark)
-        v = runs[best_k]["best"].get(spec.name)
+        v = runs[best_k].best[spec.name]
         ax.text(
             1.02,
             i,

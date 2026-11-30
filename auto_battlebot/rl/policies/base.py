@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Protocol
+from typing import Protocol
 
 import torch
 
@@ -23,4 +23,4 @@ class Policy(Protocol):
         ...
 
 
-POLICIES: Registry[Any] = Registry("policy")
+POLICIES: Registry[type[Policy]] = Registry("policy")

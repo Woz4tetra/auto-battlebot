@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import atexit
 import threading
-from typing import Any
+from contextlib import AbstractContextManager
+from typing import Protocol
 
 import mujoco
 import mujoco.viewer
+import numpy as np
 
 from auto_battlebot.kinematic_sim.plants import PlantInterface
 from auto_battlebot.kinematic_sim.plants.mujoco_plant import MujocoPlant
@@ -18,10 +20,34 @@ OPPONENT_RGBA = (1.0, 0.45, 0.1, 0.6)
 WALL_BLOCK_RGBA = (0.6, 0.6, 0.6, 0.8)
 
 
+class _ViewerOption(Protocol):
+    geomgroup: np.ndarray
+
+
+class _ViewerCamera(Protocol):
+    lookat: np.ndarray
+    distance: float
+    elevation: float
+    azimuth: float
+
+
+class _ViewerHandle(Protocol):
+    opt: _ViewerOption
+    cam: _ViewerCamera
+
+    def lock(self) -> AbstractContextManager[None]: ...
+
+    def is_running(self) -> bool: ...
+
+    def sync(self) -> None: ...
+
+    def close(self) -> None: ...
+
+
 class MujocoWindow:
     def __init__(self, arena_w: float, arena_h: float) -> None:
         self._arena = (arena_w, arena_h)
-        self._handle: Any = None
+        self._handle: _ViewerHandle | None = None
         self._thread: threading.Thread | None = None
         self._model: mujoco.MjModel | None = None
         self._closed = False
@@ -64,6 +90,7 @@ class MujocoWindow:
         if model is not self._model:
             self.close()
             self._launch(model, data)
+        assert self._handle is not None
         self._handle.sync()
 
     def close(self) -> None:

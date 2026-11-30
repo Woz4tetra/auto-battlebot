@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 import numpy as np
 import pytest
 
@@ -30,7 +32,14 @@ def _run(n: int = 400) -> dict[str, np.ndarray]:
     return {"t": t, "cmd_lin": cmd_lin, "cmd_ang": cmd_ang, **out}
 
 
-def _windows(run: dict[str, np.ndarray], **kwargs: object) -> WindowSet:
+def _windows(
+    run: dict[str, np.ndarray],
+    *,
+    horizons: Sequence[float],
+    stride_s: float = 0.05,
+    valid: np.ndarray | None = None,
+    origin: int | None = None,
+) -> WindowSet:
     windows = make_windows(
         run["t"],
         run["v"],
@@ -42,7 +51,10 @@ def _windows(run: dict[str, np.ndarray], **kwargs: object) -> WindowSet:
         run["cmd_ang"],
         dt=DT,
         delay_s=0.0,
-        **kwargs,  # type: ignore[arg-type]
+        horizons=horizons,
+        stride_s=stride_s,
+        valid=valid,
+        origin=origin,
     )
     assert windows is not None
     return windows

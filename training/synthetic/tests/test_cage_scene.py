@@ -1,11 +1,16 @@
 """Cage stages share one Blender file: each one touches only the objects its own build made."""
 
-from types import SimpleNamespace
-from typing import Any
+from __future__ import annotations
+
+from types import ModuleType, SimpleNamespace
+from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
+
+if TYPE_CHECKING:
+    from synthgen.cage_scene import CageStage
 
 LIT_ENERGY_W = 800.0
 
@@ -18,7 +23,7 @@ def make_collection(*objects: SimpleNamespace) -> SimpleNamespace:
     return SimpleNamespace(objects=list(objects), hide_render=True, hide_viewport=True)
 
 
-def make_stage(cage_scene: Any, collection: SimpleNamespace) -> Any:
+def make_stage(cage_scene: ModuleType, collection: SimpleNamespace) -> CageStage:
     return cage_scene.CageStage(
         SimpleNamespace(render_samples=None),
         MagicMock(),

@@ -1,17 +1,22 @@
 """Camera sampling: a returned pose frames the target, or says it fell back to a centred aim."""
 
-from types import SimpleNamespace
-from typing import Any
+from __future__ import annotations
+
+from types import ModuleType, SimpleNamespace
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
 from synthgen.constants import CAMERA_GEOMETRY_RESAMPLES, CAMERA_TARGET_RETRIES
 
+if TYPE_CHECKING:
+    from synthgen.lens import LensView
+
 ROBOT_CENTER = [0.5, -0.25, 0.1]
 SAMPLE_ARGS = ([0.0, 0.0, 0.1], 2.0, 3.0, (1.0, 2.0), 0.4)
 
 
-def install_pose_recorder(camera: Any, monkeypatch: pytest.MonkeyPatch) -> list[np.ndarray]:
+def install_pose_recorder(camera: ModuleType, monkeypatch: pytest.MonkeyPatch) -> list[np.ndarray]:
     aimed_at: list[np.ndarray] = []
 
     def pose_toward(cam_pos: np.ndarray, target: np.ndarray) -> np.ndarray:
@@ -32,7 +37,9 @@ def test_sample_pose_always_frames_target(
     aimed_at = install_pose_recorder(camera, monkeypatch)
     checks = []
 
-    def never_in_frame(cam2world: np.ndarray, point: list[float], lens: Any = None) -> bool:
+    def never_in_frame(
+        cam2world: np.ndarray, point: list[float], lens: LensView | None = None
+    ) -> bool:
         checks.append(point)
         return False
 

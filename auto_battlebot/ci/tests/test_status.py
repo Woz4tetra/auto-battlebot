@@ -7,11 +7,11 @@ import time
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
 
 import pytest
 
 from auto_battlebot.ci import status
+from auto_battlebot.json_types import JsonValue
 
 SHA = "a" * 40
 
@@ -20,8 +20,8 @@ class Stub:
     """A tiny HTTP server: GET routes answer from `routes`, POSTs are recorded."""
 
     def __init__(self) -> None:
-        self.routes: dict[str, Any] = {}
-        self.posts: list[tuple[str, dict[str, Any], str]] = []
+        self.routes: dict[str, JsonValue] = {}
+        self.posts: list[tuple[str, JsonValue, str]] = []
         self.delay_s = 0.0
         self.post_code = 201
         stub = self
@@ -41,7 +41,7 @@ class Stub:
                 stub.posts.append((self.path, body, self.headers["Authorization"]))
                 self.reply(stub.post_code, {})
 
-            def reply(self, code: int, body: Any) -> None:
+            def reply(self, code: int, body: JsonValue) -> None:
                 data = json.dumps(body).encode()
                 self.send_response(code)
                 self.send_header("Content-Type", "application/json")
@@ -49,7 +49,7 @@ class Stub:
                 self.end_headers()
                 self.wfile.write(data)
 
-            def log_message(self, *args: object) -> None:
+            def log_message(self, format: str, *args: str | int) -> None:
                 pass
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -64,7 +64,7 @@ def stub() -> Iterator[Stub]:
     server.server.shutdown()
 
 
-def combined(state: str, *statuses: tuple[str, str]) -> dict[str, Any]:
+def combined(state: str, *statuses: tuple[str, str]) -> JsonValue:
     return {
         "state": state,
         "statuses": [

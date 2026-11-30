@@ -7,11 +7,11 @@ import math
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import tomli_w
 
+from auto_battlebot.json_types import ParsedTable, ParsedValue, as_dict, as_float, as_list, as_str
 from auto_battlebot.paths import REPO_ROOT
 from auto_battlebot.perception.sensing_model import SPEC_VERSION, SensingModelFile
 from auto_battlebot.perception.sysid_sessions import OUT as OPPONENT_OUT
@@ -38,7 +38,7 @@ MAX_FLIPPED_RUN_S = 1.0
 MIN_ROLE_JUMPS = 10
 RADIUS_BY_LABEL = {"mrs_buff_mk3": 0.119, "mr_stabs_mk2": 0.074, "house_bot": 0.146}
 DEFAULT_RADIUS_M = 0.12
-RANDOMIZATION = {
+RANDOMIZATION: dict[str, float | list[float]] = {
     "frame_rate_hz": [30.0, 60.0],
     "latency_s": [0.04, 0.08],
     "frame_drop_scale": [0.5, 2.0],
@@ -86,7 +86,9 @@ def _fit(
     return coef[:, 0], coef[:, 1], gram_inv[:, 0, 0]
 
 
-def jitter_noise(tracks: list[Track]) -> tuple[dict[str, Any], dict[str, Any]]:
+def jitter_noise(
+    tracks: list[Track],
+) -> tuple[dict[str, ParsedValue], dict[str, ParsedValue]]:
     """Body-frame position and heading jitter by speed bin, from the opponent measurements."""
     along_all, cross_all, herr_all, speed_all, hspeed_all = [], [], [], [], []
     for tr in tracks:
@@ -136,14 +138,14 @@ def jitter_noise(tracks: list[Track]) -> tuple[dict[str, Any], dict[str, Any]]:
         sigma_rad.append(_r(_robust(herr[mh])))
         samples.append(int(((speed >= lo) & (speed < hi)).sum()))
         heading_samples.append(int(((hspeed >= lo) & (hspeed < hi)).sum()))
-    position = {
+    position: dict[str, ParsedValue] = {
         "sigma_along_m": sigma_along,
         "sigma_cross_m": sigma_cross,
         "bias_along_m": zeros,
         "bias_along_reverse_m": zeros,
         "bias_cross_m": zeros,
     }
-    report = {
+    report: dict[str, ParsedValue] = {
         "position_samples_by_speed_bin": samples,
         "heading_samples_by_speed_bin": heading_samples,
         "position": position,
@@ -206,29 +208,46 @@ def load_replay(mcap: Path) -> tuple[list[Track], Scene]:
     for _topic, log_ns, data in iter_messages(mcap, ["/diagnostics/kalman_motion_estimator"]):
         msg = decode_json(data)
         heading = msg.get("our_heading")
-        if heading and not heading["held"]:
-            values = heading["values"]
-            stamp = log_ns / 1e9 - float(values["stamp_age_s"])
-            yaw = math.radians(float(values["measured_yaw_deg"]))
+        if heading and not as_dict(heading, "our_heading")["held"]:
+            values = as_dict(as_dict(heading, "our_heading")["values"], "values")
+            stamp = log_ns / 1e9 - as_float(values["stamp_age_s"], "stamp_age_s")
+            yaw = math.radians(as_float(values["measured_yaw_deg"], "measured_yaw_deg"))
             ours.append((stamp, yaw, math.nan, math.nan))
-        for key, entry in msg.items():
-            if not key.startswith("opponent_measurement_THEIR_ROBOT") or entry["held"]:
+        for key, raw in msg.items():
+            if not key.startswith("opponent_measurement_THEIR_ROBOT"):
                 continue
-            values = entry["values"]
-            if int(values["keypoint"]) != 1:
+            entry = as_dict(raw, key)
+            if entry["held"]:
+                continue
+            values = as_dict(entry["values"], "values")
+            if int(as_float(values["keypoint"], "keypoint")) != 1:
                 continue
             opp.setdefault(key[len("opponent_measurement_") :], []).append(
-                tuple(float(values[k]) for k in ("stamp", "yaw", "x", "y"))
+                tuple(as_float(values[k], k) for k in ("stamp", "yaw", "x", "y"))
             )
     tracks = [_track(run, Role.OURS, "our_robot_1", ours)]
     tracks += [_track(run, Role.OPPONENT, fid.lower(), rows) for fid, rows in sorted(opp.items())]
 
-    stamps, frames, half = [], [], []
+    stamps: list[float] = []
+    frames: list[dict[str, tuple[float, float, str]]] = []
+    half: list[tuple[float, float]] = []
     for _topic, log_ns, data in iter_messages(mcap, ["/status/tracks"]):
         msg = decode_json(data)
         stamps.append(log_ns / 1e9)
-        frames.append({r["id"]: (r["x"], r["y"], r.get("label", "")) for r in msg["robots"]})
-        half.append((0.5 * float(msg["field_x"]), 0.5 * float(msg["field_y"])))
+        robots = [as_dict(r, "robot") for r in as_list(msg["robots"], "robots")]
+        frames.append(
+            {
+                as_str(r["id"], "id"): (
+                    as_float(r["x"], "x"),
+                    as_float(r["y"], "y"),
+                    as_str(r.get("label", ""), "label"),
+                )
+                for r in robots
+            }
+        )
+        half.append(
+            (0.5 * as_float(msg["field_x"], "field_x"), 0.5 * as_float(msg["field_y"], "field_y"))
+        )
     ids = sorted({i for f in frames for i in f})
     xy = np.full((len(frames), len(ids), 2), np.nan)
     labels: dict[str, str] = {}
@@ -254,6 +273,13 @@ def _track(run: str, role: Role, track_id: str, rows: list[tuple[float, ...]]) -
     if role is Role.OURS:
         return Track(run, role, track_id, a[:, 0], a[:, 1], None, None)
     return Track(run, role, track_id, a[:, 0], a[:, 1], a[:, 2], a[:, 3])
+
+
+@dataclass(frozen=True)
+class FlipStats:
+    flipped_s: list[float]
+    measured_s: float
+    jumps: int
 
 
 @dataclass
@@ -322,7 +348,7 @@ def conditioned_table(
     return rows, counts, borrowed
 
 
-def replay_flips(tracks: list[Track]) -> dict[str, Any]:
+def replay_flips(tracks: list[Track]) -> FlipStats:
     """Heading jumps past FLIP_RAD between contiguous measurements, with flipped and normal runs."""
     flipped_s: list[float] = []
     measured_s = 0.0
@@ -344,10 +370,10 @@ def replay_flips(tracks: list[Track]) -> dict[str, Any]:
                 k += 2
             else:
                 k += 1
-    return {"flipped_s": flipped_s, "measured_s": measured_s, "jumps": jump_count}
+    return FlipStats(flipped_s=flipped_s, measured_s=measured_s, jumps=jump_count)
 
 
-def flip_runs_table(flipped_s: list[float], onset_per_s: float) -> dict[str, Any]:
+def flip_runs_table(flipped_s: list[float], onset_per_s: float) -> dict[str, ParsedValue]:
     """Bursty flip tables: flipped-run quantiles from data, normal runs exponential."""
     mean_normal = 1.0 / onset_per_s
     q = np.array(QUANTILES)
@@ -372,21 +398,22 @@ def main() -> None:
         scenes[mcap.stem] = scene
     noise, noise_report = jitter_noise(tracks)
 
-    report: dict[str, Any] = {
+    roles_report: dict[str, ParsedValue] = {}
+    report: dict[str, ParsedValue] = {
         "replays": [m.stem for m in mcaps],
         "noise": noise_report,
-        "roles": {},
+        "roles": roles_report,
     }
     all_flips = replay_flips(tracks)
-    flipped_s = all_flips["flipped_s"]
-    pooled_onset = 0.5 * all_flips["jumps"] / all_flips["measured_s"]
+    flipped_s = all_flips.flipped_s
+    pooled_onset = 0.5 * all_flips.jumps / all_flips.measured_s
     report["flips"] = {
-        "replay_jumps": all_flips["jumps"],
+        "replay_jumps": all_flips.jumps,
         "replay_flipped_runs": len(flipped_s),
         "flipped_run_quantiles_s": [_r(q, 4) for q in np.quantile(flipped_s, QUANTILES)],
         "pooled_onsets_per_s": _r(pooled_onset),
     }
-    robots: dict[str, Any] = {}
+    robots: dict[str, ParsedValue] = {}
     for role in Role:
         role_tracks = [t for t in tracks if t.role == role]
         sp = spans(role_tracks, scenes)
@@ -394,9 +421,7 @@ def main() -> None:
         d_rows, d_counts, d_borrow = conditioned_table(sp.dropped_s, sp.dropped_ctx)
         flips = replay_flips(role_tracks)
         onset = (
-            0.5 * flips["jumps"] / flips["measured_s"]
-            if flips["jumps"] >= MIN_ROLE_JUMPS
-            else pooled_onset
+            0.5 * flips.jumps / flips.measured_s if flips.jumps >= MIN_ROLE_JUMPS else pooled_onset
         )
         robots[role.value] = {
             "speed_bins_mps": SPEED_BINS,
@@ -415,7 +440,7 @@ def main() -> None:
                 "borrowed": sorted(set(m_borrow) | set(d_borrow)),
             },
         }
-        report["roles"][role.value] = {
+        roles_report[role.value] = {
             "tracks": len(role_tracks),
             "measured_runs_per_cell": m_counts,
             "dropped_gaps_per_cell": d_counts,
@@ -424,12 +449,12 @@ def main() -> None:
             "pooled_gap_quantiles_s": [_r(q, 4) for q in np.quantile(sp.dropped_s, QUANTILES)],
             "clipped_spans": int(sum(x >= MAX_SPAN_S for x in sp.measured_s + sp.dropped_s)),
             "measured_fraction": _r(sum(sp.measured_s) / (sum(sp.measured_s) + sum(sp.dropped_s))),
-            "heading_jumps": flips["jumps"],
+            "heading_jumps": flips.jumps,
             "flip_onsets_per_s": _r(onset),
-            "onset_pooled": flips["jumps"] < MIN_ROLE_JUMPS,
+            "onset_pooled": flips.jumps < MIN_ROLE_JUMPS,
         }
 
-    model = {
+    model: dict[str, ParsedValue] = {
         "spec_version": SPEC_VERSION,
         "venue": "provisional",
         "note": (
@@ -456,13 +481,13 @@ def main() -> None:
     print(json.dumps(_summary(report), indent=1))
 
 
-def _summary(report: dict[str, Any]) -> dict[str, Any]:
+def _summary(report: ParsedTable) -> dict[str, ParsedValue]:
     roles = {
-        role: {k: r[k] for k in r if not k.startswith("borrowed")}
-        for role, r in report["roles"].items()
+        role: {k: v for k, v in as_dict(r, role).items() if not k.startswith("borrowed")}
+        for role, r in as_dict(report["roles"], "roles").items()
     }
     return {
-        "replays": len(report["replays"]),
+        "replays": len(as_list(report["replays"], "replays")),
         "roles": roles,
         "flips": report["flips"],
         "noise": report["noise"],

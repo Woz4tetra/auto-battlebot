@@ -15,7 +15,7 @@ import tokenize
 import warnings
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
 
 BASELINE_NAME = ".comment-baseline.json"
@@ -485,24 +485,27 @@ def analyze(path: str, text: str) -> FileResult | None:
     return FileResult(path, lines, sorted(counted), sorted(malformed))
 
 
-def blocks(result: FileResult) -> list[dict[str, object]]:
+@dataclass
+class CommentBlock:
+    """Consecutive counted lines of one kind."""
+
+    path: str
+    start: int
+    end: int
+    kind: str
+    text: str
+
+
+def blocks(result: FileResult) -> list[CommentBlock]:
     """Group consecutive counted lines of the same kind into blocks."""
-    out: list[dict[str, object]] = []
+    out: list[CommentBlock] = []
     for line, kind in result.counted:
         last = out[-1] if out else None
-        if last and last["kind"] == kind and last["end"] == line - 1:
-            last["end"] = line
-            last["text"] = f"{last['text']}\n{result.text(line)}"
+        if last and last.kind == kind and last.end == line - 1:
+            last.end = line
+            last.text = f"{last.text}\n{result.text(line)}"
         else:
-            out.append(
-                {
-                    "path": result.path,
-                    "start": line,
-                    "end": line,
-                    "kind": kind,
-                    "text": result.text(line),
-                }
-            )
+            out.append(CommentBlock(result.path, line, line, kind, result.text(line)))
     return out
 
 
@@ -844,7 +847,7 @@ def cmd_report(repo: Repo, _args: argparse.Namespace) -> int:
 
 def cmd_blocks(repo: Repo, args: argparse.Namespace) -> int:
     """Print every counted block."""
-    found = [block for r in scan_all(repo) for block in blocks(r)]
+    found = [asdict(block) for r in scan_all(repo) for block in blocks(r)]
     if args.json:
         json.dump(found, sys.stdout, indent=1)
         print()

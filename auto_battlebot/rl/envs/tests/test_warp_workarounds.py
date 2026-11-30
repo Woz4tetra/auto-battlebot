@@ -86,7 +86,7 @@ def test_cpu_weapon_sweep_matches_the_warp_kernel() -> None:
 
     from auto_battlebot.mujoco_sim import mass_properties
     from auto_battlebot.rl.envs import warp_kernels as k
-    from auto_battlebot.rl.envs.warp_nav import OPP_MOCAP
+    from auto_battlebot.rl.envs.warp_nav import OPP_MOCAP, Scenario
     from auto_battlebot.rl.lockstep_world import LockstepWorld
 
     @wp.kernel
@@ -105,7 +105,7 @@ def test_cpu_weapon_sweep_matches_the_warp_kernel() -> None:
     scenario = json.loads(
         (REPO / "auto_battlebot/rl/envs/tests/data/rl_scenario_static.json").read_text()
     )
-    world = LockstepWorld(scenario, timestep=2e-3)
+    world = LockstepWorld(Scenario.from_json(scenario), timestep=2e-3)
     mk3 = mass_properties.load(mass_properties.asset_dir("mrs_buff_mk3") / "mass_properties.toml")
     world.mp = mk3
     sweep = mk3.weapon

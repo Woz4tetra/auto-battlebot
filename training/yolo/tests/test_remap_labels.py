@@ -36,5 +36,5 @@ def test_classes_txt_file_is_not_rewritten(remap, tmp_path: Path) -> None:
     classes.write_text("person\nrobot\n")
     remap.init_worker(str(tmp_path), str(labels), None, {0: 1}, True, False)
     result = remap.process_label_file(str(classes))
-    assert result["written"] is False
+    assert result.written is False
     assert classes.read_text() == "person\nrobot\n"

@@ -11,6 +11,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from types import FrameType
 
 import numpy as np
 import tomli_w
@@ -219,7 +220,7 @@ def main() -> int:
     args.output_table = resolve_data_output_path(args.output_table, "battery_ocv_table.toml")
     keep_running = True
 
-    def stop_handler(_sig: int, _frame: object) -> None:
+    def stop_handler(_sig: int, _frame: FrameType | None) -> None:
         nonlocal keep_running
         keep_running = False
 

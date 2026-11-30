@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, NamedTuple
+from typing import NamedTuple
 
 import mujoco
 import numpy as np
 
 from auto_battlebot.control import plant
+from auto_battlebot.json_types import JsonObject, JsonValue, as_dict, as_float
 from auto_battlebot.mujoco_sim import greybox
 from auto_battlebot.mujoco_sim.actuator import (
     MotorConstants,
@@ -42,8 +43,8 @@ PLAUSIBLE = {
 }
 
 
-def _horizon_table(err: WindowErrors, batch: WindowBatch, mask: np.ndarray) -> dict[str, Any]:
-    out: dict[str, Any] = {}
+def _horizon_table(err: WindowErrors, batch: WindowBatch, mask: np.ndarray) -> JsonObject:
+    out: JsonObject = {}
     for j, h in enumerate(batch.horizons):
         pos = err.position_err_m[mask, j]
         yaw = err.heading_err_rad[mask, j]
@@ -64,8 +65,12 @@ def _horizon_table(err: WindowErrors, batch: WindowBatch, mask: np.ndarray) -> d
     return out
 
 
+def _stat(row: JsonValue, key: str) -> float:
+    return as_float(as_dict(row, "horizon row")[key], key)
+
+
 class ModelComparison(NamedTuple):
-    errors: dict[str, Any]
+    errors: JsonObject
     qpos: np.ndarray
     record_dt: float
 
@@ -82,26 +87,30 @@ def compare_models(
     gq, gdt = greybox.predict(batch, grey)
     gb = window_errors(batch, gq, gdt)
     flat = batch.kind == "flat"
-    out: dict[str, Any] = {
-        "mujoco_flat": _horizon_table(mj, batch, flat),
-        "greybox_flat": _horizon_table(gb, batch, flat),
+    mujoco_flat = _horizon_table(mj, batch, flat)
+    greybox_flat = _horizon_table(gb, batch, flat)
+    out: JsonObject = {
+        "mujoco_flat": mujoco_flat,
+        "greybox_flat": greybox_flat,
         "mujoco_nose_lift": _horizon_table(mj, batch, ~flat),
     }
-    verdict = {}
+    verdict: JsonObject = {}
     for h in ("0.4s", "1.0s"):
-        m = out["mujoco_flat"].get(h)
-        g = out["greybox_flat"].get(h)
+        m = mujoco_flat.get(h)
+        g = greybox_flat.get(h)
         if m and g:
+            m_pos, g_pos = _stat(m, "position_median_m"), _stat(g, "position_median_m")
             verdict[h] = {
-                "position_ratio": m["position_median_m"] / max(g["position_median_m"], 1e-9),
-                "heading_ratio": m["heading_median_rad"] / max(g["heading_median_rad"], 1e-9),
-                "mujoco_beats_or_matches": m["position_median_m"] <= 1.05 * g["position_median_m"],
+                "position_ratio": m_pos / max(g_pos, 1e-9),
+                "heading_ratio": _stat(m, "heading_median_rad")
+                / max(_stat(g, "heading_median_rad"), 1e-9),
+                "mujoco_beats_or_matches": m_pos <= 1.05 * g_pos,
             }
     out["check1_vs_greybox"] = verdict
     return ModelComparison(out, qpos, record_dt)
 
 
-def nose_lift_agreement(batch: WindowBatch, qpos: np.ndarray, record_dt: float) -> dict[str, Any]:
+def nose_lift_agreement(batch: WindowBatch, qpos: np.ndarray, record_dt: float) -> JsonObject:
     """Check 4: did the model lift where the robot lifted (pitch LIFT_DEG under its start)?"""
     pose = pose_from_qpos(qpos)
     real, sim = [], []
@@ -127,9 +136,9 @@ def plausibility(
     params: PlantParams,
     radio_delay_s: float | None,
     timestep: float = 1e-3,
-) -> dict[str, Any]:
+) -> JsonObject:
     """Check 3."""
-    out: dict[str, Any] = {}
+    out: JsonObject = {}
     for name, (lo, hi) in PLAUSIBLE.items():
         value = float(getattr(params, name))
         out[name] = {"value": value, "range": [lo, hi], "ok": lo <= value <= hi}
@@ -153,7 +162,7 @@ def firmware_closed_loop(
     batch: WindowBatch,
     height: float,
     max_windows: int = 20,
-) -> dict[str, Any]:
+) -> JsonObject:
     """Check 5, on CPU MuJoCo: the firmware mixer's outputs against the logged ones."""
     if batch.firmware.size == 0:
         return {"windows": 0}
@@ -212,12 +221,12 @@ def firmware_closed_loop(
     }
 
 
-def identification(results: list[FitResult]) -> dict[str, Any]:
+def identification(results: list[FitResult]) -> JsonObject:
     """Check 6."""
     return {
         "restarts": len(results),
         "losses": [r.loss for r in results],
-        "spread": restart_spread(results),
+        "spread": {k: dict(v) for k, v in restart_spread(results).items()},
         "tradeoff_pairs": [{"a": a, "b": b, "corr": c} for a, b, c in tradeoff_pairs(results)],
     }
 
@@ -288,16 +297,15 @@ def closed_loop_replay(
     return out, batch.dt * record_every
 
 
-def maneuver_errors(
-    batch: WindowBatch, runs: dict[str, tuple[np.ndarray, float]]
-) -> dict[str, Any]:
+def maneuver_errors(batch: WindowBatch, runs: dict[str, tuple[np.ndarray, float]]) -> JsonObject:
     """Errors per drive direction for each named rollout (open and closed loop, say)."""
     kinds = maneuvers(batch)
-    out: dict[str, Any] = {}
+    out: JsonObject = {}
     for name, (qpos, record_dt) in runs.items():
         err = window_errors(batch, qpos, record_dt)
-        out[name] = {
+        tables: JsonObject = {
             m: _horizon_table(err, batch, kinds == m) for m in MANEUVERS if (kinds == m).any()
         }
-        out[name]["all"] = _horizon_table(err, batch, np.ones(len(batch), dtype=bool))
+        tables["all"] = _horizon_table(err, batch, np.ones(len(batch), dtype=bool))
+        out[name] = tables
     return out

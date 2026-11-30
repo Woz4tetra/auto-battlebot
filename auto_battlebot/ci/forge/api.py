@@ -6,10 +6,14 @@ import json
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, field
+from typing import TypeAlias
 
 from auto_battlebot.ci.status import Forge
+from auto_battlebot.json_types import JsonValue, ParsedTable, ParsedValue, as_dict, as_int, as_list
+
+QueryValue: TypeAlias = "str | int | list[str] | None"
+Query: TypeAlias = "dict[str, QueryValue]"
 
 
 class ForgeError(Exception):
@@ -80,8 +84,85 @@ ENDPOINTS = (
 )
 
 
-def login(user: dict[str, Any] | None) -> str:
-    return str((user or {}).get("login", ""))
+def login(user: ParsedValue) -> str:
+    return str(as_dict(user or {}, "user").get("login", ""))
+
+
+def optional_int(value: ParsedValue, where: str) -> int | None:
+    return None if value is None else as_int(value, where)
+
+
+@dataclass(frozen=True)
+class Step:
+    number: int
+    name: str
+    status: str
+
+    @classmethod
+    def from_api(cls, value: ParsedValue) -> Step:
+        data = as_dict(value, "step")
+        return cls(
+            as_int(data["number"], "step number"),
+            str(data.get("name", "")),
+            str(data.get("status")),
+        )
+
+
+@dataclass(frozen=True)
+class Job:
+    id: int
+    name: str
+    status: str
+    attempt: int | None
+    steps: tuple[Step, ...]
+    api: ParsedTable = field(compare=False, repr=False)
+
+    @classmethod
+    def from_api(cls, value: ParsedValue) -> Job:
+        data = as_dict(value, "job")
+        return cls(
+            as_int(data["id"], "job id"),
+            str(data.get("name")),
+            str(data.get("status")),
+            optional_int(data.get("attempt"), "job attempt"),
+            tuple(Step.from_api(s) for s in as_list(data.get("steps") or [], "job steps")),
+            data,
+        )
+
+
+@dataclass(frozen=True)
+class Run:
+    id: int
+    number: int
+    status: str
+    title: str
+    workflow_id: str
+    prettyref: str
+    event: str
+    duration: int | None
+    created: str
+    commit_sha: str
+    html_url: str
+    api: ParsedTable = field(compare=False, repr=False)
+
+    @classmethod
+    def from_api(cls, value: ParsedValue) -> Run:
+        data = as_dict(value, "run")
+        run_id = as_int(data["id"], "run id")
+        return cls(
+            id=run_id,
+            number=as_int(data.get("index_in_repo", run_id), "run index_in_repo"),
+            status=str(data.get("status")),
+            title=str(data.get("title", "")),
+            workflow_id=str(data.get("workflow_id", "")),
+            prettyref=str(data.get("prettyref", "")),
+            event=str(data.get("event", "")),
+            duration=optional_int(data.get("duration"), "run duration"),
+            created=str(data["created"]),
+            commit_sha=str(data.get("commit_sha", "")),
+            html_url=str(data.get("html_url")),
+            api=data,
+        )
 
 
 @dataclass(frozen=True)
@@ -97,10 +178,12 @@ class PullRequest:
     body: str
 
     @classmethod
-    def from_api(cls, data: dict[str, Any]) -> PullRequest:
-        head, base = data.get("head") or {}, data.get("base") or {}
+    def from_api(cls, value: ParsedValue) -> PullRequest:
+        data = as_dict(value, "pull")
+        head = as_dict(data.get("head") or {}, "pull head")
+        base = as_dict(data.get("base") or {}, "pull base")
         return cls(
-            number=int(data["number"]),
+            number=as_int(data["number"], "pull number"),
             title=str(data.get("title", "")),
             state=str(data.get("state", "")),
             merged=bool(data.get("merged")),
@@ -123,7 +206,8 @@ class Comment:
     body: str
 
     @classmethod
-    def from_api(cls, data: dict[str, Any]) -> Comment:
+    def from_api(cls, value: ParsedValue) -> Comment:
+        data = as_dict(value, "comment")
         return cls(
             login(data.get("user")), str(data.get("created_at", "")), str(data.get("body", ""))
         )
@@ -137,9 +221,10 @@ class Review:
     body: str
 
     @classmethod
-    def from_api(cls, data: dict[str, Any]) -> Review:
+    def from_api(cls, value: ParsedValue) -> Review:
+        data = as_dict(value, "review")
         return cls(
-            int(data["id"]),
+            as_int(data["id"], "review id"),
             login(data.get("user")),
             str(data.get("state", "")),
             str(data.get("body") or ""),
@@ -156,13 +241,14 @@ class ReviewComment:
     body: str
 
     @classmethod
-    def from_api(cls, data: dict[str, Any]) -> ReviewComment:
+    def from_api(cls, value: ParsedValue) -> ReviewComment:
+        data = as_dict(value, "review comment")
         new_line, old_line = data.get("position"), data.get("original_position")
         return cls(
-            int(data["id"]),
+            as_int(data["id"], "review comment id"),
             str(data.get("path", "")),
-            int(new_line) if new_line else None,
-            int(old_line) if old_line else None,
+            as_int(new_line, "position") if new_line else None,
+            as_int(old_line, "original_position") if old_line else None,
             str(data.get("commit_id", "")),
             str(data.get("body", "")),
         )
@@ -171,7 +257,7 @@ class ReviewComment:
     def line(self) -> int | None:
         return self.new_line or self.old_line
 
-    def reply(self, body: str) -> dict[str, Any]:
+    def reply(self, body: str) -> JsonValue:
         """A review comment on the same path and diff side, which Forgejo threads under this one."""
         return {
             "path": self.path,
@@ -189,9 +275,9 @@ class Client:
     def request(
         self,
         endpoint: Endpoint,
-        params: dict[str, Any] | None = None,
-        body: Any = None,
-        **path: object,
+        params: Query | None = None,
+        body: JsonValue = None,
+        **path: int,
     ) -> bytes:
         route = endpoint.path.format(**path)
         query = urllib.parse.urlencode(
@@ -218,51 +304,59 @@ class Client:
     def json(
         self,
         endpoint: Endpoint,
-        params: dict[str, Any] | None = None,
-        body: Any = None,
-        **path: object,
-    ) -> Any:
-        return json.loads(self.request(endpoint, params, body, **path))
+        params: Query | None = None,
+        body: JsonValue = None,
+        **path: int,
+    ) -> JsonValue:
+        reply: JsonValue = json.loads(self.request(endpoint, params, body, **path))
+        return reply
 
-    def runs(self, params: dict[str, Any]) -> list[dict[str, Any]]:
-        return list(self.json(RUNS, params).get("workflow_runs") or [])
+    def runs(self, params: Query) -> list[Run]:
+        found = as_dict(self.json(RUNS, params), "runs").get("workflow_runs") or []
+        return [Run.from_api(r) for r in as_list(found, "workflow_runs")]
 
-    def jobs(self, run_id: int) -> list[dict[str, Any]]:
-        return list(self.json(RUN_JOBS, run_id=run_id))
+    def jobs(self, run_id: int) -> list[Job]:
+        return [Job.from_api(j) for j in as_list(self.json(RUN_JOBS, run_id=run_id), "jobs")]
 
-    def job(self, job_id: int) -> dict[str, Any]:
-        return dict(self.json(JOB, job_id=job_id))
+    def job(self, job_id: int) -> Job:
+        return Job.from_api(self.json(JOB, job_id=job_id))
 
-    def job_log(self, job_id: int, params: dict[str, Any]) -> str:
+    def job_log(self, job_id: int, params: Query) -> str:
         return self.request(JOB_LOGS, params, job_id=job_id).decode("utf-8", errors="replace")
 
     def pulls(self, state: str, limit: int) -> list[PullRequest]:
         pulls = self.json(PULLS, {"state": state, "limit": limit})
-        return [PullRequest.from_api(pr) for pr in pulls]
+        return [PullRequest.from_api(pr) for pr in as_list(pulls, "pulls")]
 
     def pull(self, number: int) -> PullRequest:
         return PullRequest.from_api(self.json(PULL, index=number))
 
     def create_pull(self, base: str, head: str, title: str, body: str) -> PullRequest:
-        fields = {"base": base, "head": head, "title": title, "body": body}
+        fields: JsonValue = {"base": base, "head": head, "title": title, "body": body}
         return PullRequest.from_api(self.json(CREATE_PULL, body=fields))
 
     def create_issue(self, title: str, body: str) -> tuple[int, str]:
-        issue = self.json(CREATE_ISSUE, body={"title": title, "body": body})
-        return int(issue["number"]), str(issue.get("html_url", ""))
+        issue = as_dict(self.json(CREATE_ISSUE, body={"title": title, "body": body}), "issue")
+        return as_int(issue["number"], "issue number"), str(issue.get("html_url", ""))
 
     def issue_comments(self, number: int) -> list[Comment]:
-        return [Comment.from_api(c) for c in self.json(ISSUE_COMMENTS, index=number)]
+        comments = as_list(self.json(ISSUE_COMMENTS, index=number), "comments")
+        return [Comment.from_api(c) for c in comments]
 
     def reviews(self, number: int) -> list[Review]:
-        return [Review.from_api(r) for r in self.json(REVIEWS, index=number)]
+        return [Review.from_api(r) for r in as_list(self.json(REVIEWS, index=number), "reviews")]
 
     def review_comments(self, number: int, review_id: int) -> list[ReviewComment]:
         notes = self.json(REVIEW_COMMENTS, index=number, id=review_id)
-        return [ReviewComment.from_api(n) for n in notes]
+        return [ReviewComment.from_api(n) for n in as_list(notes, "review comments")]
 
-    def create_review(self, number: int, commit_id: str, comments: list[dict[str, Any]]) -> Review:
-        fields = {"event": "COMMENT", "body": "", "commit_id": commit_id, "comments": comments}
+    def create_review(self, number: int, commit_id: str, comments: list[JsonValue]) -> Review:
+        fields: JsonValue = {
+            "event": "COMMENT",
+            "body": "",
+            "commit_id": commit_id,
+            "comments": comments,
+        }
         return Review.from_api(self.json(CREATE_REVIEW, body=fields, index=number))
 
 

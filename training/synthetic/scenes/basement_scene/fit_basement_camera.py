@@ -9,12 +9,13 @@ import json
 import math
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import NamedTuple
 
 import cv2
 import numpy as np
 from scipy.optimize import minimize
 
+from auto_battlebot.json_types import JsonObject
 from auto_battlebot.perception.cage_calibration import (
     CageCalibration,
     camera_from_world,
@@ -291,7 +292,7 @@ def main() -> None:
     )
     poses_dir = args.scene_dir / "poses"
     poses_dir.mkdir(parents=True, exist_ok=True)
-    rows: list[dict[str, Any]] = []
+    rows: list[JsonObject] = []
 
     for target_dir in sorted((args.scene_dir / "targets").iterdir()):
         if not (target_dir / "xyz.npy").exists():
@@ -327,7 +328,7 @@ def main() -> None:
             ),
             header,
         )
-        row: dict[str, Any] = {
+        row: JsonObject = {
             "clip": clip,
             "plane_rms_mm": round(plane.rms_m * 1000, 2),
             "plane_inliers": plane.inliers,

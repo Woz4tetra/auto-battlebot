@@ -7,11 +7,13 @@ import math
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Sequence
 
 import numpy as np
+from numpy.typing import DTypeLike
 
 from auto_battlebot.control.plant import WindowSet, concat_windows, make_windows
+from auto_battlebot.json_types import to_float
 from auto_battlebot.recording.diag_io import FRAME_IDS
 from auto_battlebot.recording.mcap_io import (
     decode_diagnostic_array,
@@ -128,7 +130,9 @@ def _load_marker_poses(
     return ours, opps, field_size
 
 
-def _wider_field(current: tuple[float, float] | None, points: Any) -> tuple[float, float]:
+def _wider_field(
+    current: tuple[float, float] | None, points: Sequence[tuple[float, float, float]]
+) -> tuple[float, float]:
     """Keep the largest field border seen: early inits can fit an undersized square."""
     corners = [np.array([p[0], p[1]]) for p in points]
     width = float(np.linalg.norm(corners[1] - corners[0]))
@@ -180,7 +184,7 @@ def load_replay_track(replay_path: Path | str) -> ReplayTrack:
             f"(rebase offset std {offset_std / 1e6:.2f} ms); the join is not trustworthy"
         )
 
-    def _col(i: int, dtype: Any = float) -> np.ndarray:
+    def _col(i: int, dtype: DTypeLike = float) -> np.ndarray:
         return np.array([r[i] for r in rows], dtype=dtype)[order]
 
     return ReplayTrack(
@@ -221,11 +225,11 @@ def load_commands(original_path: Path | str) -> CommandLog:
                 continue
             values = status["values"]
             if "values/15" in values:
-                auto_state = float(values["values/15"]) == AUTO_SWITCH_VALUE
+                auto_state = to_float(values["values/15"]) == AUTO_SWITCH_VALUE
             if "values/0" not in values or "values/1" not in values:
                 continue
-            ch0 = float(values["values/0"])
-            ch1 = float(values["values/1"])
+            ch0 = to_float(values["values/0"])
+            ch1 = to_float(values["values/1"])
             t_ns.append(ts)
             lin.append((ch0 - ch1) / CHANNEL_SCALE)
             ang.append(-(ch0 + ch1) / CHANNEL_SCALE)

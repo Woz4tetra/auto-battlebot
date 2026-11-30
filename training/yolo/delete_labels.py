@@ -8,12 +8,37 @@ import sys
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
 
 from tqdm import tqdm
 
 IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".webp")
-WORKER_CONTEXT: dict[str, object] = {}
+
+
+@dataclass(frozen=True)
+class WorkerContext:
+    dataset_dir: Path
+    labels_root: Path
+    output_dir: Path | None
+    labels_to_remove: set[int]
+    skip_copy_images: bool
+    dry_run: bool
+
+
+@dataclass
+class LabelResult:
+    label_path: str
+    malformed_count: int
+    removed_count: int
+    classes_before: set[int]
+    hit_labels: set[int]
+    has_valid_labels: bool
+    written: bool = False
+    image_copied: bool = False
+    missing_image_for_label: str | None = None
+    dry_run_action: str | None = None
+
+
+WORKER_CONTEXT: WorkerContext | None = None
 
 
 def find_label_files(dataset_dir: Path) -> tuple[list[Path], Path]:
@@ -107,40 +132,40 @@ def init_worker(
     skip_copy_images: bool,
     dry_run: bool,
 ) -> None:
-    WORKER_CONTEXT["dataset_dir"] = Path(dataset_dir)
-    WORKER_CONTEXT["labels_root"] = Path(labels_root)
-    WORKER_CONTEXT["output_dir"] = Path(output_dir) if output_dir else None
-    WORKER_CONTEXT["labels_to_remove"] = labels_to_remove
-    WORKER_CONTEXT["skip_copy_images"] = skip_copy_images
-    WORKER_CONTEXT["dry_run"] = dry_run
+    global WORKER_CONTEXT
+    WORKER_CONTEXT = WorkerContext(
+        dataset_dir=Path(dataset_dir),
+        labels_root=Path(labels_root),
+        output_dir=Path(output_dir) if output_dir else None,
+        labels_to_remove=labels_to_remove,
+        skip_copy_images=skip_copy_images,
+        dry_run=dry_run,
+    )
 
 
-def process_label_file(label_path_str: str) -> dict[str, object]:
+def process_label_file(label_path_str: str) -> LabelResult:
     label_path = Path(label_path_str)
-    dataset_dir = WORKER_CONTEXT["dataset_dir"]
-    labels_root = WORKER_CONTEXT["labels_root"]
-    output_dir = WORKER_CONTEXT["output_dir"]
-    labels_to_remove = WORKER_CONTEXT["labels_to_remove"]
-    skip_copy_images = WORKER_CONTEXT["skip_copy_images"]
-    dry_run = WORKER_CONTEXT["dry_run"]
+    assert WORKER_CONTEXT is not None
+    dataset_dir = WORKER_CONTEXT.dataset_dir
+    labels_root = WORKER_CONTEXT.labels_root
+    output_dir = WORKER_CONTEXT.output_dir
+    labels_to_remove = WORKER_CONTEXT.labels_to_remove
+    skip_copy_images = WORKER_CONTEXT.skip_copy_images
+    dry_run = WORKER_CONTEXT.dry_run
 
     lines = label_path.read_text().splitlines()
     filtered, classes_before, malformed_count, removed_count = remove_label_lines(
         lines, labels_to_remove
     )
 
-    result: dict[str, object] = {
-        "label_path": str(label_path),
-        "malformed_count": malformed_count,
-        "removed_count": removed_count,
-        "classes_before": classes_before,
-        "hit_labels": classes_before & labels_to_remove,
-        "written": False,
-        "image_copied": False,
-        "missing_image_for_label": None,
-        "has_valid_labels": bool(classes_before),
-        "dry_run_action": None,
-    }
+    result = LabelResult(
+        label_path=str(label_path),
+        malformed_count=malformed_count,
+        removed_count=removed_count,
+        classes_before=classes_before,
+        hit_labels=classes_before & labels_to_remove,
+        has_valid_labels=bool(classes_before),
+    )
 
     if not classes_before:
         return result
@@ -152,7 +177,7 @@ def process_label_file(label_path_str: str) -> dict[str, object]:
         dest = label_path
 
     if dry_run:
-        result["dry_run_action"] = (
+        result.dry_run_action = (
             f"removed={removed_count} from classes={sorted(classes_before)} => {dest}"
         )
         return result
@@ -163,16 +188,16 @@ def process_label_file(label_path_str: str) -> dict[str, object]:
         dest.write_text("\n".join(filtered) + "\n")
     else:
         dest.write_text("")
-    result["written"] = True
+    result.written = True
 
     if not skip_copy_images and output_dir is not None and paired_image and paired_image.exists():
         img_rel = paired_image.relative_to(dataset_dir)
         img_dest = output_dir / img_rel
         img_dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(paired_image, img_dest)
-        result["image_copied"] = True
+        result.image_copied = True
     elif not skip_copy_images and output_dir is not None:
-        result["missing_image_for_label"] = str(label_path)
+        result.missing_image_for_label = str(label_path)
 
     return result
 
@@ -236,30 +261,30 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def accumulate_result(stats: RemovalStats, result: dict[str, Any], dry_run: bool) -> None:
-    stats.skipped_malformed_total += int(result["malformed_count"])
-    stats.removed_annotations_total += int(result["removed_count"])
-    stats.hit_labels.update(result["hit_labels"])
-    if int(result["removed_count"]) > 0:
+def accumulate_result(stats: RemovalStats, result: LabelResult, dry_run: bool) -> None:
+    stats.skipped_malformed_total += result.malformed_count
+    stats.removed_annotations_total += result.removed_count
+    stats.hit_labels.update(result.hit_labels)
+    if result.removed_count > 0:
         stats.files_with_removals += 1
 
-    if dry_run and result["has_valid_labels"]:
-        label_name = Path(str(result["label_path"])).name
-        print(f"  {label_name}: {result['dry_run_action']}")
+    if dry_run and result.has_valid_labels:
+        label_name = Path(result.label_path).name
+        print(f"  {label_name}: {result.dry_run_action}")
 
-    if bool(result["written"]):
+    if result.written:
         stats.written_count += 1
 
-    if bool(result["image_copied"]):
+    if result.image_copied:
         stats.image_copy_count += 1
-    elif result["missing_image_for_label"] is not None:
+    elif result.missing_image_for_label is not None:
         stats.missing_paired_image_count += 1
         if len(stats.missing_paired_image_examples) < 5:
-            stats.missing_paired_image_examples.append(str(result["missing_image_for_label"]))
+            stats.missing_paired_image_examples.append(result.missing_image_for_label)
 
 
 def consume_results(
-    progress_iter: Iterable[dict[str, Any]], stats: RemovalStats, dry_run: bool
+    progress_iter: Iterable[LabelResult], stats: RemovalStats, dry_run: bool
 ) -> None:
     for result in progress_iter:
         accumulate_result(stats, result, dry_run)

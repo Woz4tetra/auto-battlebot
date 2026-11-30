@@ -7,19 +7,30 @@ import dataclasses
 import json
 import math
 import time
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 
 from auto_battlebot.control import plant
+from auto_battlebot.json_types import (
+    JsonObject,
+    JsonValue,
+    ParsedTable,
+    ParsedValue,
+    as_dict,
+    as_float,
+    as_int,
+    as_list,
+    as_str,
+)
 from auto_battlebot.mujoco_sim import greybox, mass_properties, plots, validate
 from auto_battlebot.mujoco_sim.actuator import PlantParams
 from auto_battlebot.mujoco_sim.fit import (
     PARAM_SPECS,
     STAGES,
     FitResult,
+    Simulator,
     StageResult,
     fit,
     params_dict,
@@ -77,30 +88,139 @@ def _subsample(batch: WindowBatch, limit: int, seed: int) -> WindowBatch:
     return batch.take(np.sort(keep))
 
 
-def _simulator(mp: mass_properties.MassProperties, collision: CollisionSet, dt: float) -> Any:
+def _simulator(mp: mass_properties.MassProperties, collision: CollisionSet, dt: float) -> Simulator:
     return warp_simulator(lambda n, steps: WarpRollout(mp, collision, n, steps, timestep=dt))
 
 
-def _fit_to_json(result: FitResult, zero_mode: str, seed: int) -> dict[str, Any]:
+def _params_from_json(value: ParsedValue, where: str) -> dict[str, float | bool]:
     return {
-        "zero_mode": zero_mode,
-        "seed": seed,
-        "loss": result.loss,
-        "best": params_dict(result.best),
-        "stages": [
-            {"stage": s.stage, "loss": s.loss, "history": s.history, "best": params_dict(s.best)}
-            for s in result.stages
-        ],
+        k: v if isinstance(v, bool) else as_float(v, f"{where}.{k}")
+        for k, v in as_dict(value, where).items()
     }
 
 
-def _fit_from_json(data: dict[str, Any]) -> FitResult:
-    best = PlantParams(**data["best"])
-    stages = [
-        StageResult(s["stage"], PlantParams(**s["best"]), s["loss"], s["history"])
-        for s in data["stages"]
-    ]
-    return FitResult(best, data["loss"], stages)
+def _plant_params(values: dict[str, float | bool]) -> PlantParams:
+    return PlantParams().replace(**values)
+
+
+@dataclass(frozen=True)
+class FitStage:
+    stage: str
+    loss: float
+    history: list[float]
+    best: dict[str, float | bool]
+
+    @classmethod
+    def from_json(cls, data: ParsedTable) -> FitStage:
+        return cls(
+            stage=as_str(data["stage"], "stage"),
+            loss=as_float(data["loss"], "loss"),
+            history=[as_float(v, "history") for v in as_list(data["history"], "history")],
+            best=_params_from_json(data["best"], "best"),
+        )
+
+    def to_json(self) -> JsonObject:
+        return {
+            "stage": self.stage,
+            "loss": self.loss,
+            "history": list(self.history),
+            "best": dict(self.best),
+        }
+
+
+@dataclass(frozen=True)
+class FitRun:
+    zero_mode: str
+    seed: int
+    loss: float
+    best: dict[str, float | bool]
+    stages: list[FitStage]
+
+    @classmethod
+    def from_result(cls, result: FitResult, zero_mode: str, seed: int) -> FitRun:
+        stages = [
+            FitStage(s.stage, s.loss, list(s.history), params_dict(s.best)) for s in result.stages
+        ]
+        return cls(zero_mode, seed, result.loss, params_dict(result.best), stages)
+
+    @classmethod
+    def from_json(cls, value: ParsedValue) -> FitRun:
+        data = as_dict(value, "run")
+        return cls(
+            zero_mode=as_str(data["zero_mode"], "zero_mode"),
+            seed=as_int(data["seed"], "seed"),
+            loss=as_float(data["loss"], "loss"),
+            best=_params_from_json(data["best"], "best"),
+            stages=[FitStage.from_json(as_dict(s, "stage")) for s in as_list(data["stages"])],
+        )
+
+    def to_json(self) -> JsonObject:
+        return {
+            "zero_mode": self.zero_mode,
+            "seed": self.seed,
+            "loss": self.loss,
+            "best": dict(self.best),
+            "stages": [s.to_json() for s in self.stages],
+        }
+
+    def to_result(self) -> FitResult:
+        stages = [
+            StageResult(s.stage, _plant_params(s.best), s.loss, list(s.history))
+            for s in self.stages
+        ]
+        return FitResult(_plant_params(self.best), self.loss, stages)
+
+
+@dataclass(frozen=True)
+class GreyboxFit:
+    params: dict[str, float]
+    cost: float
+
+    @classmethod
+    def from_json(cls, value: ParsedValue) -> GreyboxFit:
+        data = as_dict(value, "greybox")
+        params = {k: as_float(v, k) for k, v in as_dict(data["params"], "params").items()}
+        return cls(params, as_float(data["cost"], "cost"))
+
+
+@dataclass(frozen=True)
+class FitDoc:
+    sessions: list[str]
+    dt: float
+    horizon_s: float
+    windows: int
+    popsize: int
+    generations: int
+    runs: list[FitRun]
+    greybox: GreyboxFit | None = None
+
+    @classmethod
+    def from_json(cls, value: JsonValue) -> FitDoc:
+        data = as_dict(value, "fit.json")
+        return cls(
+            sessions=[as_str(p, "sessions") for p in as_list(data["sessions"], "sessions")],
+            dt=as_float(data["dt"], "dt"),
+            horizon_s=as_float(data["horizon_s"], "horizon_s"),
+            windows=as_int(data["windows"], "windows"),
+            popsize=as_int(data["popsize"], "popsize"),
+            generations=as_int(data["generations"], "generations"),
+            runs=[FitRun.from_json(r) for r in as_list(data["runs"], "runs")],
+            greybox=GreyboxFit.from_json(data["greybox"]) if "greybox" in data else None,
+        )
+
+    def to_json(self) -> JsonObject:
+        doc: JsonObject = {
+            "sessions": list(self.sessions),
+            "dt": self.dt,
+            "horizon_s": self.horizon_s,
+            "windows": self.windows,
+            "popsize": self.popsize,
+            "generations": self.generations,
+            "runs": [r.to_json() for r in self.runs],
+        }
+        if self.greybox is not None:
+            doc["greybox"] = {"params": dict(self.greybox.params), "cost": self.greybox.cost}
+        return doc
 
 
 def cmd_fit(args: argparse.Namespace) -> None:
@@ -121,7 +241,7 @@ def cmd_fit(args: argparse.Namespace) -> None:
     simulate = _simulator(mp, collision, args.dt)
     out_dir = args.out or OUT / time.strftime("fit_%Y%m%d_%H%M%S")
     out_dir.mkdir(parents=True, exist_ok=True)
-    runs: list[dict[str, Any]] = []
+    runs: list[FitRun] = []
     rng = np.random.default_rng(args.seed)
     for mode in modes:
         for r in range(args.restarts):
@@ -139,47 +259,48 @@ def cmd_fit(args: argparse.Namespace) -> None:
                 generations=args.generations,
                 seed=seed,
             )
-            runs.append(_fit_to_json(result, mode, seed))
-            (out_dir / "fit.json").write_text(json.dumps(_fit_doc(args, batch, runs), indent=2))
-    best_run = min(runs, key=lambda d: d["loss"] if math.isfinite(d["loss"]) else math.inf)
-    print(f"best: zero mode {best_run['zero_mode']}, loss {best_run['loss']:.4f}")
-    print(json.dumps(best_run["best"], indent=2))
+            runs.append(FitRun.from_result(result, mode, seed))
+            doc = _fit_doc(args, batch, runs)
+            (out_dir / "fit.json").write_text(json.dumps(doc.to_json(), indent=2))
+    best_run = min(runs, key=lambda d: d.loss if math.isfinite(d.loss) else math.inf)
+    print(f"best: zero mode {best_run.zero_mode}, loss {best_run.loss:.4f}")
+    print(json.dumps(best_run.best, indent=2))
     grey, grey_cost = greybox.fit_greybox(batch)
-    doc = _fit_doc(args, batch, runs)
-    doc["greybox"] = {"params": dataclasses.asdict(grey), "cost": grey_cost}
-    (out_dir / "fit.json").write_text(json.dumps(doc, indent=2))
+    doc = replace(
+        _fit_doc(args, batch, runs), greybox=GreyboxFit(dataclasses.asdict(grey), grey_cost)
+    )
+    (out_dir / "fit.json").write_text(json.dumps(doc.to_json(), indent=2))
     print(f"wrote {out_dir / 'fit.json'}")
     if args.holdout:
         _validate(out_dir, args.holdout, args.dt, args.horizon)
 
 
-def _fit_doc(
-    args: argparse.Namespace, batch: WindowBatch, runs: list[dict[str, Any]]
-) -> dict[str, Any]:
-    return {
-        "sessions": [str(p) for p in args.sessions],
-        "dt": args.dt,
-        "horizon_s": args.horizon,
-        "windows": len(batch),
-        "popsize": args.popsize,
-        "generations": args.generations,
-        "runs": runs,
-    }
+def _fit_doc(args: argparse.Namespace, batch: WindowBatch, runs: list[FitRun]) -> FitDoc:
+    return FitDoc(
+        sessions=[str(p) for p in args.sessions],
+        dt=args.dt,
+        horizon_s=args.horizon,
+        windows=len(batch),
+        popsize=args.popsize,
+        generations=args.generations,
+        runs=list(runs),
+    )
 
 
 def _validate(
     fit_dir: Path, holdout: list[Path], dt: float, horizon: float, name: str | None = None
 ) -> None:
-    doc = json.loads((fit_dir / "fit.json").read_text())
+    raw: JsonValue = json.loads((fit_dir / "fit.json").read_text())
+    doc = FitDoc.from_json(raw)
     mp = mass_properties.load()
     collision = CollisionSet.load()
     batch = _batch(holdout, dt, horizon, mp)
-    results = [_fit_from_json(r) for r in doc["runs"]]
+    results = [r.to_result() for r in doc.runs]
     best = min(results, key=lambda r: r.loss if math.isfinite(r.loss) else math.inf).best
-    grey_fields = doc.get("greybox", {}).get("params", {})
+    grey_fields = doc.greybox.params if doc.greybox is not None else {}
     grey = replace(plant.PlantParams(), **grey_fields) if grey_fields else plant.PlantParams()
     simulate = _simulator(mp, collision, dt)
-    report: dict[str, Any] = {"holdout": [str(p) for p in holdout], "windows": len(batch)}
+    report: JsonObject = {"holdout": [str(p) for p in holdout], "windows": len(batch)}
     compare = validate.compare_models(simulate, batch, best, grey)
     qpos, record_dt = compare.qpos, compare.record_dt
     report["check1_2_errors"] = compare.errors
@@ -212,8 +333,8 @@ def _validate(
     mj_err = window_errors(batch, qpos, record_dt)
     gq, gdt = greybox.predict(batch, grey)
     gb_err = window_errors(batch, gq, gdt)
-    plots.plot_loss(doc, plot_dir / "loss.png")
-    plots.plot_params(doc, plot_dir / "params.png")
+    plots.plot_loss(doc.runs, plot_dir / "loss.png")
+    plots.plot_params(doc.runs, plot_dir / "params.png")
     plots.plot_rollouts(batch, qpos, record_dt, gq, gdt, mj_err, plot_dir / "rollouts.png")
     plots.plot_errors(batch, mj_err, gb_err, plot_dir / "errors.png")
     print(f"wrote {plot_dir}/loss.png, params.png, rollouts.png, errors.png")

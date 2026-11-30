@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import tomli_w
 import trimesh
 
+from auto_battlebot.json_types import TomlTable
 from auto_battlebot.mujoco_sim.onshape_export import (
     STRUCTURAL_LINKS,
     WHEEL_JOINTS,
@@ -47,7 +47,7 @@ WHEEL_RADIUS_M = 0.025
 TAG_OUTWARD = {41: np.array([0.0, 0.0, -1.0]), 76: np.array([0.0, 0.0, 1.0])}
 
 
-def _body(b: MassBody) -> dict[str, Any]:
+def _body(b: MassBody) -> TomlTable:
     i = b.inertia
     return {
         "mass_kg": round(b.mass, 7),
@@ -94,7 +94,7 @@ def main() -> None:
     tread_width = float(tread.bounds[1, 1] - tread.bounds[0, 1])
     tread_radius = float(tread.bounds[1, 2] - tread.bounds[0, 2]) / 2.0
 
-    tags: dict[str, Any] = {}
+    tags: dict[str, TomlTable] = {}
     for tag_id, outward in TAG_OUTWARD.items():
         meshes = [
             (m.copy().apply_transform(to_body), c)
@@ -114,7 +114,7 @@ def main() -> None:
         }
 
     reflected = GEAR_RATIO**2 * ROTOR_INERTIA_KG_M2
-    data: dict[str, Any] = {
+    data: TomlTable = {
         "provenance": {
             "onshape_assembly": "Onshape Mass and section properties, whole assembly, "
             "screenshot 2026-09-25 23:10 (onshape_export/onshape_mass_properties_2026-09-25.png)",
@@ -152,7 +152,7 @@ def main() -> None:
             "reflected_inertia_kg_m2": float(f"{reflected:.4e}"),
             "gearmotor_mass_kg": GEARMOTOR_MASS_KG,
         },
-        "tags": tags,
+        "tags": dict(tags),
         "structural_links": list(STRUCTURAL_LINKS),
     }
     header = (

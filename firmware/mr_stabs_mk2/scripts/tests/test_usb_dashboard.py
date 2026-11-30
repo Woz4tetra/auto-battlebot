@@ -6,7 +6,6 @@ import queue
 import sys
 import threading
 from types import ModuleType, SimpleNamespace
-from typing import Any
 
 import pytest
 
@@ -31,9 +30,9 @@ class DamagedBridge:
         self.dash = dash
         self.opens = 0
 
-    def open(self, request: bytes) -> tuple[int, queue.Queue[Any]]:
+    def open(self, request: bytes) -> tuple[int, queue.Queue[bytes | Exception]]:
         self.opens += 1
-        stream: queue.Queue[Any] = queue.Queue()
+        stream: queue.Queue[bytes | Exception] = queue.Queue()
         stream.put(self.dash.DamagedFrameError())
         return self.opens, stream
 
@@ -97,7 +96,7 @@ class SilentBridge:
     def __init__(self) -> None:
         self.opens = 0
 
-    def open(self, request: bytes) -> tuple[int, queue.Queue[Any]]:
+    def open(self, request: bytes) -> tuple[int, queue.Queue[bytes | Exception]]:
         self.opens += 1
         return self.opens, queue.Queue()
 
@@ -114,7 +113,7 @@ class ReplyAfterSilenceBridge(SilentBridge):
         self.silent_opens = silent_opens
         self.reply = reply
 
-    def open(self, request: bytes) -> tuple[int, queue.Queue[Any]]:
+    def open(self, request: bytes) -> tuple[int, queue.Queue[bytes | Exception]]:
         stream_id, stream = super().open(request)
         if stream_id > self.silent_opens:
             stream.put(self.reply)

@@ -5,7 +5,7 @@ import time
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Protocol
 
 import cv2
 import numpy as np
@@ -115,7 +115,12 @@ class Int8Config:
     algo: str
 
 
-def _make_calibrator(int8: Int8Config, input_h: int, input_w: int) -> Any:
+class CalibrationProgress(Protocol):
+    cache_hit: bool
+    batches_served: int
+
+
+def _make_calibrator(int8: Int8Config, input_h: int, input_w: int) -> CalibrationProgress:
     """Feed preprocessed corpus frames to the builder, one at a time."""
     base = trt.IInt8EntropyCalibrator2 if int8.algo == "entropy2" else trt.IInt8MinMaxCalibrator
 
@@ -161,7 +166,7 @@ def _make_calibrator(int8: Int8Config, input_h: int, input_w: int) -> Any:
 
 def _configure_int8(
     config: "trt.IBuilderConfig", network: "trt.INetworkDefinition", int8: Int8Config | None
-) -> Any:
+) -> CalibrationProgress | None:
     """Turn on INT8 and attach the calibrator. Returns the calibrator, or None for FP16."""
     if int8 is None:
         return None
@@ -178,7 +183,7 @@ def _configure_int8(
     return calibrator
 
 
-def _check_calibration_ran(calibrator: Any, int8: Int8Config | None) -> None:
+def _check_calibration_ran(calibrator: CalibrationProgress | None, int8: Int8Config | None) -> None:
     """Fail a build whose calibrator did not consume every frame it was given."""
     if calibrator is None or int8 is None or calibrator.cache_hit:
         return

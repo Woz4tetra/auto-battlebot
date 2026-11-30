@@ -6,8 +6,8 @@ import atexit
 import contextlib
 import threading
 import time
+from collections.abc import Callable, Iterator
 from types import SimpleNamespace
-from typing import Any
 
 import mujoco
 import numpy as np
@@ -26,7 +26,7 @@ class FakeHandle:
         self.cam = SimpleNamespace(lookat=np.zeros(3), distance=0.0, elevation=0.0, azimuth=0.0)
 
     @contextlib.contextmanager
-    def lock(self) -> Any:
+    def lock(self) -> Iterator[None]:
         yield
 
     def close(self) -> None:
@@ -39,8 +39,8 @@ class FakeHandle:
         return None
 
 
-def _fake_launch(threads: list[threading.Thread]) -> Any:
-    def launch_passive(model: Any, data: Any, **_: Any) -> FakeHandle:
+def _fake_launch(threads: list[threading.Thread]) -> Callable[..., FakeHandle]:
+    def launch_passive(model: mujoco.MjModel, data: mujoco.MjData, **_: bool) -> FakeHandle:
         stop = threading.Event()
 
         def render_loop() -> None:
@@ -58,7 +58,7 @@ def _fake_launch(threads: list[threading.Thread]) -> Any:
 def test_close_joins_the_viewer_render_thread(monkeypatch: pytest.MonkeyPatch) -> None:
     threads: list[threading.Thread] = []
     monkeypatch.setattr(mujoco_window.mujoco.viewer, "launch_passive", _fake_launch(threads))
-    registered: list[Any] = []
+    registered: list[Callable[..., None]] = []
     monkeypatch.setattr(atexit, "register", registered.append)
     monkeypatch.setattr(atexit, "unregister", lambda f: None)
     model = mujoco.MjModel.from_xml_string(XML)

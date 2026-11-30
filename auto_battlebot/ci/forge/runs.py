@@ -8,9 +8,8 @@ import re
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Any
 
-from auto_battlebot.ci.forge.api import Client, ForgeError
+from auto_battlebot.ci.forge.api import Client, ForgeError, Job, Query, Run, Step
 from auto_battlebot.ci.forge.git import head_sha
 
 RUN_URL = re.compile(r"/actions/runs/(\d+)(?:/jobs/(\d+)(?:/attempt/(\d+))?)?")
@@ -51,13 +50,13 @@ def parse_run_ref(arg: str | None) -> RunRef:
     return RunRef(number, job, attempt)
 
 
-def newest(runs: list[dict[str, Any]]) -> dict[str, Any] | None:
-    return max(runs, key=lambda r: int(r["id"]), default=None)
+def newest(runs: list[Run]) -> Run | None:
+    return max(runs, key=lambda r: r.id, default=None)
 
 
-def find_run(client: Client, ref: RunRef, head_sha: str | None) -> dict[str, Any]:
+def find_run(client: Client, ref: RunRef, head_sha: str | None) -> Run:
     if ref.number is not None:
-        params: dict[str, Any] = {"run_number": ref.number}
+        params: Query = {"run_number": ref.number}
         missing = f"no run #{ref.number}"
     else:
         params = {"head_sha": head_sha}
@@ -68,16 +67,14 @@ def find_run(client: Client, ref: RunRef, head_sha: str | None) -> dict[str, Any
     return run
 
 
-def run_jobs(client: Client, run_id: int) -> list[dict[str, Any]]:
+def run_jobs(client: Client, run_id: int) -> list[Job]:
     """The run's jobs in web-URL index order, each with its steps."""
-    return [j if j.get("steps") else client.job(int(j["id"])) for j in client.jobs(run_id)]
+    return [j if j.steps else client.job(j.id) for j in client.jobs(run_id)]
 
 
-def select_jobs(
-    jobs: list[dict[str, Any]], job_index: int | None, job_id: int | None
-) -> list[dict[str, Any]]:
+def select_jobs(jobs: list[Job], job_index: int | None, job_id: int | None) -> list[Job]:
     if job_id is not None:
-        chosen = [j for j in jobs if int(j["id"]) == job_id]
+        chosen = [j for j in jobs if j.id == job_id]
         if not chosen:
             raise ForgeError(f"run has no job with ID {job_id}")
         return chosen
@@ -109,59 +106,52 @@ def age(stamp: str, now: datetime) -> str:
     return f"{max(seconds, 0)}s ago"
 
 
-def list_line(run: dict[str, Any], now: datetime) -> str:
+def list_line(run: Run, now: datetime) -> str:
     return "\t".join(
         [
-            mark(str(run.get("status"))),
-            str(run.get("title", "")),
-            str(run.get("workflow_id", "")),
-            str(run.get("prettyref", "")),
-            str(run.get("event", "")),
-            str(run.get("index_in_repo", run.get("id"))),
-            elapsed(run.get("duration")),
-            age(str(run["created"]), now),
+            mark(run.status),
+            run.title,
+            run.workflow_id,
+            run.prettyref,
+            run.event,
+            str(run.number),
+            elapsed(run.duration),
+            age(run.created, now),
         ]
     )
 
 
-def failed_steps(job: dict[str, Any]) -> list[dict[str, Any]]:
-    return [s for s in job.get("steps") or [] if s.get("status") in RED]
+def failed_steps(job: Job) -> list[Step]:
+    return [s for s in job.steps if s.status in RED]
 
 
-def view_lines(
-    run: dict[str, Any], jobs: list[dict[str, Any]], verbose: bool, now: datetime
-) -> list[str]:
-    status = str(run.get("status"))
+def view_lines(run: Run, jobs: list[Job], verbose: bool, now: datetime) -> list[str]:
+    status = run.status
     lines = [
-        f"{mark(status)} {run.get('prettyref')} {run.get('title')} · "
-        f"#{run.get('index_in_repo', run.get('id'))} ({status}, {elapsed(run.get('duration'))})",
-        f"Triggered via {run.get('event')} {age(str(run['created']), now)} "
-        f"(workflow {run.get('workflow_id')}, commit {str(run.get('commit_sha', ''))[:10]})",
+        f"{mark(status)} {run.prettyref} {run.title} · "
+        f"#{run.number} ({status}, {elapsed(run.duration)})",
+        f"Triggered via {run.event} {age(run.created, now)} "
+        f"(workflow {run.workflow_id}, commit {run.commit_sha[:10]})",
         "",
         "JOBS",
     ]
     for job in jobs:
-        lines.append(f"{mark(str(job.get('status')))} {job.get('name')} (ID {job.get('id')})")
-        if verbose or job.get("status") in RED:
-            lines += [
-                f"  {mark(str(s.get('status')))} {s.get('number')} {s.get('name')}"
-                for s in job.get("steps") or []
-            ]
-    lines += ["", f"URL {run.get('html_url')}"]
+        lines.append(f"{mark(job.status)} {job.name} (ID {job.id})")
+        if verbose or job.status in RED:
+            lines += [f"  {mark(s.status)} {s.number} {s.name}" for s in job.steps]
+    lines += ["", f"URL {run.html_url}"]
     return lines
 
 
-def log_lines(
-    client: Client, job: dict[str, Any], step: dict[str, Any] | None, attempt: int | None
-) -> Iterator[str]:
-    params: dict[str, Any] = {"attempt": attempt or job.get("attempt")}
+def log_lines(client: Client, job: Job, step: Step | None, attempt: int | None) -> Iterator[str]:
+    params: Query = {"attempt": attempt or job.attempt}
     step_name = ""
     if step is not None:
-        params["step"] = step["number"]
-        step_name = str(step.get("name", ""))
-    prefix = f"{job.get('name')}\t{step_name}\t"
+        params["step"] = step.number
+        step_name = step.name
+    prefix = f"{job.name}\t{step_name}\t"
     try:
-        text = client.job_log(int(job["id"]), params)
+        text = client.job_log(job.id, params)
     except ForgeError as error:
         yield f"{prefix}(no log: {error})"
         return
@@ -169,13 +159,11 @@ def log_lines(
         yield prefix + line
 
 
-def logs(
-    client: Client, jobs: list[dict[str, Any]], failed_only: bool, attempt: int | None
-) -> Iterator[str]:
+def logs(client: Client, jobs: list[Job], failed_only: bool, attempt: int | None) -> Iterator[str]:
     for job in jobs:
-        if failed_only and job.get("status") not in RED:
+        if failed_only and job.status not in RED:
             continue
-        steps = failed_steps(job) if failed_only else list(job.get("steps") or [])
+        steps = failed_steps(job) if failed_only else list(job.steps)
         if not steps:
             yield from log_lines(client, job, None, attempt)
             continue
@@ -184,16 +172,16 @@ def logs(
 
 
 def cmd_list(client: Client, args: argparse.Namespace, now: datetime) -> int:
-    params = {
+    params: Query = {
         "limit": args.limit,
         "ref": f"refs/heads/{args.branch}" if args.branch else None,
         "head_sha": args.commit,
         "status": args.status,
         "event": args.event,
     }
-    runs = sorted(client.runs(params), key=lambda r: int(r["id"]), reverse=True)[: args.limit]
+    runs = sorted(client.runs(params), key=lambda r: r.id, reverse=True)[: args.limit]
     if args.json:
-        print(json.dumps(runs, indent=2))
+        print(json.dumps([r.api for r in runs], indent=2))
     else:
         print("\n".join(list_line(r, now) for r in runs))
     return 0
@@ -205,14 +193,14 @@ def cmd_view(client: Client, args: argparse.Namespace, now: datetime) -> int:
         ref = replace(ref, attempt=args.attempt)
     sha = head_sha(args.root) if ref.number is None else None
     run = find_run(client, ref, sha)
-    jobs = select_jobs(run_jobs(client, int(run["id"])), ref.job_index, args.job)
+    jobs = select_jobs(run_jobs(client, run.id), ref.job_index, args.job)
     if args.json:
-        print(json.dumps({"run": run, "jobs": jobs}, indent=2))
+        print(json.dumps({"run": run.api, "jobs": [j.api for j in jobs]}, indent=2))
     elif args.log or args.log_failed:
         for line in logs(client, jobs, args.log_failed, ref.attempt):
             print(line)
     else:
         print("\n".join(view_lines(run, jobs, args.verbose, now)))
-    if args.exit_status and run.get("status") in RED:
+    if args.exit_status and run.status in RED:
         return 1
     return 0

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import math
-from typing import Any
 
 import numpy as np
 
@@ -33,7 +32,7 @@ class _FakeSerial:
 
 
 def test_prime_radio_turns_on_telemetry_and_channels() -> None:
-    link: Any = object.__new__(TrainerLink)
+    link = object.__new__(TrainerLink)
     link._serial = _FakeSerial()
     link._prime_radio()
     assert link._serial.written == [b"telemetry on\r\n", b"channels on\r\n"]
@@ -158,7 +157,7 @@ class _FakeCuda:
 
 
 def test_bind_all_io_tensors_gives_every_tensor_an_address() -> None:
-    detector: Any = object.__new__(TrtYoloModel)
+    detector = object.__new__(TrtYoloModel)
     detector.engine = _FakeEngine(["images", "output0", "protos"])
     detector.context = _FakeContext()
     detector._cuda = _FakeCuda()

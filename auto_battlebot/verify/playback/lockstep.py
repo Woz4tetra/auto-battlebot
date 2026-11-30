@@ -5,8 +5,17 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
 
+from auto_battlebot.json_types import (
+    JsonObject,
+    JsonValue,
+    ParsedTable,
+    ParsedValue,
+    as_dict,
+    as_int,
+    as_list,
+    as_str,
+)
 from auto_battlebot.paths import REPO_ROOT
 from auto_battlebot.verify.playback import digest, metrics_report
 from auto_battlebot.verify.playback.clips import Clip
@@ -163,7 +172,7 @@ class Nightly:
     started_at: str
     clips: dict[str, LockstepReference]
 
-    def to_json(self) -> dict[str, Any]:
+    def to_json(self) -> JsonObject:
         return {
             "sha": self.sha,
             "forgejo_run": self.forgejo_run,
@@ -172,18 +181,27 @@ class Nightly:
         }
 
     @classmethod
-    def from_json(cls, data: dict[str, Any]) -> Nightly:
+    def from_json(cls, value: ParsedValue) -> Nightly:
+        data = as_dict(value, "nightly")
         clips = {
-            name: LockstepReference.from_json(
-                entry, Series.from_json(entry["series"]) if "series" in entry else None
-            )
-            for name, entry in data["clips"].items()
+            name: LockstepReference.from_json(entry, nightly_series(as_dict(entry, name)))
+            for name, entry in as_dict(data["clips"], "clips").items()
         }
-        return cls(data["sha"], data["forgejo_run"], data["started_at"], clips)
+        run = data["forgejo_run"]
+        return cls(
+            as_str(data["sha"], "sha"),
+            None if run is None else as_int(run, "forgejo_run"),
+            as_str(data["started_at"], "started_at"),
+            clips,
+        )
 
 
-def nightly_clip_json(entry: LockstepReference) -> dict[str, Any]:
-    series = {"series": entry.series.to_json()} if entry.series is not None else {}
+def nightly_series(entry: ParsedTable) -> Series | None:
+    return Series.from_json(entry["series"]) if "series" in entry else None
+
+
+def nightly_clip_json(entry: LockstepReference) -> JsonObject:
+    series: JsonObject = {"series": entry.series.to_json()} if entry.series is not None else {}
     return entry.to_json() | series
 
 
@@ -205,7 +223,9 @@ def load_nightlies(path: Path) -> list[Nightly]:
     """Stored nightlies, oldest first."""
     if not path.exists():
         return []
-    return [Nightly.from_json(entry) for entry in json.loads(path.read_text())["nightlies"]]
+    body: JsonValue = json.loads(path.read_text())
+    nightlies = as_list(as_dict(body, "nightly file")["nightlies"], "nightlies")
+    return [Nightly.from_json(entry) for entry in nightlies]
 
 
 def save_nightly(path: Path, nightly: Nightly, kept: int = SEVEN_BACK) -> None:

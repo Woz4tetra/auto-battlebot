@@ -3,7 +3,9 @@
 import enum
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TypeVar
+
+_Reason = TypeVar("_Reason", bound=enum.Enum)
 
 
 class DropReason(str, enum.Enum):
@@ -88,7 +90,7 @@ class RunStats:
         self.anomaly_counts[reason] += 1
 
     @staticmethod
-    def _format_counter(counter: "Counter[Any]") -> str:
+    def _format_counter(counter: "Counter[_Reason]") -> str:
         parts = []
         for key, count in counter.most_common():
             name = key.name if isinstance(key, enum.Enum) else str(key)

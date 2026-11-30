@@ -6,16 +6,17 @@ import argparse
 import json
 import math
 import os
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Union
 
 import numpy as np
 import pandas as pd
 from mcap.reader import make_reader
 
-from auto_battlebot.calibration.sysid.maneuvers import MOVING_STICK, menu_from_grid
+from auto_battlebot.calibration.sysid.maneuvers import MOVING_STICK, ManeuverMenu, menu_from_grid
+from auto_battlebot.json_types import to_int
 from auto_battlebot.recording import diag_io
 from auto_battlebot.recording.mcap_io import (
     CAMERA_VIDEO_TOPIC,
@@ -80,12 +81,15 @@ class Check:
     detail: str
 
 
+Stat = Union[str, int, float, dict[str, float]]
+
+
 @dataclass
 class Report:
     path: Path
     checks: list[Check] = field(default_factory=list)
-    stats: dict[str, Any] = field(default_factory=dict)
-    menu: dict[str, Any] = field(default_factory=dict)
+    stats: dict[str, Stat] = field(default_factory=dict)
+    menu: ManeuverMenu | None = None
 
     def add(self, name: str, level: Level, detail: str) -> None:
         self.checks.append(Check(name, level, detail))
@@ -141,7 +145,7 @@ def check_video(counts: dict[str, int], rep: Report) -> None:
 
 def frame_stamps(path: Path) -> np.ndarray:
     stamps = [
-        int(decode_json(data)["image_stamp_ns"])
+        to_int(decode_json(data)["image_stamp_ns"])
         for _t, _ts, data in iter_messages(path, [FRAME_META_TOPIC])
     ]
     return np.asarray(stamps, dtype=np.int64)
@@ -355,7 +359,7 @@ def stick_at(sticks: pd.DataFrame, stamps_ns: np.ndarray) -> tuple[np.ndarray, n
     return np.where(before, 0.0, lin), np.where(before, 0.0, ang)
 
 
-def maneuver_menu(sticks: pd.DataFrame) -> dict[str, Any]:
+def maneuver_menu(sticks: pd.DataFrame) -> ManeuverMenu:
     t0, t1 = int(sticks["stamp_ns"].iloc[0]), int(sticks["stamp_ns"].iloc[-1])
     grid = np.arange(t0, t1, int(GRID_S * 1e9), dtype=np.int64)
     lin, ang = stick_at(sticks, grid)
@@ -378,15 +382,15 @@ def check_sticks(sticks: pd.DataFrame, rep: Report) -> None:
         )
     rep.add(
         "sticks",
-        Level.PASS if menu["driving_s"] >= 30.0 else Level.WARN,
-        f"driving {menu['driving_s']:.0f} of {menu['total_s']:.0f} s,"
-        f" max |linear| {menu['max_linear']:.2f}, max |angular| {menu['max_angular']:.2f}",
+        Level.PASS if menu.driving_s >= 30.0 else Level.WARN,
+        f"driving {menu.driving_s:.0f} of {menu.total_s:.0f} s,"
+        f" max |linear| {menu.max_linear:.2f}, max |angular| {menu.max_angular:.2f}",
     )
-    if menu["jitter_near_center_s"] > 5.0:
+    if menu.jitter_near_center_s > 5.0:
         rep.add(
             "stick jitter",
             Level.WARN,
-            f"{menu['jitter_near_center_s']:.0f} s with the linear stick barely off center"
+            f"{menu.jitter_near_center_s:.0f} s with the linear stick barely off center"
             " (0.5-2%): blurs the deadzone",
         )
 
@@ -475,7 +479,7 @@ def plot(rep: Report, sticks: pd.DataFrame, ours: pd.DataFrame, out_dir: Path) -
     ax.set_xlabel("s")
 
     ax = axes[2]
-    levels = rep.menu.get("hold_levels_s", {})
+    levels = rep.menu.hold_levels_s if rep.menu else {}
     if levels:
         ax.barh(list(levels), list(levels.values()))
     ax.set_title("straight-hold seconds by stick level")
@@ -530,7 +534,7 @@ def print_menu(reports: list[Report]) -> None:
     names = [r.path.stem[-19:] for r in reports if r.menu]
     print(f"   {'':14}" + "".join(f"{n[-8:]:>10}" for n in names) + f"{'total':>10}{'target':>9}")
     for k in keys:
-        vals = [float(m[k]) for m in menus]
+        vals = [float(m.totals()[k]) for m in menus]
         total = sum(vals)
         flag = "" if total >= MENU_TARGETS[k] else "  <- short"
         print(
@@ -540,11 +544,11 @@ def print_menu(reports: list[Report]) -> None:
         )
     levels: dict[str, float] = {}
     for m in menus:
-        for lvl, s in m["hold_levels_s"].items():
+        for lvl, s in m.hold_levels_s.items():
             levels[lvl] = levels.get(lvl, 0.0) + s
     print("   straight-hold seconds by stick level (sign is CH1's, not yet tied to forward):")
     print("     " + ", ".join(f"{k}: {v:.0f}" for k, v in sorted(levels.items())) or "     none")
-    spin_levels = sorted({lv for m in menus for lv in m["spin_levels"]})
+    spin_levels = sorted({lv for m in menus for lv in m.spin_levels})
     print(f"   spin levels held: {spin_levels or 'none'} (menu asks for 3 to 4)")
 
 
@@ -582,7 +586,7 @@ def main() -> None:
                 "worst": r.worst.value,
                 "checks": [c.__dict__ for c in r.checks],
                 "stats": r.stats,
-                "menu": r.menu,
+                "menu": asdict(r.menu) if r.menu else {},
             }
             for r in reports
         ]

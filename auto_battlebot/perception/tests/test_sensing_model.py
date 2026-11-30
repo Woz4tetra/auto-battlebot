@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import copy
 import math
-from typing import Any
 
 import numpy as np
 import pytest
 import torch
 
+from auto_battlebot.json_types import JsonObject, JsonValue
 from auto_battlebot.perception.sensing_model import (
     Context,
     Deliveries,
@@ -37,8 +37,8 @@ FIRST_COAST_K = 9
 COAST_END_K = 20
 
 
-def _robot(**overrides: Any) -> dict[str, Any]:
-    robot: dict[str, Any] = {
+def _robot(**overrides: JsonValue) -> JsonObject:
+    robot: JsonObject = {
         "speed_bins_mps": [0.0, 0.5],
         "position": {
             "sigma_along_m": [0.004, 0.008],
@@ -74,7 +74,7 @@ def _robot(**overrides: Any) -> dict[str, Any]:
     return robot
 
 
-def _spec_dict() -> dict[str, Any]:
+def _spec_dict() -> JsonObject:
     return {
         "spec_version": 1,
         "venue": "test",
@@ -96,7 +96,7 @@ def _spec_dict() -> dict[str, Any]:
     }
 
 
-def _spec(d: dict[str, Any] | None = None) -> SensingModelFile:
+def _spec(d: JsonObject | None = None) -> SensingModelFile:
     return SensingModelFile.from_dict(d if d is not None else _spec_dict())
 
 

@@ -7,16 +7,49 @@ import argparse
 import csv
 import json
 from collections import defaultdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
 
 import cv2
 import numpy as np
+
+from auto_battlebot.json_types import JsonValue, as_dict, as_float, as_list, as_str
 
 REGIONS = ("full", "inside", "outside")
 BOUNDARY_ERODE_PX = 3
 SSIM_C1 = (0.01 * 255) ** 2
 SSIM_C2 = (0.03 * 255) ** 2
+
+
+@dataclass(frozen=True)
+class MetricRow:
+    """One metrics.csv row: a metric value for a region of one render source."""
+
+    clip: str
+    render: str
+    region: str
+    metric: str
+    source: str
+    value: float
+
+
+@dataclass(frozen=True)
+class RobotFramePose:
+    """The fields grading reads from a robot frame's pose.json."""
+
+    clip: str
+    box_rect: tuple[float, float, float, float]
+
+    @classmethod
+    def from_json(cls, value: JsonValue) -> RobotFramePose:
+        pose = as_dict(value, "pose.json")
+        x0, y0, x1, y1 = (as_float(v, "box_rect") for v in as_list(pose["box_rect"], "box_rect"))
+        return cls(clip=as_str(pose["clip"], "clip"), box_rect=(x0, y0, x1, y1))
+
+    def box_rect_px(self) -> tuple[int, int, int, int]:
+        """The box corners rounded to whole pixels."""
+        x0, y0, x1, y1 = (int(round(v)) for v in self.box_rect)
+        return x0, y0, x1, y1
 
 
 def ssim_map(a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -152,17 +185,17 @@ def load_statuses(targets_dir: Path) -> dict[str, str]:
         return {row["clip"]: row["status"] for row in csv.DictReader(handle)}
 
 
-def write_report(rows: list[dict[str, Any]], out: Path) -> None:
+def write_report(rows: list[MetricRow], out: Path) -> None:
     by_key: dict[tuple[str, str, str], list[float]] = defaultdict(list)
     for row in rows:
-        if row["value"] == row["value"]:
-            by_key[(row["region"], row["metric"], row["source"])].append(float(row["value"]))
-    sources = sorted({row["source"] for row in rows}, key=lambda s: (s != "render", s))
-    metrics = sorted({row["metric"] for row in rows})
+        if row.value == row.value:
+            by_key[(row.region, row.metric, row.source)].append(float(row.value))
+    sources = sorted({row.source for row in rows}, key=lambda s: (s != "render", s))
+    metrics = sorted({row.metric for row in rows})
     lines = [
         "# Cage render grade",
         "",
-        f"{len({r['clip'] for r in rows})} target clips. "
+        f"{len({r.clip for r in rows})} target clips. "
         "Mean over clips; lower is better except ssim_gray.",
         "",
     ]
@@ -190,9 +223,9 @@ def write_report(rows: list[dict[str, Any]], out: Path) -> None:
     per_clip: dict[str, dict[str, float]] = defaultdict(dict)
     nan = float("nan")
     for row in rows:
-        if row["source"] == "render" and row["region"] in ("inside", "full"):
-            if row["metric"] == "mat_iou" or row["region"] == "inside":
-                per_clip[row["clip"]][row["metric"]] = float(row["value"])
+        if row.source == "render" and row.region in ("inside", "full"):
+            if row.metric == "mat_iou" or row.region == "inside":
+                per_clip[row.clip][row.metric] = float(row.value)
     for clip, values in sorted(per_clip.items()):
         lines.append(
             f"| {clip} | {values.get('l1_gray', nan):.2f} | {values.get('ssim_gray', nan):.3f} | "
@@ -224,10 +257,10 @@ def compare(dirs: list[Path]) -> None:
 
 
 def robot_regions(
-    pose: dict[str, Any], shape: tuple[int, int], hull: np.ndarray
+    pose: RobotFramePose, shape: tuple[int, int], hull: np.ndarray
 ) -> dict[str, np.ndarray]:
     """Robot box (dilated a little), a shadow ring around it on the mat, and the rest of the mat."""
-    x0, y0, x1, y1 = [int(round(v)) for v in pose["box_rect"]]
+    x0, y0, x1, y1 = pose.box_rect_px()
     height, width = shape
     box = np.zeros(shape, bool)
     box[max(0, y0 - 8) : min(height, y1 + 8), max(0, x0 - 8) : min(width, x1 + 8)] = True
@@ -240,8 +273,8 @@ def robot_regions(
     return {"robot": box, "shadow_ring": ring, "mat_rest": mat_rest}
 
 
-def shadow_contrast_metrics(regions, name, r_gray, t_gray) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
+def shadow_contrast_metrics(regions, name, r_gray, t_gray) -> list[MetricRow]:
+    rows: list[MetricRow] = []
     for source, gray in (("render", r_gray), ("target", t_gray)):
         rest, ring = gray[regions["mat_rest"]].mean(), gray[regions["shadow_ring"]].mean()
         for metric, value in (
@@ -249,54 +282,52 @@ def shadow_contrast_metrics(regions, name, r_gray, t_gray) -> list[dict[str, Any
             ("shadow_ratio", ring / max(rest, 1.0)),
         ):
             rows.append(
-                {
-                    "clip": name,
-                    "render": name,
-                    "region": "shadow_ring",
-                    "metric": metric,
-                    "source": source,
-                    "value": float(value),
-                }
+                MetricRow(
+                    clip=name,
+                    render=name,
+                    region="shadow_ring",
+                    metric=metric,
+                    source=source,
+                    value=float(value),
+                )
             )
     return rows
 
 
-def robot_footprint_overlap(regions, robot_mask, name, r_gray, t_gray) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
+def robot_footprint_overlap(regions, robot_mask, name, r_gray, t_gray) -> list[MetricRow]:
+    rows: list[MetricRow] = []
     box = regions["robot"]
     inter = ((robot_mask > 0) & box).sum()
     union = ((robot_mask > 0) | box).sum()
     rows.append(
-        {
-            "clip": name,
-            "render": name,
-            "region": "robot",
-            "metric": "robot_box_iou",
-            "source": "render",
-            "value": float(inter / union) if union else float("nan"),
-        }
+        MetricRow(
+            clip=name,
+            render=name,
+            region="robot",
+            metric="robot_box_iou",
+            source="render",
+            value=float(inter / union) if union else float("nan"),
+        )
     )
     rows.append(
-        {
-            "clip": name,
-            "render": name,
-            "region": "robot",
-            "metric": "robot_gray_render",
-            "source": "render",
-            "value": float(r_gray[robot_mask > 0].mean())
-            if (robot_mask > 0).any()
-            else float("nan"),
-        }
+        MetricRow(
+            clip=name,
+            render=name,
+            region="robot",
+            metric="robot_gray_render",
+            source="render",
+            value=float(r_gray[robot_mask > 0].mean()) if (robot_mask > 0).any() else float("nan"),
+        )
     )
     rows.append(
-        {
-            "clip": name,
-            "render": name,
-            "region": "robot",
-            "metric": "robot_gray_target",
-            "source": "target",
-            "value": float(t_gray[box].mean()),
-        }
+        MetricRow(
+            clip=name,
+            render=name,
+            region="robot",
+            metric="robot_gray_target",
+            source="target",
+            value=float(t_gray[box].mean()),
+        )
     )
     return rows
 
@@ -304,16 +335,16 @@ def robot_footprint_overlap(regions, robot_mask, name, r_gray, t_gray) -> list[d
 def grade_robot_frames(args: argparse.Namespace) -> None:
     """Score renders of MRS BUFF at recovered poses against the real frames they mimic."""
     args.out.mkdir(parents=True, exist_ok=True)
-    rows: list[dict[str, Any]] = []
+    rows: list[MetricRow] = []
     for pose_json in sorted(args.robot_frames.glob("*/pose.json")):
         name = pose_json.parent.name
         render_path = args.renders / f"{name}.png"
         if not render_path.exists():
             continue
-        pose = json.loads(pose_json.read_text())
+        pose = RobotFramePose.from_json(json.loads(pose_json.read_text()))
         target = cv2.imread(str(pose_json.parent / "frame.png"))
         render = cv2.imread(str(render_path))
-        hull = cv2.imread(str(args.targets / pose["clip"] / "hull_mask.png"), cv2.IMREAD_GRAYSCALE)
+        hull = cv2.imread(str(args.targets / pose.clip / "hull_mask.png"), cv2.IMREAD_GRAYSCALE)
         regions = robot_regions(pose, target.shape[:2], hull)
         robot_mask_path = render_path.with_name(render_path.stem + "_robotmask.png")
         robot_mask = (
@@ -328,21 +359,21 @@ def grade_robot_frames(args: argparse.Namespace) -> None:
                 target, image, regions, args.scale
             ).items():
                 rows.append(
-                    {
-                        "clip": name,
-                        "render": name,
-                        "region": region,
-                        "metric": metric,
-                        "source": source,
-                        "value": value,
-                    }
+                    MetricRow(
+                        clip=name,
+                        render=name,
+                        region=region,
+                        metric=metric,
+                        source=source,
+                        value=value,
+                    )
                 )
         t_gray = cv2.cvtColor(target, cv2.COLOR_BGR2GRAY).astype(float)
         r_gray = cv2.cvtColor(render, cv2.COLOR_BGR2GRAY).astype(float)
         rows.extend(shadow_contrast_metrics(regions, name, r_gray, t_gray))
         if robot_mask is not None:
             rows.extend(robot_footprint_overlap(regions, robot_mask, name, r_gray, t_gray))
-        x0, y0, x1, y1 = [int(round(v)) for v in pose["box_rect"]]
+        x0, y0, x1, y1 = pose.box_rect_px()
         pad = int(0.6 * max(x1 - x0, y1 - y0)) + 40
         crop = (
             slice(max(0, y0 - pad), min(target.shape[0], y1 + pad)),
@@ -360,15 +391,15 @@ def grade_robot_frames(args: argparse.Namespace) -> None:
             handle, fieldnames=["clip", "render", "region", "metric", "source", "value"]
         )
         writer.writeheader()
-        writer.writerows(rows)
+        writer.writerows(asdict(row) for row in rows)
     agg: dict[tuple[str, str, str], list[float]] = defaultdict(list)
     for row in rows:
-        if row["value"] == row["value"]:
-            agg[(row["region"], row["metric"], row["source"])].append(float(row["value"]))
+        if row.value == row.value:
+            agg[(row.region, row.metric, row.source)].append(float(row.value))
     lines = [
         "# Robot frame grade",
         "",
-        f"{len({r['clip'] for r in rows})} frames",
+        f"{len({r.clip for r in rows})} frames",
         "",
         "| region | metric | render | flat | target |",
         "|---|---|---|---|---|",
@@ -417,7 +448,7 @@ def main() -> None:
         np.uint8
     )
 
-    rows: list[dict[str, Any]] = []
+    rows: list[MetricRow] = []
     for render_path in sorted(args.renders.glob("*.png")):
         if render_path.stem.endswith("_matmask"):
             continue
@@ -447,24 +478,24 @@ def main() -> None:
                     target, image, regions, args.scale
                 ).items():
                     rows.append(
-                        {
-                            "clip": target_dir.name,
-                            "render": render_path.stem,
-                            "region": region,
-                            "metric": metric,
-                            "source": source,
-                            "value": value,
-                        }
+                        MetricRow(
+                            clip=target_dir.name,
+                            render=render_path.stem,
+                            region=region,
+                            metric=metric,
+                            source=source,
+                            value=value,
+                        )
                     )
             rows.append(
-                {
-                    "clip": target_dir.name,
-                    "render": render_path.stem,
-                    "region": "full",
-                    "metric": "mat_iou",
-                    "source": "render",
-                    "value": mat_mask_iou(hull, render_mat),
-                }
+                MetricRow(
+                    clip=target_dir.name,
+                    render=render_path.stem,
+                    region="full",
+                    metric="mat_iou",
+                    source="render",
+                    value=mat_mask_iou(hull, render_mat),
+                )
             )
             sheet = contact_sheet(
                 target, render, hull, f"{render_path.stem} vs {target_dir.name}"[:110]
@@ -478,7 +509,7 @@ def main() -> None:
             handle, fieldnames=["clip", "render", "region", "metric", "source", "value"]
         )
         writer.writeheader()
-        writer.writerows(rows)
+        writer.writerows(asdict(row) for row in rows)
     write_report(rows, args.out)
     print((args.out / "report.md").read_text())
 

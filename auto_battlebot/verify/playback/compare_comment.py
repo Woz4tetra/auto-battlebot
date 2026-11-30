@@ -6,6 +6,7 @@ import os
 
 from auto_battlebot.ci.forge.api import CREATE_ISSUE_COMMENT, Client
 from auto_battlebot.ci.status import Forge, load_forge
+from auto_battlebot.json_types import as_dict
 from auto_battlebot.verify.playback.metrics_report import ClipEntry, Report
 
 HEADING = "Playback compare"
@@ -89,4 +90,4 @@ def post(pr: int, base_report: Report, head_report: Report, forge: Forge) -> str
     """Post the comment and return its URL."""
     text = body(base_report, head_report, run_url(forge, head_report.forgejo_run))
     reply = Client(forge).json(CREATE_ISSUE_COMMENT, body={"body": text}, index=pr)
-    return str(reply.get("html_url", ""))
+    return str(as_dict(reply, "comment").get("html_url", ""))

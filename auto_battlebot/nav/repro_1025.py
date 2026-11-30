@@ -128,6 +128,7 @@ def summarize(w: Windows, resamples: int = 2000, seed: int = 0) -> dict[str, flo
 
 def field_windows(path: Path) -> tuple[Windows, float]:
     """The reverse windows in one recording, and the median guard scale inside them."""
+    from auto_battlebot.json_types import to_float
     from auto_battlebot.recording.diag_io import iter_diagnostic_statuses
     from auto_battlebot.recording.mcap_io import iter_messages
 
@@ -138,11 +139,11 @@ def field_windows(path: Path) -> tuple[Windows, float]:
         hw, name, values = status.get("hardware_id"), status.get("name"), status.get("values", {})
         s = stamp * 1e-9
         if hw == "rl_policy_nav" and name == "policy":
-            policy.append((s, float(values["linear"])))
+            policy.append((s, to_float(values["linear"])))
         elif hw == "espnow_transmitter" and name == "process":
-            sent.append((s, float(values["linear_out"])))
+            sent.append((s, to_float(values["linear_out"])))
         elif hw == "runner" and "autonomy_on_s" in values:
-            autonomy.append((s, float(values["autonomy_on_s"])))
+            autonomy.append((s, to_float(values["autonomy_on_s"])))
     telemetry: list[tuple[float, float, float]] = []
     for _topic, stamp, message in iter_messages(path, ["/robot/espnow_telemetry"]):
         row = json.loads(bytes(message))

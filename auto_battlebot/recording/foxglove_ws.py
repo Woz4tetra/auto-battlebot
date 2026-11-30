@@ -8,12 +8,13 @@ import logging
 import struct
 import time
 from dataclasses import dataclass
-from typing import Any, Iterator
+from typing import Iterator
 
 from mcap.records import Schema
 from websockets.exceptions import ConnectionClosed
-from websockets.sync.client import connect
+from websockets.sync.client import ClientConnection, connect
 
+from auto_battlebot.json_types import ParsedTable, as_dict, as_list, as_str, to_int
 from auto_battlebot.recording.mcap_io import MessageBytes, _register_proto_schema
 
 SUBPROTOCOLS = ["foxglove.sdk.v1", "foxglove.websocket.v1"]
@@ -40,7 +41,7 @@ class FoxgloveSubscriber:
         self.open_timeout_s = open_timeout_s
         self.connected = False
         self._closed = False
-        self._ws: Any = None
+        self._ws: ClientConnection | None = None
 
     def stopped(self) -> bool:
         return self._closed
@@ -74,11 +75,11 @@ class FoxgloveSubscriber:
             time.sleep(backoff)
             backoff = min(backoff * 2, 5.0)
 
-    def _session(self, ws: Any) -> Iterator[tuple[str, int, MessageBytes]]:
+    def _session(self, ws: ClientConnection) -> Iterator[tuple[str, int, MessageBytes]]:
         channel_by_subscription_id: dict[int, _Channel] = {}
         for frame in ws:
             if isinstance(frame, str):
-                self._control(ws, json.loads(frame), channel_by_subscription_id)
+                self._control(ws, as_dict(json.loads(frame), "control"), channel_by_subscription_id)
                 continue
             data = bytes(frame)
             if not data or data[0] != OP_MESSAGE_DATA or len(data) < _HEADER.size:
@@ -93,15 +94,18 @@ class FoxgloveSubscriber:
             yield chan.topic, int(log_time_ns), payload
 
     def _control(
-        self, ws: Any, msg: dict[str, Any], channel_by_subscription_id: dict[int, _Channel]
+        self,
+        ws: ClientConnection,
+        msg: ParsedTable,
+        channel_by_subscription_id: dict[int, _Channel],
     ) -> None:
         """Subscribe to wanted channels as they are advertised; forget withdrawn ones."""
         op = msg.get("op")
         if op == "advertise":
             have = {c.id for c in channel_by_subscription_id.values()}
             wanted = []
-            for ch in msg.get("channels", []):
-                chan = self._advertised(ch)
+            for ch in as_list(msg.get("channels", []), "channels"):
+                chan = self._advertised(as_dict(ch, "channel"))
                 if chan.topic in self.topics and chan.id not in have:
                     sub_id = max(channel_by_subscription_id, default=0) + 1
                     channel_by_subscription_id[sub_id] = chan
@@ -110,21 +114,21 @@ class FoxgloveSubscriber:
             if wanted:
                 ws.send(json.dumps({"op": "subscribe", "subscriptions": wanted}))
         elif op == "unadvertise":
-            gone = set(msg.get("channelIds", []))
+            gone = set(as_list(msg.get("channelIds", []), "channelIds"))
             for sub_id in [s for s, c in channel_by_subscription_id.items() if c.id in gone]:
                 del channel_by_subscription_id[sub_id]
 
     @staticmethod
-    def _advertised(ch: dict[str, Any]) -> _Channel:
+    def _advertised(ch: ParsedTable) -> _Channel:
         encoding = str(ch.get("encoding", ""))
         schema_name = str(ch.get("schemaName", ""))
         if encoding == "protobuf" and ch.get("schema"):
             _register_proto_schema(
                 Schema(
-                    id=int(ch["id"]),
+                    id=to_int(ch["id"]),
                     name=schema_name,
                     encoding="protobuf",
-                    data=base64.b64decode(ch["schema"]),
+                    data=base64.b64decode(as_str(ch["schema"], "schema")),
                 )
             )
-        return _Channel(int(ch["id"]), str(ch["topic"]), encoding, schema_name)
+        return _Channel(to_int(ch["id"]), str(ch["topic"]), encoding, schema_name)

@@ -44,6 +44,7 @@ def run_lint(
     (project / "scripts" / "check_install_option_leaks.sh").write_text("#!/bin/sh\nexit 0\n")
     (project / "scripts" / "check_install_option_leaks.sh").chmod(0o755)
     (project / "scripts" / "comment_budget.py").write_text("")
+    (project / "scripts" / "check_object_annotations.py").write_text("")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     for name in fakes if fakes is not None else [*FAKES, *PASS_ALL]:

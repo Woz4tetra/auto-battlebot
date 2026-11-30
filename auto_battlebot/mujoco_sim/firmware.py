@@ -5,6 +5,9 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 from enum import Enum
+from typing import TypeVar
+
+_Raw = TypeVar("_Raw")
 
 LEGACY_TURNING_COOLDOWN_S = 0.25
 LEGACY_ANGULAR_SCALE = 1.0
@@ -23,7 +26,7 @@ class FlipSwitch(str, Enum):
     UP = "up"
 
     @classmethod
-    def _missing_(cls, value: object) -> FlipSwitch:
+    def _missing_(cls, value: _Raw) -> FlipSwitch:
         raise ValueError(f"unknown flip switch {value!r}; valid: {', '.join(m.value for m in cls)}")
 
 

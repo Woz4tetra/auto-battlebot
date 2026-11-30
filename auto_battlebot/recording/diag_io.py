@@ -5,11 +5,12 @@ from __future__ import annotations
 
 from collections import defaultdict
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Iterator
 
 import numpy as np
 import pandas as pd
 
+from auto_battlebot.json_types import JsonObject
 from auto_battlebot.recording.mcap_io import (
     DiagnosticStatus,
     decode_diagnostic_array,
@@ -72,7 +73,7 @@ _TRANSMITTER_COLUMNS = (
 )
 
 
-def _merge_status(rows: dict[int, dict[str, Any]], ts: int, status: DiagnosticStatus) -> None:
+def _merge_status(rows: dict[int, JsonObject], ts: int, status: DiagnosticStatus) -> None:
     """Fold one DiagnosticStatus into the row for its tick."""
     hw = status["hardware_id"]
     name = status["name"]
@@ -102,7 +103,7 @@ def iter_diagnostic_statuses(path: Path | str) -> Iterator[tuple[int, Diagnostic
 
 def load_diagnostics(path: Path) -> pd.DataFrame:
     """One row per tick keyed on message log_time."""
-    rows: dict[int, dict[str, Any]] = defaultdict(dict)
+    rows: dict[int, JsonObject] = defaultdict(dict)
 
     for log_time_ns, status in iter_diagnostic_statuses(path):
         _merge_status(rows, log_time_ns, status)

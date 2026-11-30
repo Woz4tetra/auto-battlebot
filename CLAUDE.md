@@ -34,9 +34,14 @@ Configs `extends` `config/_common.toml`; replay profiles and `recordings.toml` a
   is both importable and type-checked. `training/`, `scripts/`, `simulation/`, `tests/`, and `logo/`
   are not packages. Layout rules: `auto_battlebot/CLAUDE.md`.
 - Do not launch training directly. Submit it to the GPU queue (`training/CLAUDE.md`).
-- Avoid `Any`. Give structured data a dataclass with typed fields, not `dict[str, Any]`. Parse
-  JSON, TOML, or API replies into dataclasses at the boundary (a `from_json` classmethod) and
-  pass the dataclass inward. `Any` is acceptable only at that parse boundary.
+- No `Any` and no `object` as a type: ruff `TID251` bans `typing.Any`, and
+  `scripts/check_object_annotations.py` (the `object-types` lint step) bans `object` in
+  annotations, aliases, casts, and TypeVar bounds. Give structured data a dataclass with typed
+  fields. Parse JSON, TOML, or API replies into dataclasses at the boundary (a `from_json`
+  classmethod) and pass the dataclass inward. Type the raw parse result as `JsonValue` or
+  `TomlTable` from `auto_battlebot.json_types` and narrow it with its `as_*` helpers. Give an
+  untyped library object a `Protocol` with only the members the code calls, and a pass-through
+  value a TypeVar.
 
 ## Architecture
 

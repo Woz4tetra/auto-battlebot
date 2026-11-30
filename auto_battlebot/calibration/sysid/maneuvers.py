@@ -5,9 +5,11 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, NamedTuple
+from typing import NamedTuple
 
 import numpy as np
+
+from auto_battlebot.json_types import JsonObject
 
 PLATEAU_TOL = 0.06
 HOLD_S = 0.5
@@ -79,14 +81,14 @@ class Event:
     hold_cell: HoldCell | None = None
     hold_s: float = 0.0
 
-    def as_dict(self) -> dict[str, Any]:
+    def as_dict(self) -> JsonObject:
         return {
             "id": self.id,
             "kind": self.kind.value,
             "t0": round(self.t0, 3),
             "t1": round(self.t1, 3),
             "text": self.text,
-            "informs": self.informs,
+            "informs": list(self.informs),
         }
 
 
@@ -405,7 +407,48 @@ def held_segments(u: np.ndarray, gate: np.ndarray, grid_s: float) -> list[tuple[
     return out
 
 
-def menu_from_grid(lin: np.ndarray, ang: np.ndarray, grid_s: float) -> dict[str, Any]:
+@dataclass(frozen=True)
+class ManeuverMenu:
+    driving_s: float
+    total_s: float
+    hold_s_fwd: float
+    hold_s_rev: float
+    holds_1s: int
+    hold_levels_s: dict[str, float]
+    creep_s: float
+    jitter_near_center_s: float
+    spin_s_left: float
+    spin_s_right: float
+    spin_levels: list[float]
+    arc_s: float
+    reversals: int
+    punches: int
+    hard_stops: int
+    max_linear: float
+    max_angular: float
+
+    def totals(self) -> dict[str, float]:
+        """Every scalar field by name, for summing across recordings."""
+        return {
+            "driving_s": self.driving_s,
+            "total_s": self.total_s,
+            "hold_s_fwd": self.hold_s_fwd,
+            "hold_s_rev": self.hold_s_rev,
+            "holds_1s": self.holds_1s,
+            "creep_s": self.creep_s,
+            "jitter_near_center_s": self.jitter_near_center_s,
+            "spin_s_left": self.spin_s_left,
+            "spin_s_right": self.spin_s_right,
+            "arc_s": self.arc_s,
+            "reversals": self.reversals,
+            "punches": self.punches,
+            "hard_stops": self.hard_stops,
+            "max_linear": self.max_linear,
+            "max_angular": self.max_angular,
+        }
+
+
+def menu_from_grid(lin: np.ndarray, ang: np.ndarray, grid_s: float) -> ManeuverMenu:
     """Session totals from linear and angular stick fractions on a uniform grid."""
     alin, aang = np.abs(lin), np.abs(ang)
     straight = (alin > MOVING_STICK) & (aang < HOLD_TOL)
@@ -444,22 +487,22 @@ def menu_from_grid(lin: np.ndarray, ang: np.ndarray, grid_s: float) -> dict[str,
     creep = float(np.sum((alin > 0.01) & (alin < CREEP_MAX) & (aang < HOLD_TOL)) * grid_s)
     near_center = float(np.sum((alin > 0.005) & (alin < 0.02)) * grid_s)
 
-    return {
-        "driving_s": float(np.sum((alin > MOVING_STICK) | (aang > MOVING_STICK)) * grid_s),
-        "total_s": len(lin) * grid_s,
-        "hold_s_fwd": float(sum((b - a) * grid_s for a, b, v in holds if v > 0)),
-        "hold_s_rev": float(sum((b - a) * grid_s for a, b, v in holds if v < 0)),
-        "holds_1s": int(sum((b - a) * grid_s >= 1.0 for a, b, _ in holds)),
-        "hold_levels_s": dict(sorted(levels.items())),
-        "creep_s": creep,
-        "jitter_near_center_s": near_center,
-        "spin_s_left": float(sum((b - a) * grid_s for a, b, v in spins if v > 0)),
-        "spin_s_right": float(sum((b - a) * grid_s for a, b, v in spins if v < 0)),
-        "spin_levels": sorted({round(abs(v), 1) for _a, _b, v in spins}),
-        "arc_s": float(np.sum(arc) * grid_s),
-        "reversals": reversals,
-        "punches": punches,
-        "hard_stops": stops,
-        "max_linear": float(alin.max()),
-        "max_angular": float(aang.max()),
-    }
+    return ManeuverMenu(
+        driving_s=float(np.sum((alin > MOVING_STICK) | (aang > MOVING_STICK)) * grid_s),
+        total_s=len(lin) * grid_s,
+        hold_s_fwd=float(sum((b - a) * grid_s for a, b, v in holds if v > 0)),
+        hold_s_rev=float(sum((b - a) * grid_s for a, b, v in holds if v < 0)),
+        holds_1s=int(sum((b - a) * grid_s >= 1.0 for a, b, _ in holds)),
+        hold_levels_s=dict(sorted(levels.items())),
+        creep_s=creep,
+        jitter_near_center_s=near_center,
+        spin_s_left=float(sum((b - a) * grid_s for a, b, v in spins if v > 0)),
+        spin_s_right=float(sum((b - a) * grid_s for a, b, v in spins if v < 0)),
+        spin_levels=sorted({round(abs(v), 1) for _a, _b, v in spins}),
+        arc_s=float(np.sum(arc) * grid_s),
+        reversals=reversals,
+        punches=punches,
+        hard_stops=stops,
+        max_linear=float(alin.max()),
+        max_angular=float(aang.max()),
+    )

@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
 
 import numpy as np
+import numpy.typing as npt
 
 from auto_battlebot.control.plant import (
     FULL_MODEL,
@@ -24,13 +24,13 @@ from auto_battlebot.mujoco_sim.firmware import (
 )
 
 
-def heading_from_theta(theta: Any) -> np.ndarray:
+def heading_from_theta(theta: npt.ArrayLike) -> np.ndarray:
     """BNO055 heading (clockwise degrees in [0, 360)) from plant theta (counter-clockwise rad)."""
     out: np.ndarray = np.mod(-np.degrees(np.asarray(theta, dtype=float)), 360.0)
     return out
 
 
-def gyro_from_w(w: Any) -> np.ndarray:
+def gyro_from_w(w: npt.ArrayLike) -> np.ndarray:
     """What get_yaw_rate() reads: clockwise deg/s, clipped at the gyro range."""
     out: np.ndarray = np.clip(
         -np.degrees(np.asarray(w, dtype=float)), -GYRO_RANGE_DPS, GYRO_RANGE_DPS
@@ -38,14 +38,16 @@ def gyro_from_w(w: Any) -> np.ndarray:
     return out
 
 
-def wrap_degrees(angle: Any) -> np.ndarray:
+def wrap_degrees(angle: npt.ArrayLike) -> np.ndarray:
     """yaw_control::wrap_degrees: [-180, 180)."""
     a = np.asarray(angle, dtype=float)
     out: np.ndarray = a - 360.0 * np.floor((a + 180.0) / 360.0)
     return out
 
 
-def motor_to_plant(left_cmd: Any, right_cmd: Any) -> tuple[np.ndarray, np.ndarray]:
+def motor_to_plant(
+    left_cmd: npt.ArrayLike, right_cmd: npt.ArrayLike
+) -> tuple[np.ndarray, np.ndarray]:
     """Motor percents to the plant's normalized (linear, angular) command."""
     left = np.asarray(left_cmd, dtype=float)
     right = np.asarray(right_cmd, dtype=float)
@@ -112,15 +114,15 @@ class LoopState:
     @classmethod
     def from_telemetry(
         cls,
-        active: Any,
-        heading0_deg: Any,
-        recorded_heading_deg: Any,
-        pid_setpoint: Any,
-        pid_output: Any,
-        yaw_rate_cmd: Any,
-        yaw_rate: Any,
-        b_percent: Any,
-        a_percent: Any,
+        active: npt.ArrayLike,
+        heading0_deg: npt.ArrayLike,
+        recorded_heading_deg: npt.ArrayLike,
+        pid_setpoint: npt.ArrayLike,
+        pid_output: npt.ArrayLike,
+        yaw_rate_cmd: npt.ArrayLike,
+        yaw_rate: npt.ArrayLike,
+        b_percent: npt.ArrayLike,
+        a_percent: npt.ArrayLike,
         config: YawConfig | None = None,
     ) -> LoopState:
         """Seed the loop from the telemetry sample at a window start."""

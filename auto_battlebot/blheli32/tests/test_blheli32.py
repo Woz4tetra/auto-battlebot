@@ -294,7 +294,7 @@ class FakeRobot:
         robot = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
-            def log_message(self, *args: object) -> None:
+            def log_message(self, format: str, *args: str | int) -> None:
                 pass
 
             def reply(self, code: int, body: str) -> None:

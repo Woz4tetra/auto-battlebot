@@ -75,9 +75,9 @@ class _CountingRng:
         self.inner = np.random.default_rng(0)
         self.draws = 0
 
-    def choice(self, *args: object, **kwargs: object) -> np.ndarray:
+    def choice(self, a: int, size: int, replace: bool) -> np.ndarray:
         self.draws += 1
-        return self.inner.choice(*args, **kwargs)  # type: ignore[arg-type]
+        return self.inner.choice(a, size=size, replace=replace)
 
 
 def test_ransac_stops_early_once_the_adaptive_bound_is_met() -> None:

@@ -1,22 +1,27 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import TypeAlias
 
 import pytest
 
 from auto_battlebot.robot_link import esp32_serial
 
+LineValue: TypeAlias = "str | int | float | bool | None"
+SerialKwargs: TypeAlias = "dict[str, float | bool]"
+
 
 class FakeSerial:
     instances: list[FakeSerial] = []
 
-    def __init__(self, **kwargs: Any) -> None:
-        self.kwargs = kwargs
-        self.events: list[tuple[str, Any]] = []
+    def __init__(self, **kwargs: float | bool) -> None:
+        self.kwargs: SerialKwargs = kwargs
+        self.events: list[tuple[str, LineValue]] = []
         FakeSerial.instances.append(self)
 
-    def __setattr__(self, name: str, value: Any) -> None:
-        if name in ("port", "baudrate", "dtr", "rts"):
+    def __setattr__(
+        self, name: str, value: LineValue | SerialKwargs | list[tuple[str, LineValue]]
+    ) -> None:
+        if name in ("port", "baudrate", "dtr", "rts") and not isinstance(value, (dict, list)):
             self.events.append((name, value))
         object.__setattr__(self, name, value)
 

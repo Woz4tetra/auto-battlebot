@@ -3,8 +3,7 @@
 import math
 import random
 from types import SimpleNamespace
-from typing import Any
-from unittest.mock import call
+from unittest.mock import MagicMock, _Call, call
 
 import pytest
 
@@ -12,7 +11,7 @@ GROUND_ROLL_UPRIGHT_DEG = 7.5
 GROUND_ROLL_INVERTED_DEG = -4.0
 
 
-def rotation_calls(blender_stubs: Any, inverted: bool) -> list[Any]:
+def rotation_calls(blender_stubs: SimpleNamespace, inverted: bool) -> list[_Call]:
     import render_sprites
 
     config = SimpleNamespace(
@@ -28,7 +27,7 @@ def rotation_calls(blender_stubs: Any, inverted: bool) -> list[Any]:
     [(False, -90.0, GROUND_ROLL_UPRIGHT_DEG), (True, 90.0, GROUND_ROLL_INVERTED_DEG)],
 )
 def test_upright_matrix_matches_pose_single_robot(
-    blender_stubs: Any,
+    blender_stubs: SimpleNamespace,
     monkeypatch: pytest.MonkeyPatch,
     inverted: bool,
     pitch_deg: float,
@@ -60,7 +59,7 @@ def test_upright_matrix_matches_pose_single_robot(
 
 
 def test_world_bounds_updates_the_depsgraph_before_reading_matrix_world(
-    blender_stubs: Any,
+    blender_stubs: SimpleNamespace,
 ) -> None:
     import render_sprites
 
@@ -71,7 +70,7 @@ def test_world_bounds_updates_the_depsgraph_before_reading_matrix_world(
         bound_box: list[tuple[float, float, float]] = []
 
         @property
-        def matrix_world(self) -> Any:
+        def matrix_world(self) -> MagicMock:
             order.append("read")
             return blender_stubs.mathutils.Matrix()
 

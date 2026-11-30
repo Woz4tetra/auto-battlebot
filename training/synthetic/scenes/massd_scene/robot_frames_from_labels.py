@@ -6,8 +6,8 @@ from __future__ import annotations
 import argparse
 import json
 import math
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import cv2
 import numpy as np
@@ -17,9 +17,18 @@ from auto_battlebot.perception.cage_calibration import WORLD_FROM_HFIELD, load_c
 TARGET_CLASS = "mrs_buff_mk3"
 
 
-def load_boxes(label_path: Path, width: int, height: int) -> list[dict[str, Any]]:
+@dataclass(frozen=True)
+class LabelledBox:
+    """One labelled robot in pixels, with its front and back keypoints when both are marked."""
+
+    class_id: int
+    box: list[float]
+    keypoints: np.ndarray | None
+
+
+def load_boxes(label_path: Path, width: int, height: int) -> list[LabelledBox]:
     """Every labelled robot in one frame, in pixels, with keypoints when both are marked."""
-    out = []
+    out: list[LabelledBox] = []
     for line in label_path.read_text().splitlines():
         parts = line.split()
         if len(parts) < 5:
@@ -42,7 +51,7 @@ def load_boxes(label_path: Path, width: int, height: int) -> list[dict[str, Any]
                         [values[3] * width, values[4] * height],
                     ]
                 )
-        out.append({"class_id": class_id, "box": box, "keypoints": keypoints})
+        out.append(LabelledBox(class_id=class_id, box=box, keypoints=keypoints))
     return out
 
 
@@ -62,9 +71,11 @@ def pixels_to_floor(
     return translation[None, :] + directions * scale[:, None]
 
 
-def shift_box_for_crop(target: dict, top: int) -> tuple[list[float], np.ndarray]:
-    box = [target["box"][0], target["box"][1] - top, target["box"][2], target["box"][3] - top]
-    return box, target["keypoints"] - np.array([0.0, top])
+def shift_box_for_crop(target: LabelledBox, top: int) -> tuple[list[float], np.ndarray]:
+    if target.keypoints is None:
+        raise ValueError("shift_box_for_crop needs a box with keypoints")
+    box = [target.box[0], target.box[1] - top, target.box[2], target.box[3] - top]
+    return box, target.keypoints - np.array([0.0, top])
 
 
 def main() -> None:
@@ -96,14 +107,12 @@ def main() -> None:
         if not image_path.exists():
             continue
         detections = load_boxes(label_path, full_width, full_height)
-        targets = [
-            d for d in detections if d["class_id"] == args.class_id and d["keypoints"] is not None
-        ]
+        targets = [d for d in detections if d.class_id == args.class_id and d.keypoints is not None]
         if len(targets) != 1:
             continue
         target = targets[0]
         others = [d for d in detections if d is not target]
-        if any(boxes_overlap(target["box"], d["box"]) for d in others):
+        if any(boxes_overlap(target.box, d.box) for d in others):
             continue
         box, points = shift_box_for_crop(target, top)
         if box[1] < 0 or box[3] > bottom - top or points[:, 1].min() < 0:

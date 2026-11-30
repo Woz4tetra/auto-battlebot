@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
 
+from auto_battlebot.json_types import JsonObject, JsonValue, ParsedValue, as_dict, as_int
 from auto_battlebot.verify.playback import clips, digest
 from auto_battlebot.verify.playback.digest import Digest
 
@@ -38,17 +38,23 @@ class RealtimeBaseline:
     red_checks: list[str]
     runs: int
 
-    def to_json(self) -> dict[str, Any]:
+    def to_json(self) -> JsonObject:
         return {
             "metrics": {name: [b.low, b.high] for name, b in self.metrics.items()},
-            "red_checks": self.red_checks,
+            "red_checks": list(self.red_checks),
             "runs": self.runs,
         }
 
     @classmethod
-    def from_json(cls, data: dict[str, Any]) -> RealtimeBaseline:
-        metrics = {name: Bounds(low, high) for name, (low, high) in data["metrics"].items()}
-        return cls(metrics, data["red_checks"], data["runs"])
+    def from_json(cls, value: ParsedValue) -> RealtimeBaseline:
+        data = as_dict(value, "realtime baseline")
+        metrics = {
+            name: Bounds(*digest.float_pair(bounds, name))
+            for name, bounds in as_dict(data["metrics"], "metrics").items()
+        }
+        return cls(
+            metrics, digest.str_list(data["red_checks"], "red_checks"), as_int(data["runs"], "runs")
+        )
 
 
 @dataclass
@@ -65,11 +71,15 @@ class Baselines:
 
 
 def load_baselines(path: Path = BASELINE_FILE) -> Baselines:
-    data: dict[str, Any] = json.loads(path.read_text()) if path.exists() else {}
+    data: JsonValue = json.loads(path.read_text()) if path.exists() else {}
+    realtime = as_dict(as_dict(data, "baselines").get("realtime", {}), "realtime")
     return Baselines(
         {
-            machine: {clip: RealtimeBaseline.from_json(entry) for clip, entry in entries.items()}
-            for machine, entries in data.get("realtime", {}).items()
+            machine: {
+                clip: RealtimeBaseline.from_json(entry)
+                for clip, entry in as_dict(entries, machine).items()
+            }
+            for machine, entries in realtime.items()
         }
     )
 

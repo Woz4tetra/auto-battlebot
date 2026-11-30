@@ -225,7 +225,7 @@ def make_handler(bridge: Bridge) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.0"
 
-        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+        def log_message(self, format: str, *args: str | int) -> None:  # noqa: A002
             pass
 
         def do_GET(self) -> None:  # noqa: N802

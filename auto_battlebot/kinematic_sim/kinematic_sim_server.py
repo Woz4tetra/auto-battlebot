@@ -8,9 +8,10 @@ import math
 import socket
 import struct
 from collections import deque
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Protocol
 
 import cv2
 import numpy as np
@@ -73,6 +74,10 @@ TRACE_HEADER = (
     "goal_x",
     "goal_y",
 )
+
+
+class _RowWriter(Protocol):
+    def writerow(self, row: Iterable[str | int | float], /) -> None: ...
 
 
 class Opponent:
@@ -473,7 +478,7 @@ class KinematicServer:
             trace.writerow(TRACE_HEADER)
             self._run_client(conn, trace)
 
-    def _run_client(self, conn: socket.socket, trace: Any | None) -> None:
+    def _run_client(self, conn: socket.socket, trace: _RowWriter | None) -> None:
         self._reset()
         cfg = self._cfg
         while cfg.sim.max_ticks == 0 or self._tick < cfg.sim.max_ticks:

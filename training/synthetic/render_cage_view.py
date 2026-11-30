@@ -26,8 +26,8 @@ import json
 import math
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import bpy
 import cv2
@@ -55,7 +55,13 @@ from synthgen.cage_spec import CageSceneSpec, load_cage_spec, spec_to_dict  # no
 from synthgen.configuration import load_render_config  # noqa: E402
 from synthgen.constants import MAT_CATEGORY_ID, ROBOT_CATEGORY_ID  # noqa: E402
 from synthgen.materials import load_cc_materials  # noqa: E402
-from synthgen.robots import compute_ground_z, hide_all_robots, load_robots, show_robot  # noqa: E402
+from synthgen.robots import (  # noqa: E402
+    RobotInstance,
+    compute_ground_z,
+    hide_all_robots,
+    load_robots,
+    show_robot,
+)
 
 logger = logsetup.get_logger("render_cage_view")
 
@@ -135,12 +141,35 @@ def configure_renderer(spec: CageSceneSpec, samples: int) -> None:
     set_color_management(spec.exposure.gain)
 
 
-def load_robot_frames(root: Path) -> list[dict[str, Any]]:
+@dataclass(frozen=True)
+class RobotFrame:
+    """One real frame's recovered robot pose, from pick_robot_frames.py's pose.json."""
+
+    name: str
+    robot: str
+    x_m: float
+    y_m: float
+    yaw_deg: float
+    pose_toml: str
+
+    @classmethod
+    def from_json(cls, name: str, raw: dict[str, str | float]) -> "RobotFrame":
+        return cls(
+            name=name,
+            robot=str(raw["robot"]),
+            x_m=float(raw["x_m"]),
+            y_m=float(raw["y_m"]),
+            yaw_deg=float(raw["yaw_deg"]),
+            pose_toml=str(raw["pose_toml"]),
+        )
+
+
+def load_robot_frames(root: Path) -> list[RobotFrame]:
     frames = []
     for pose_json in sorted(root.glob("*/pose.json")):
-        frame = json.loads(pose_json.read_text())
-        frame["name"] = pose_json.parent.name
-        frames.append(frame)
+        frames.append(
+            RobotFrame.from_json(pose_json.parent.name, json.loads(pose_json.read_text()))
+        )
     if not frames:
         raise SystemExit(
             f"no robot frames under {root}; run "
@@ -149,7 +178,7 @@ def load_robot_frames(root: Path) -> list[dict[str, Any]]:
     return frames
 
 
-def place_robot(robot: Any, x_m: float, y_m: float, yaw_deg: float) -> None:
+def place_robot(robot: RobotInstance, x_m: float, y_m: float, yaw_deg: float) -> None:
     """Grounded, upright, front along the heading; mirrors pose_single_robot's upright branch."""
     rotation = (
         math.radians(-90.0),
@@ -168,12 +197,12 @@ def render_robot_frames(
     k_rect: np.ndarray,
     width: int,
     height: int,
-    cage_objects: dict[str, Any],
+    cage_objects: dict[str, bproc.types.MeshObject],
 ) -> list[Path]:
     """One render per real frame, MRS BUFF at the recovered pose, from that clip's camera."""
     frames = load_robot_frames(args.robot_frames)
     cfg = load_render_config(args.config)
-    robot_name = str(frames[0]["robot"])
+    robot_name = frames[0].robot
     cfg_robots = tuple(r for r in cfg.robots if r.name == robot_name)
     cc_materials = load_cc_materials(
         cfg.materials, cfg.environment.cc_textures_dir, cfg.resolver.resolve
@@ -187,8 +216,8 @@ def render_robot_frames(
     )
     written = []
     for frame in frames:
-        place_robot(robot, frame["x_m"], frame["y_m"], frame["yaw_deg"])
-        pose_path = Path(frame["pose_toml"])
+        place_robot(robot, frame.x_m, frame.y_m, frame.yaw_deg)
+        pose_path = Path(frame.pose_toml)
         if not pose_path.is_absolute():
             pose_path = REPO_ROOT / pose_path
         colors, masks = render_category_masks(
@@ -199,10 +228,10 @@ def render_robot_frames(
             (MAT_CATEGORY_ID, ROBOT_CATEGORY_ID),
             glass=GlassPanes(spec, cage_objects),
         )
-        cv2.imwrite(str(args.out / f"{frame['name']}.png"), colors[0][:, :, ::-1])
-        cv2.imwrite(str(args.out / f"{frame['name']}_matmask.png"), masks[0][0])
-        cv2.imwrite(str(args.out / f"{frame['name']}_robotmask.png"), masks[0][1])
-        written.append(args.out / f"{frame['name']}.png")
+        cv2.imwrite(str(args.out / f"{frame.name}.png"), colors[0][:, :, ::-1])
+        cv2.imwrite(str(args.out / f"{frame.name}_matmask.png"), masks[0][0])
+        cv2.imwrite(str(args.out / f"{frame.name}_robotmask.png"), masks[0][1])
+        written.append(args.out / f"{frame.name}.png")
         logger.info("wrote %s", written[-1])
     return written
 
@@ -230,11 +259,13 @@ def main() -> None:
         map_by=["category_id"], default_values={"category_id": 0}
     )
 
-    exposure_note: dict[str, Any] = {}
-    if args.auto_exposure is not None:
-        exposure_note = solve_exposure(
+    exposure_note = (
+        solve_exposure(
             spec, poses, lights, color_gain, k_rect, width, height, samples, args.auto_exposure
         )
+        if args.auto_exposure is not None
+        else {}
+    )
 
     if args.robot_frames is not None:
         render_robot_frames(args, spec, k_rect, width, height, cage_objects)

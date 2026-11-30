@@ -10,13 +10,13 @@ import struct
 import sys
 import time
 from collections import Counter, defaultdict
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 from mcap.reader import make_reader
 
+from auto_battlebot.json_types import JsonObject, JsonScalar
 from auto_battlebot.recording import mcap_io, mcap_write
 from auto_battlebot.recording.mcap_io import (
     ArrowPrimitive,
@@ -94,27 +94,33 @@ def _convert_field_markers(
         stats.field_points += 1
 
 
+@dataclass
+class _DiagnosticSection:
+    level: int
+    message: str
+    values: JsonObject
+
+
 def _convert_diagnostics(
     writer: mcap_write.McapWriter, data: bytes, log_time: int, stats: Stats
 ) -> None:
-    by_module: dict[str, dict[str, Any]] = defaultdict(dict)
+    by_module: dict[str, dict[str, _DiagnosticSection]] = defaultdict(dict)
     for status in _ros1_decode_diagnostic_array(data):
         module = status["hardware_id"] or "unknown"
         name = status["name"] or module
         section = by_module[module].setdefault(
-            name, {"level": int(status["level"]), "message": status["message"], "values": {}}
+            name, _DiagnosticSection(int(status["level"]), status["message"], {})
         )
-        section["level"] = max(section["level"], int(status["level"]))
-        if status["message"] and status["message"] not in section["message"]:
-            section["message"] = (
-                f"{section['message']}; {status['message']}"
-                if section["message"]
-                else status["message"]
+        section.level = max(section.level, int(status["level"]))
+        if status["message"] and status["message"] not in section.message:
+            section.message = (
+                f"{section.message}; {status['message']}" if section.message else status["message"]
             )
         for key, value in status["values"].items():
-            section["values"][key] = mcap_write.json_number(coerce_value(value))
+            section.values[key] = mcap_write.json_number(coerce_value(value))
     for module, sections in by_module.items():
-        writer.log_diagnostics(module, sections, log_time)
+        payload: JsonObject = {name: asdict(section) for name, section in sections.items()}
+        writer.log_diagnostics(module, payload, log_time)
         stats.topics_out[f"{mcap_io.DIAGNOSTICS_TOPIC_PREFIX}{module}"] += 1
         stats.messages_out += 1
 
@@ -823,7 +829,7 @@ _ROS1_LOG_LEVELS = {
 _INT_PATTERN = re.compile(r"^[+-]?\d+$")
 
 
-def coerce_value(value: Any) -> Any:
+def coerce_value(value: JsonScalar) -> JsonScalar:
     """The legacy string-to-number rule, one value at a time."""
     if not isinstance(value, str):
         return value
@@ -835,7 +841,7 @@ def coerce_value(value: Any) -> Any:
         return value
 
 
-def _scene_update_from_markers(markers: list[Marker]) -> Any:
+def _scene_update_from_markers(markers: list[Marker]) -> mcap_write.fg.SceneUpdate:
     """Legacy markers to a ``foxglove.SceneUpdate`` through the contract's marker rules."""
     update = mcap_io.SceneUpdate()
     for marker in markers:

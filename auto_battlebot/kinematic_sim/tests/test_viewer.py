@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import cv2
+import numpy as np
 import pytest
 
 from auto_battlebot.kinematic_sim.config.kinematic import KinematicSimConfig
@@ -10,7 +11,7 @@ from auto_battlebot.kinematic_sim.viewer import Viewer
 
 
 def test_construct_and_compose_open_no_window(monkeypatch: pytest.MonkeyPatch) -> None:
-    def refuse(*_args: object, **_kwargs: object) -> None:
+    def refuse(*_args: str | int | np.ndarray, **_kwargs: int) -> None:
         raise AssertionError("window opened before first render")
 
     monkeypatch.setattr(cv2, "namedWindow", refuse)

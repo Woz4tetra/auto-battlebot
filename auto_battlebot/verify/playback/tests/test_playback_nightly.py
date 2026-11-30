@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
+from typing import IO
 
 import pytest
 
@@ -327,10 +329,17 @@ def test_run_clip_runs_the_app_from_its_own_checkout(
 ) -> None:
     seen: list[tuple[list[str], Path]] = []
 
-    def run(command: list[str], cwd: Path, **kwargs: object) -> object:
+    def run(
+        command: list[str],
+        cwd: Path,
+        stdout: IO[str],
+        stderr: int,
+        timeout: float,
+        check: bool,
+    ) -> subprocess.CompletedProcess[bytes]:
         seen.append((command, cwd))
         (tmp_path / "out" / "x.mcap").write_bytes(b"")
-        return type("Done", (), {"returncode": 0})()
+        return subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setattr(clips.subprocess, "run", run)
     c = clips.Clip("clip", "rec", "mrs_buff_mk3", 10, 0, Path("/x.svo2"))

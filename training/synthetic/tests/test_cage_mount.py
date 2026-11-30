@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import random
 
@@ -116,14 +117,11 @@ _MEATBALL_BASEMENT_WALLS = [
 _MEATBALL_BASEMENT_HALF = 0.8001
 
 
-def _meatball_basement_ranges(**overrides: object) -> CageMountRanges:
-    values: dict[str, object] = {
-        "walls": ("near", "left"),
-        "along_m": (-0.40, 0.40),
-        "inset_m": (-0.80, -0.30),
-    }
-    values.update(overrides)
-    return CageMountRanges(**values)  # type: ignore[arg-type]
+def _meatball_basement_ranges(
+    **overrides: tuple[str, ...] | tuple[float, float],
+) -> CageMountRanges:
+    base = CageMountRanges(walls=("near", "left"), along_m=(-0.40, 0.40), inset_m=(-0.80, -0.30))
+    return dataclasses.replace(base, **overrides)
 
 
 def test_basement_mounts_clear_both_stone_walls() -> None:

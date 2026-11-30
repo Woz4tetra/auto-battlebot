@@ -7,10 +7,12 @@ import struct
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterator, Sequence
+from types import TracebackType
+from typing import Callable, Iterator, Sequence
 
 from serial.tools.list_ports import comports
 
+from auto_battlebot.calibration.jig.excitation import Program
 from auto_battlebot.calibration.jig.velocity_jig import PauseWindow
 
 TRAINER_MAX = 500
@@ -294,7 +296,7 @@ class PlayResult:
 
 def play(
     link: TrainerLink,
-    program: Any,
+    program: Program,
     *,
     rate_hz: float = 50.0,
     trim: float = 0.0,
@@ -363,10 +365,11 @@ def play(
     return result
 
 
-def _label_at(program: Any, t: float) -> str:
-    if not getattr(program, "segments", None):
+def _label_at(program: Program, t: float) -> str:
+    segments = program.segments
+    if not segments:
         return str(program.kind)
-    for seg in program.segments:
+    for seg in segments:
         if seg.t0 <= t < seg.t1:
             return str(seg.label)
     return "idle"
@@ -381,7 +384,12 @@ class Armed:
     def __enter__(self) -> TrainerLink:
         return self._link
 
-    def __exit__(self, *exc: object) -> None:
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
         self._link.disarm()
 
 

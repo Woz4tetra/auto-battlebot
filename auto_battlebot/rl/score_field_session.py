@@ -16,6 +16,7 @@ import cv2
 import numpy as np
 from mcap.reader import make_reader
 
+from auto_battlebot.json_types import to_float
 from auto_battlebot.paths import REPO_ROOT
 from auto_battlebot.recording.diag_io import iter_diagnostic_statuses
 from auto_battlebot.recording.mcap_io import iter_messages, iter_video_frames
@@ -97,7 +98,7 @@ def load_autonomy(path: Path) -> tuple[np.ndarray, np.ndarray]:
     for log_time_ns, status in iter_diagnostic_statuses(path):
         if status["hardware_id"] == "runner" and status["name"] == "runner":
             stamps.append(log_time_ns / 1e9)
-            engaged.append(status["values"].get("autonomy_on_s", 0) > 0)
+            engaged.append(to_float(status["values"].get("autonomy_on_s", 0)) > 0)
     return np.array(stamps), np.array(engaged, dtype=bool)
 
 

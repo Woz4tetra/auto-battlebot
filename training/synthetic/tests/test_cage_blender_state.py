@@ -1,22 +1,22 @@
 """Cage builders that depend on Blender state: depsgraph timing, world nodes, denoiser restore."""
 
+from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 
 
-def test_mat_uvs_come_from_the_box_not_from_matrix_world(blender_stubs: Any) -> None:
+def test_mat_uvs_come_from_the_box_not_from_matrix_world(blender_stubs: SimpleNamespace) -> None:
     from synthgen import cage
     from synthgen.cage_spec import Box, mat_image_uv
 
     class BlenderObject:
-        def __init__(self, data: Any) -> None:
+        def __init__(self, data: SimpleNamespace) -> None:
             self.data = data
 
         @property
-        def matrix_world(self) -> Any:
+        def matrix_world(self) -> None:
             raise AssertionError("matrix_world is identity until the depsgraph updates")
 
     verts = [SimpleNamespace(co=SimpleNamespace(x=x, y=y)) for x, y in ((-1.0, -1.0), (1.0, 1.0))]
@@ -33,7 +33,7 @@ def test_mat_uvs_come_from_the_box_not_from_matrix_world(blender_stubs: Any) -> 
     assert uvs[1].uv == pytest.approx(mat_image_uv(3.0, 5.0, 5.0))
 
 
-def test_drop_nodes_keeps_only_background_and_output(blender_stubs: Any) -> None:
+def test_drop_nodes_keeps_only_background_and_output(blender_stubs: SimpleNamespace) -> None:
     from synthgen import cage
 
     nodes = [
@@ -48,7 +48,7 @@ def test_drop_nodes_keeps_only_background_and_output(blender_stubs: Any) -> None
 
 
 def test_set_world_drops_previous_hdri_nodes_before_loading_the_next(
-    blender_stubs: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+    blender_stubs: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     from synthgen import cage
 
@@ -70,7 +70,7 @@ def test_set_world_drops_previous_hdri_nodes_before_loading_the_next(
 
 
 def test_restore_render_state_writes_denoiser_fields_without_calling_set_denoiser(
-    blender_stubs: Any,
+    blender_stubs: SimpleNamespace,
 ) -> None:
     from synthgen import cage_scene
 

@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Iterator
 
 import cv2
+import foxglove.messages as fg
 import numpy as np
 
+from auto_battlebot.json_types import JsonObject
 from auto_battlebot.recording import mcap_io, mcap_write
 
 TOPIC_METADATA = "/calibration/metadata"
@@ -124,7 +126,7 @@ class CaptureWriter:
         self._writer.log_json(TOPIC_METADATA, payload, _ns(t), schema=METADATA_JSON_SCHEMA)
         self._meta_written = True
 
-    def _image_message(self, t: float, frame: np.ndarray) -> Any:
+    def _image_message(self, t: float, frame: np.ndarray) -> fg.RawImage | fg.CompressedImage:
         if self._image_format == "raw":
             return mcap_write.raw_image(_ns(t), "camera", frame)
         ok, enc = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
@@ -144,7 +146,7 @@ class CaptureWriter:
 
     def write_channels(self, image_t: float, sample_t: float, channels: list[int]) -> None:
         """Record the driver's stick axes for one frame at image time `image_t`."""
-        payload = {"sample_t": sample_t, "channels": [int(c) for c in channels]}
+        payload: JsonObject = {"sample_t": sample_t, "channels": [int(c) for c in channels]}
         self._writer.log_json(TOPIC_TRANSMITTER, payload, _ns(image_t), schema=CHANNELS_JSON_SCHEMA)
 
     def write_command(
@@ -157,7 +159,7 @@ class CaptureWriter:
         label: str,
     ) -> None:
         """Record one scripted excitation command (--drive) at send time `t`."""
-        payload = {
+        payload: JsonObject = {
             "cmd_lin": float(cmd_lin),
             "cmd_ang": float(cmd_ang),
             "trainer_lin": int(trainer_lin),
@@ -433,7 +435,7 @@ class OverlayWriter:
 
     def write_channels(self, t: float, sample_t: float, channels: list[int]) -> None:
         """Copy one frame's transmitter stick axes into the overlay."""
-        payload = {"sample_t": sample_t, "channels": [int(c) for c in channels]}
+        payload: JsonObject = {"sample_t": sample_t, "channels": [int(c) for c in channels]}
         self._writer.log_json(TOPIC_TRANSMITTER, payload, _ns(t), schema=CHANNELS_JSON_SCHEMA)
 
     def close(self) -> None:

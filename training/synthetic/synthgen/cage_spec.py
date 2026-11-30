@@ -2,10 +2,27 @@
 
 from __future__ import annotations
 
-import tomllib
+import datetime
+import tomllib  # noqa: TID251
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from pathlib import Path
-from typing import Any, NamedTuple, get_args, get_origin, get_type_hints
+from typing import (
+    TYPE_CHECKING,
+    NamedTuple,
+    TypeAlias,
+    TypeVar,
+    get_args,
+    get_origin,
+    get_type_hints,
+)
+
+from synthgen.value_types import TomlTable, TomlValue
+
+if TYPE_CHECKING:
+    from _typeshed import DataclassInstance
+
+_Spec = TypeVar("_Spec", bound="DataclassInstance")
+SpecField: TypeAlias = "TomlValue | DataclassInstance | tuple[SpecField, ...]"
 
 Vec3 = tuple[float, float, float]
 
@@ -243,7 +260,7 @@ class CageSceneSpec:
     render: RenderSpec = field(default_factory=RenderSpec)
 
 
-def _build(cls: Any, data: Any) -> Any:
+def _build(cls: type[_Spec], data: TomlValue) -> _Spec:
     """Recursively build a frozen dataclass from a TOML table, rejecting unknown keys."""
     if not (isinstance(cls, type) and is_dataclass(cls)):
         raise TypeError(f"{cls} is not a dataclass")
@@ -254,24 +271,30 @@ def _build(cls: Any, data: Any) -> Any:
     unknown = set(data) - known
     if unknown:
         raise KeyError(f"{cls.__name__}: unknown keys {sorted(unknown)}; known {sorted(known)}")
-    kwargs: dict[str, Any] = {}
+    kwargs: dict[str, SpecField] = {}
     for f in fields(cls):
         if f.name not in data:
             continue
         value = data[f.name]
         hint = hints[f.name]
-        if is_dataclass(hint):
+        if isinstance(hint, type) and is_dataclass(hint):
             kwargs[f.name] = _build(hint, value)
         elif get_origin(hint) is tuple and get_args(hint) and is_dataclass(get_args(hint)[0]):
-            kwargs[f.name] = tuple(_build(get_args(hint)[0], item) for item in value)
+            kwargs[f.name] = tuple(_build(get_args(hint)[0], item) for item in _as_sequence(value))
         elif get_origin(hint) is tuple:
-            kwargs[f.name] = tuple(value)
+            kwargs[f.name] = tuple(_as_sequence(value))
         else:
             kwargs[f.name] = value
     return cls(**kwargs)
 
 
-def apply_overrides(data: dict[str, Any], overrides: list[str]) -> dict[str, Any]:
+def _as_sequence(value: TomlValue) -> list[TomlValue] | str | dict[str, TomlValue]:
+    if not isinstance(value, (list, str, dict)):
+        raise TypeError(f"expected an array, got {type(value).__name__}")
+    return value
+
+
+def apply_overrides(data: TomlTable, overrides: list[str]) -> TomlTable:
     """Apply `section.key=value` overrides; values are parsed as TOML literals."""
     for item in overrides:
         if "=" not in item:
@@ -279,18 +302,30 @@ def apply_overrides(data: dict[str, Any], overrides: list[str]) -> dict[str, Any
         key, raw = item.split("=", 1)
         parsed = tomllib.loads(f"v = {raw.strip()}")["v"]
         parts = key.strip().split(".")
-        node: Any = data
+        node: TomlValue = data
         for part in parts[:-1]:
             if part.isdigit():
-                node = node[int(part)]
+                node = _as_override_list(node, key)[int(part)]
             else:
-                node = node.setdefault(part, {})
+                node = _as_override_table(node, key).setdefault(part, {})
         last = parts[-1]
         if last.isdigit():
-            node[int(last)] = parsed
+            _as_override_list(node, key)[int(last)] = parsed
         else:
-            node[last] = parsed
+            _as_override_table(node, key)[last] = parsed
     return data
+
+
+def _as_override_list(node: TomlValue, key: str) -> list[TomlValue]:
+    if not isinstance(node, list):
+        raise TypeError(f"override {key!r} indexes a {type(node).__name__}, not an array")
+    return node
+
+
+def _as_override_table(node: TomlValue, key: str) -> TomlTable:
+    if not isinstance(node, dict):
+        raise TypeError(f"override {key!r} descends into a {type(node).__name__}, not a table")
+    return node
 
 
 def load_cage_spec(path: Path, overrides: list[str] | None = None) -> CageSceneSpec:
@@ -301,13 +336,13 @@ def load_cage_spec(path: Path, overrides: list[str] | None = None) -> CageSceneS
     return spec
 
 
-def spec_to_dict(spec: Any) -> Any:
+def spec_to_dict(spec: SpecField) -> TomlValue:
     """Plain nested dicts and lists, for render_meta.json."""
-    if is_dataclass(spec) and not isinstance(spec, type):
-        return {f.name: spec_to_dict(getattr(spec, f.name)) for f in fields(spec)}
     if isinstance(spec, tuple):
         return [spec_to_dict(v) for v in spec]
-    return spec
+    if isinstance(spec, (str, int, float, datetime.date, datetime.time, list, dict)):
+        return spec
+    return {f.name: spec_to_dict(getattr(spec, f.name)) for f in fields(spec)}
 
 
 def with_albedo(spec: CageSceneSpec, albedo: str) -> CageSceneSpec:

@@ -7,9 +7,25 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any
+from dataclasses import dataclass
+
+from auto_battlebot.json_types import as_dict, as_str
 
 TUNING_EXIT_HOLD_TIMEOUT_S = 8.0
+
+
+@dataclass(frozen=True)
+class EscStatus:
+    state: str
+    error: str
+
+    @classmethod
+    def from_json(cls, text: str) -> EscStatus:
+        """Parse the /esc/status reply."""
+        data = as_dict(json.loads(text), "/esc/status")
+        return cls(
+            state=as_str(data["state"], "state"), error=as_str(data.get("error", ""), "error")
+        )
 
 
 class RelayError(RuntimeError):
@@ -36,24 +52,23 @@ class HttpPort:
             raise RelayError(f"{path}: {e.reason}") from e
         return body.decode()
 
-    def status(self) -> dict[str, Any]:
-        result: dict[str, Any] = json.loads(self._call("/esc/status"))
-        return result
+    def status(self) -> EscStatus:
+        return EscStatus.from_json(self._call("/esc/status"))
 
-    def _wait_for(self, state: str, timeout_s: float) -> dict[str, Any]:
+    def _wait_for(self, state: str, timeout_s: float) -> EscStatus:
         deadline = time.monotonic() + timeout_s
         while True:
             status = self.status()
-            if status["state"] == state:
+            if status.state == state:
                 return status
             if time.monotonic() > deadline:
-                reason = f": {status['error']}" if status.get("error") else ""
-                raise RelayError(f"robot stayed in {status['state']}, not {state}{reason}")
+                reason = f": {status.error}" if status.error else ""
+                raise RelayError(f"robot stayed in {status.state}, not {state}{reason}")
             time.sleep(0.1)
 
     def enter_tuning(self) -> bool:
         """Enter tuning mode. False if the robot was already in it."""
-        if self.status()["state"] == "tuning":
+        if self.status().state == "tuning":
             return False
         self._call("/esc/tuning", {"enter": "1"})
         self._wait_for("tuning", TUNING_EXIT_HOLD_TIMEOUT_S)

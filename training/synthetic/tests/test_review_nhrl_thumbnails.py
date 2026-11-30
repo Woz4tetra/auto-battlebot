@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import nhrl_common as nc
 import pytest
 import review_nhrl_thumbnails as review
 
@@ -19,6 +20,8 @@ def test_rejecting_moves_png_out_of_the_pool(tmp_path: Path) -> None:
     rejected = tmp_path / "rejected"
     thumbs.mkdir()
     (thumbs / "yeschef.png").write_bytes(b"png")
-    review.set_rejected({}, True, thumb_dir=thumbs, rejected_dir=rejected, clean_name="yeschef")
+    review.set_rejected(
+        nc.BotEntry(), True, thumb_dir=thumbs, rejected_dir=rejected, clean_name="yeschef"
+    )
     assert not list(thumbs.glob("*.png"))
     assert (rejected / "yeschef.png").exists()

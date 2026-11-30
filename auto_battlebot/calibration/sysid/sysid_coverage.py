@@ -8,14 +8,15 @@ import math
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Iterator
 
 from auto_battlebot.calibration.sysid import model, synthetic
 from auto_battlebot.calibration.sysid.coverage import CoverageSession
 from auto_battlebot.calibration.sysid.profile import DEFAULT_PROFILE, load_profile
 from auto_battlebot.calibration.sysid.server import PageServer
-from auto_battlebot.calibration.sysid.sources import Dispatcher, live, replay
+from auto_battlebot.calibration.sysid.sources import Dispatcher, Message, live, replay
 from auto_battlebot.calibration.sysid.worker import InlineEngine, ProcessEngine, RefitEngine
+from auto_battlebot.json_types import JsonObject, JsonValue
 from auto_battlebot.paths import REPO_ROOT
 from auto_battlebot.recording.mcap_io import read_active_profile
 
@@ -24,7 +25,7 @@ ADVANCE_S = 0.1
 PUBLISH_S = 0.25
 
 
-def clean(value: Any) -> Any:
+def clean(value: JsonValue) -> JsonValue:
     """NaN and inf to None, so the snapshot is strict JSON."""
     if isinstance(value, float):
         return value if math.isfinite(value) else None
@@ -35,7 +36,7 @@ def clean(value: Any) -> Any:
     return value
 
 
-def hello(profile: str, source: str) -> dict[str, Any]:
+def hello(profile: str, source: str) -> JsonObject:
     prior = model.PRIOR_VECTOR
     return {
         "profile": profile,
@@ -67,7 +68,7 @@ def write_session(session: CoverageSession, out_root: Path) -> Path:
 
 
 def run(
-    messages: Iterator[Any],
+    messages: Iterator[Message],
     session: CoverageSession,
     server: PageServer | None,
     paced: bool,

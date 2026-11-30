@@ -7,11 +7,13 @@ import math
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Iterable, Union
 
 import numpy as np
 import pandas as pd
+from numpy.typing import ArrayLike
 
+from auto_battlebot.json_types import JsonObject, ParsedTable, ParsedValue, to_float, to_int
 from auto_battlebot.recording.esp32_clock import ClockSegment, fit_robot_clock
 from auto_battlebot.recording.mcap_io import decode_json, iter_messages, recording_topics
 from auto_battlebot.recording.mcap_write import ESPNOW_TELEMETRY_JSON_SCHEMA
@@ -42,24 +44,27 @@ def _schema_columns() -> tuple[tuple[str, str], ...]:
 TELEMETRY_COLUMNS = _schema_columns()
 
 
-def _value(value: Any, dtype: str) -> Any:
+Cell = Union[float, bool, int, None]
+
+
+def _value(value: ParsedValue, dtype: str) -> Cell:
     if dtype == "float64":
-        return math.nan if value is None else float(value)
+        return math.nan if value is None else to_float(value)
     if dtype == "bool":
         return bool(value) if value is not None else False
-    return None if value is None else int(value)
+    return None if value is None else to_int(value)
 
 
-def from_diagnostics(row: dict[str, Any]) -> dict[str, Any]:
+def from_diagnostics(row: JsonObject) -> JsonObject:
     """A ``/robot/esp32_diagnostics`` row with ``seq`` as ``telemetry_seq``, the ESP-NOW name."""
     if "telemetry_seq" in row or row.get("seq") is None:
         return row
     return {**row, "telemetry_seq": row["seq"]}
 
 
-def telemetry_frame(events: Iterable[dict[str, Any]]) -> pd.DataFrame:
+def telemetry_frame(events: Iterable[ParsedTable]) -> pd.DataFrame:
     """Typed DataFrame from decoded telemetry dicts, one row each, in schema order."""
-    columns: dict[str, list[Any]] = {name: [] for name, _ in TELEMETRY_COLUMNS}
+    columns: dict[str, list[Cell]] = {name: [] for name, _ in TELEMETRY_COLUMNS}
     for event in events:
         for name, dtype in TELEMETRY_COLUMNS:
             columns[name].append(_value(event.get(name), dtype))
@@ -80,7 +85,7 @@ def telemetry_topic(path: Path | str) -> str | None:
 def load_telemetry(path: Path | str) -> pd.DataFrame:
     """Every telemetry frame in log order, plus the MCAP ``log_time_ns``."""
     topic = telemetry_topic(path)
-    events: list[dict[str, Any]] = []
+    events: list[ParsedTable] = []
     log_times: list[int] = []
     if topic is not None:
         for _topic, log_time_ns, data in iter_messages(path, [topic]):
@@ -92,7 +97,7 @@ def load_telemetry(path: Path | str) -> pd.DataFrame:
     return df
 
 
-def sticks(a_percent: Any, b_percent: Any) -> tuple[np.ndarray, np.ndarray]:
+def sticks(a_percent: ArrayLike, b_percent: ArrayLike) -> tuple[np.ndarray, np.ndarray]:
     """(throttle, steer) in [-1, 1], forward and left positive."""
     return (
         -np.asarray(a_percent, dtype=float) / 100.0,
@@ -165,7 +170,7 @@ class LiveClock:
             samples=int(robot.size),
         )
 
-    def to_host_ns(self, robot_ms: Any) -> np.ndarray:
+    def to_host_ns(self, robot_ms: ArrayLike) -> np.ndarray:
         r = np.asarray(robot_ms, dtype=np.int64)
         if self._segment is not None:
             return self._segment.to_host_ns(r)

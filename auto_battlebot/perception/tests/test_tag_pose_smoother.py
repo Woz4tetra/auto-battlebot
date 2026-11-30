@@ -7,13 +7,14 @@ import math
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, NamedTuple
+from typing import NamedTuple
 
 import cv2
 import numpy as np
 import pandas as pd
 import pytest
 
+from auto_battlebot.json_types import JsonObject
 from auto_battlebot.paths import REPO_ROOT
 from auto_battlebot.perception import tag_pose_smoother as tps
 from auto_battlebot.perception.sysid_windows import WindowOptions, make_windows, wheel_speeds
@@ -107,7 +108,7 @@ def body_pose(
 
 def detect(
     t_up_body: np.ndarray, mount: tps.TagMount, rng: np.random.Generator
-) -> dict[str, Any] | None:
+) -> JsonObject | None:
     """Render one tag and solve it the way the app does; None when it is not visible."""
     t_cam_tag = np.linalg.inv(T_UP_CAMERA) @ t_up_body @ mount.t_body_tag
     normal = t_cam_tag[:3, 2]
@@ -212,9 +213,9 @@ class StickSample(NamedTuple):
 @dataclass
 class Session:
     truth: Truth
-    frames: list[dict[str, Any]]
+    frames: list[JsonObject]
     frame_log_ns: list[int]
-    esp32: list[dict[str, Any]]
+    esp32: list[JsonObject]
     host_true_app_clock_ns: np.ndarray
     sticks: list[StickSample]
     outlier_stamps: set[int]
@@ -483,7 +484,7 @@ def test_rodrigues_matches_opencv() -> None:
         np.testing.assert_allclose(sysid_io.rodrigues(rvec), expected, atol=1e-12)
 
 
-def _single_frame(det: dict[str, Any], stamp: int) -> sysid_io.RobotTagsFrame:
+def _single_frame(det: JsonObject, stamp: int) -> sysid_io.RobotTagsFrame:
     payload = {
         "image_stamp_ns": stamp,
         "frame_id": "camera",
@@ -810,13 +811,13 @@ def test_window_gating() -> None:
     assert (length >= 0.99).all() and (length < 2.0).all()
     for lo, hi in (RAIL_WINDOW_S, ESP32_GAP_S, HALF_COVERED_S):
         assert not ((start < hi) & (end > lo)).any(), ("rail, ESP32 gap or half-covered", lo, hi)
-    assert report["windows_dropped"]["coverage"] >= 1
-    assert report["gate_drop_seconds"]["near_rail"] == pytest.approx(2.0, abs=0.02)
-    assert report["gate_drop_seconds"]["esp32_gap"] == pytest.approx(0.3, abs=0.02)
+    assert report.windows_dropped["coverage"] >= 1
+    assert report.gate_drop_seconds["near_rail"] == pytest.approx(2.0, abs=0.02)
+    assert report.gate_drop_seconds["esp32_gap"] == pytest.approx(0.3, abs=0.02)
     lift = windows[windows["kind"] == "nose_lift"]
     assert len(lift) >= 1
     assert ((lift["start_ns"] - T0_NS) / 1e9 < 13.0).all()
-    assert report["windows"]["flat"] == int((windows["kind"] == "flat").sum())
+    assert report.windows["flat"] == int((windows["kind"] == "flat").sum())
     assert (windows["coverage"] >= 0.7).all()
     first = windows.iloc[0]
     left, right = wheel_speeds(

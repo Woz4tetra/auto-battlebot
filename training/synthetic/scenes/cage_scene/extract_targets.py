@@ -7,12 +7,13 @@ import argparse
 import json
 import subprocess
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import cv2
 import numpy as np
 
+from auto_battlebot.json_types import JsonValue, ParsedValue, as_dict, as_float, as_list, as_str
 from auto_battlebot.perception.camera_calibration import (
     CameraCalibration,
     load_camera_calibration,
@@ -25,19 +26,54 @@ DEFAULT_CALIBRATION = Path("config/cameras/brettzone_cage_high.toml")
 SOURCE_SIZE = (3840, 2160)
 
 
-def event_group_from_tournament_id(entry: dict[str, Any]) -> str:
-    return str(entry.get("tournament_id", "")).rsplit("_", 1)[0]
+@dataclass(frozen=True)
+class ManifestEntry:
+    """One clip record from the BrettZone manifest.json."""
+
+    filename: str
+    tournament_id: ParsedValue = None
+    game_id: ParsedValue = None
+    cage: ParsedValue = None
+    camera: ParsedValue = None
+    source_url: ParsedValue = None
+    clip_start_s: ParsedValue = None
+    clip_duration_s: ParsedValue = None
+
+    @classmethod
+    def from_json(cls, value: ParsedValue) -> ManifestEntry:
+        entry = as_dict(value, "manifest entry")
+        return cls(
+            filename=as_str(entry["filename"], "manifest entry filename"),
+            tournament_id=entry.get("tournament_id"),
+            game_id=entry.get("game_id"),
+            cage=entry.get("cage"),
+            camera=entry.get("camera"),
+            source_url=entry.get("source_url"),
+            clip_start_s=entry.get("clip_start_s"),
+            clip_duration_s=entry.get("clip_duration_s"),
+        )
+
+    def tournament_id_text(self) -> str:
+        """The tournament id as text, empty when the manifest omits it."""
+        return "" if self.tournament_id is None else str(self.tournament_id)
 
 
-def load_manifest(clip_dir: Path) -> dict[str, dict[str, Any]]:
-    entries = json.loads((clip_dir / "manifest.json").read_text())
-    return {entry["filename"]: entry for entry in entries}
+def event_group_from_tournament_id(entry: ManifestEntry) -> str:
+    return entry.tournament_id_text().rsplit("_", 1)[0]
 
 
-def fetch_4k_frames(entry: dict[str, Any], count: int, workdir: Path) -> list[np.ndarray]:
+def load_manifest(clip_dir: Path) -> dict[str, ManifestEntry]:
+    raw: JsonValue = json.loads((clip_dir / "manifest.json").read_text())
+    entries = as_list(raw, "manifest.json")
+    parsed = [ManifestEntry.from_json(entry) for entry in entries]
+    return {entry.filename: entry for entry in parsed}
+
+
+def fetch_4k_frames(entry: ManifestEntry, count: int, workdir: Path) -> list[np.ndarray]:
     """Remote-seek `count` frames spread over the fight from the 4K source object."""
-    start = float(entry["clip_start_s"]) + 10.0
-    end = float(entry["clip_start_s"]) + float(entry["clip_duration_s"]) - 10.0
+    clip_start_s = as_float(entry.clip_start_s, "clip_start_s")
+    start = clip_start_s + 10.0
+    end = clip_start_s + as_float(entry.clip_duration_s, "clip_duration_s") - 10.0
     frames = []
     for i, stamp in enumerate(np.linspace(start, max(start, end), count)):
         out = workdir / f"frame_{i:03d}.png"
@@ -50,7 +86,7 @@ def fetch_4k_frames(entry: dict[str, Any], count: int, workdir: Path) -> list[np
             "-ss",
             f"{stamp:.3f}",
             "-i",
-            entry["source_url"],
+            as_str(entry.source_url, "source_url"),
             "-frames:v",
             "1",
             "-y",
@@ -101,11 +137,13 @@ def main() -> None:
     manifest = load_manifest(args.clip_dir)
     for video in sorted(args.clip_dir.glob("*.mp4")):
         entry = manifest.get(video.name)
-        if entry is None or not str(entry.get("camera", "")).endswith(args.camera_suffix):
+        if entry is None or not ("" if entry.camera is None else str(entry.camera)).endswith(
+            args.camera_suffix
+        ):
             continue
-        if cage is not None and str(entry.get("cage")) != cage:
+        if cage is not None and str(entry.cage) != cage:
             continue
-        weight = str(entry.get("tournament_id", "")).rsplit("_", 1)[-1]
+        weight = entry.tournament_id_text().rsplit("_", 1)[-1]
         if args.weight_class != "all" and not weight.startswith(args.weight_class):
             continue
         if not video.with_suffix(".hull.json").exists():
@@ -153,7 +191,7 @@ def main() -> None:
             cv2.imwrite(str(target_path), rectified)
 
         hull = load_hull(video.with_suffix(".hull.json"))
-        polygon = np.array(hull["polygon"], dtype=np.float64)
+        polygon = np.array(hull.polygon, dtype=np.float64)
         polygon_rect = undistort_points(polygon, calibration, k_rect)
         mask = hull_mask_from_polygon(
             np.round(polygon_rect).astype(int).tolist(), (calibration.height, calibration.width)
@@ -163,16 +201,16 @@ def main() -> None:
         meta = {
             "clip": video.stem,
             "video": str(video),
-            "event": entry.get("tournament_id"),
+            "event": entry.tournament_id,
             "event_group": event_group_from_tournament_id(entry),
-            "game_id": entry.get("game_id"),
-            "cage": entry.get("cage"),
-            "camera": entry.get("camera"),
-            "source_url": entry.get("source_url"),
-            "clip_start_s": entry.get("clip_start_s"),
-            "clip_duration_s": entry.get("clip_duration_s"),
+            "game_id": entry.game_id,
+            "cage": entry.cage,
+            "camera": entry.camera,
+            "source_url": entry.source_url,
+            "clip_start_s": entry.clip_start_s,
+            "clip_duration_s": entry.clip_duration_s,
             "samples": args.samples,
-            "hull_fraction": hull.get("hull_fraction"),
+            "hull_fraction": hull.hull_fraction,
             "hull_polygon_rectified": np.round(polygon_rect, 2).tolist(),
         }
 

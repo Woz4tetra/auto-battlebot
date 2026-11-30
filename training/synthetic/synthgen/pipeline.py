@@ -9,7 +9,7 @@ import math
 import random
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import NamedTuple
 
 import bpy
 import cv2
@@ -142,7 +142,7 @@ class SceneAssets:
     robots: list[RobotInstance]
     ground: bproc.types.MeshObject
     lights: list[bproc.types.Light]
-    hdri_paths: list[Any]
+    hdri_paths: list[Path]
     cc_textures: list[bproc.types.Material]
     cages: tuple[CageStage, ...] = ()
 
@@ -313,8 +313,10 @@ def _warp_render_data(lens: LensView | None, data: dict) -> dict:
 
 
 def _render_clean_inst_seg_maps(
-    inst_seg_maps: Any, active_distractors: list[DistractorInstance], lens: LensView | None
-) -> Any:
+    inst_seg_maps: list[np.ndarray] | None,
+    active_distractors: list[DistractorInstance],
+    lens: LensView | None,
+) -> list[np.ndarray] | None:
     """Render an occlusion-free instance segmentation pass with distractors hidden."""
     if inst_seg_maps is None:
         return None
@@ -494,7 +496,7 @@ def _process_scene_frames(
     layout: OutputLayout,
     scene: SceneState,
     data: dict,
-    clean_inst_seg_maps: Any,
+    clean_inst_seg_maps: list[np.ndarray] | None,
     stats: RunStats,
     start_global_idx: int,
 ) -> int:

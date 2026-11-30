@@ -158,13 +158,13 @@ def main() -> None:
     rows = []
     for bin_index, bin_name in enumerate(bin_labels(edges)):
         total = counts[baseline][1][:, bin_index].sum()
-        row: dict[str, object] = {"bin": bin_name, "gt_boxes": int(total)}
+        row: dict[str, str | int | float] = {"bin": bin_name, "gt_boxes": int(total)}
         for name, (hits, totals) in counts.items():
             row[f"{name}_recall"] = hits[:, bin_index].sum() / max(1.0, totals[:, bin_index].sum())
         for name in counts:
             if name == baseline:
                 continue
-            delta = float(row[f"{name}_recall"]) - float(row[f"{baseline}_recall"])  # type: ignore[arg-type]
+            delta = float(row[f"{name}_recall"]) - float(row[f"{baseline}_recall"])
             low, high = bootstrap_delta(
                 counts[baseline], counts[name], bin_index, args.bootstrap, args.seed, args.alpha
             )

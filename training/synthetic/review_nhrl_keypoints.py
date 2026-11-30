@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import argparse
 import math
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Annotated, Any, cast
+from typing import Annotated, cast
 
 import cv2
 import nhrl_common as nc
@@ -25,16 +26,24 @@ _NO_KEY = 255
 _WINDOW = "NHRL keypoint direction review"
 
 
+def _table(value: nc.JsonValue) -> nc.JsonObject:
+    return value if isinstance(value, dict) else {}
+
+
+def _float_or(value: nc.JsonValue, default: float) -> float:
+    return float(value) if isinstance(value, (int, float)) else default
+
+
 class Model:
     """One reviewable robot: the top-down render + footprint geometry + axis state."""
 
     def __init__(self, glb_path: Path) -> None:
         self.glb_path = glb_path
         self.sidecar = nc.sidecar_path_for(glb_path)
-        self.existing: dict[str, Any] = nc.load_json(self.sidecar) or {}
+        self.existing: nc.JsonObject = nc.load_json(self.sidecar) or {}
         self.reviewed = bool(self.existing.get("reviewed"))
         self.rejected = bool(self.existing.get("rejected"))
-        td = self.existing.get("topdown") or {}
+        td = _table(self.existing.get("topdown"))
         self.image: np.ndarray | None = None
         self.affine: AffineModelXzToPixel | None = None
 
@@ -42,14 +51,14 @@ class Model:
         hull = td.get("hull")
         affine = td.get("affine")
         if img_path and hull and affine:
-            image = cv2.imread(str(self.sidecar.parent / img_path))
-            if image is not None and len(hull) >= 3:
+            image = cv2.imread(str(self.sidecar.parent / str(img_path)))
+            if image is not None and isinstance(hull, list) and len(hull) >= 3:
                 self.image = image
                 self.h, self.w = image.shape[:2]
                 self.affine = np.asarray(affine, dtype=float)
                 self.lin_inv = np.linalg.inv(self.affine[:, :2])
                 self.hull: HullModelXz = np.asarray(hull, dtype=float)
-                self.y_ground = float(td.get("y_ground", 0.0))
+                self.y_ground = _float_or(td.get("y_ground"), 0.0)
                 self.hull3 = np.column_stack(
                     [self.hull[:, 0], np.full(len(self.hull), self.y_ground), self.hull[:, 1]]
                 )
@@ -70,10 +79,11 @@ class Model:
 
     def _initial_axis(self) -> np.ndarray:
         """Restore a reviewed axis from stored keypoints, else the PCA default."""
-        kp = self.existing.get("keypoints") or {}
+        kp = _table(self.existing.get("keypoints"))
         front, back = kp.get("front"), kp.get("back")
         if self.reviewed and front is not None and back is not None:
-            direction = np.array([front[0] - back[0], front[2] - back[2]], dtype=float)
+            f, b = np.asarray(front, dtype=float), np.asarray(back, dtype=float)
+            direction = np.array([f[0] - b[0], f[2] - b[2]], dtype=float)
             if float(np.linalg.norm(direction)) > 1e-9:
                 return self._unit(direction)
         return np.array(self.default_axis, dtype=float)
@@ -101,7 +111,7 @@ class Model:
 
     def weight_classes(self) -> str:
         wc = self.existing.get("weight_classes") or []
-        return ", ".join(str(w) for w in wc) if wc else "?"
+        return ", ".join(str(w) for w in wc) if isinstance(wc, list) and wc else "?"
 
     def save(self, reviewed: bool) -> None:
         """Patch the sidecar's keypoints + reviewed flag; keep topdown/metadata."""
@@ -183,34 +193,45 @@ def _collect_models(models_dir: Path, glob: str, limit: int) -> list[Model]:
     return models
 
 
-def _apply_drag(ui: dict[str, Any], commit: bool) -> None:
+@dataclass
+class _ReviewUi:
+    """Mouse-drag and redraw state shared with the OpenCV mouse callback."""
+
+    model: Model
+    dragging: bool = False
+    start: tuple[int, int] | None = None
+    cur: tuple[int, int] | None = None
+    dirty: bool = True
+
+
+def _apply_drag(ui: _ReviewUi, commit: bool) -> None:
     """Update the current model's axis from the active pixel drag."""
-    if ui["start"] is None or ui["cur"] is None:
+    if ui.start is None or ui.cur is None:
         return
-    (sx, sy), (cx, cy) = ui["start"], ui["cur"]
+    (sx, sy), (cx, cy) = ui.start, ui.cur
     if math.hypot(cx - sx, cy - sy) < _MIN_DRAG_PX:
         return
-    model: Model = ui["model"]
+    model = ui.model
     if model.set_axis_from_pixels(cx - sx, cy - sy) and commit:
         model.save(reviewed=True)
 
 
-def _on_mouse(event: int, x: int, y: int, flags: int, ui: Any) -> None:
-    if event == cv2.EVENT_LBUTTONDOWN and _in_panel(x, y, ui["model"]):
-        ui.update(dragging=True, start=(x, y), cur=(x, y), dirty=True)
-    elif event == cv2.EVENT_MOUSEMOVE and ui["dragging"]:
-        ui["cur"] = (x, y)
+def _on_mouse(event: int, x: int, y: int, flags: int, ui: _ReviewUi) -> None:
+    if event == cv2.EVENT_LBUTTONDOWN and _in_panel(x, y, ui.model):
+        ui.dragging, ui.start, ui.cur, ui.dirty = True, (x, y), (x, y), True
+    elif event == cv2.EVENT_MOUSEMOVE and ui.dragging:
+        ui.cur = (x, y)
         _apply_drag(ui, commit=False)
-        ui["dirty"] = True
-    elif event == cv2.EVENT_LBUTTONUP and ui["dragging"]:
+        ui.dirty = True
+    elif event == cv2.EVENT_LBUTTONUP and ui.dragging:
         _apply_drag(ui, commit=True)
-        ui.update(dragging=False, start=None, cur=None, dirty=True)
+        ui.dragging, ui.start, ui.cur, ui.dirty = False, None, None, True
 
 
-def _handle_key(models: list[Model], index: int, key: int, ui: dict[str, Any]) -> tuple[int, bool]:
+def _handle_key(models: list[Model], index: int, key: int, ui: _ReviewUi) -> tuple[int, bool]:
     """Apply a keypress; return (new_index, quit)."""
     model = models[index]
-    ui["dirty"] = True
+    ui.dirty = True
     if key in (27, ord("q")):
         return index, True
     if key == ord("f"):
@@ -250,28 +271,24 @@ def main() -> None:
         f"Reviewing {len(models)} models (starting at #{start_index + 1}). "
         "drag=draw f=flip a=accept r=reject n/p=nav u=reset q=quit"
     )
-    ui: dict[str, Any] = {
-        "model": models[start_index],
-        "dragging": False,
-        "start": None,
-        "cur": None,
-        "dirty": True,
-    }
+    ui = _ReviewUi(model=models[start_index])
     cv2.namedWindow(_WINDOW, cv2.WINDOW_AUTOSIZE)
-    cv2.setMouseCallback(_WINDOW, _on_mouse, ui)
+    cv2.setMouseCallback(
+        _WINDOW, lambda event, x, y, flags, _param: _on_mouse(event, x, y, flags, ui)
+    )
 
     index = start_index
     while 0 <= index < len(models):
         model = models[index]
-        ui["model"] = model
-        if ui["dirty"]:
+        ui.model = model
+        if ui.dirty:
             img = _compose(model, index, len(models))
-            if ui["dragging"] and ui["start"] and ui["cur"]:
+            if ui.dragging and ui.start and ui.cur:
                 cv2.arrowedLine(
-                    img, ui["start"], ui["cur"], _DRAG_GREEN_BGR, 2, cv2.LINE_AA, tipLength=0.15
+                    img, ui.start, ui.cur, _DRAG_GREEN_BGR, 2, cv2.LINE_AA, tipLength=0.15
                 )
             cv2.imshow(_WINDOW, img)
-            ui["dirty"] = False
+            ui.dirty = False
 
         key = cv2.waitKey(20) & 0xFF
         if key != _NO_KEY:

@@ -7,8 +7,9 @@ import argparse
 import csv
 import json
 import math
+from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING
 
 import cv2
 import numpy as np
@@ -21,6 +22,10 @@ from auto_battlebot.perception.camera_calibration import (
 )
 from auto_battlebot.perception.field_pose import pixels_to_field_plane
 
+if TYPE_CHECKING:
+    import torch
+    from ultralytics.engine.results import Results
+
 DEFAULT_MODEL = Path("data/eval_models/yolo26x-pose_all_robot_keypoints_2026-09-05.pt")
 DEFAULT_CALIBRATION = Path("config/cameras/brettzone_cage_high.toml")
 TARGET_CLASS = "mrs_buff_mk3"
@@ -28,6 +33,18 @@ MIN_KEYPOINT_CONF = 0.5
 MIN_BOX_CONF = 0.4
 MIN_SEPARATION_PX = 120.0
 HULL_MARGIN_PX = 40
+
+
+@dataclass(frozen=True)
+class Detection:
+    """The picked MRS BUFF box, its two keypoints, and the other boxes near the mat."""
+
+    box: list[float]
+    conf: float
+    front: list[float]
+    back: list[float]
+    keypoint_conf: list[float]
+    others: list[list[float]]
 
 
 def spread_picks(candidates: list, count: int) -> list:
@@ -49,16 +66,20 @@ def box_gap(a: np.ndarray, b: np.ndarray) -> float:
     return math.hypot(dx, dy)
 
 
-def pick_detection(result: Any, names: dict[int, str]) -> dict[str, Any] | None:
+def _to_numpy(values: torch.Tensor | np.ndarray) -> np.ndarray:
+    return values if isinstance(values, np.ndarray) else values.cpu().numpy()
+
+
+def pick_detection(result: Results, names: dict[int, str]) -> Detection | None:
     """The one confident MRS BUFF box with both keypoints, clear of every other box."""
     boxes = result.boxes
     if boxes is None or len(boxes) == 0 or result.keypoints is None:
         return None
-    xyxy = boxes.xyxy.cpu().numpy()
-    conf = boxes.conf.cpu().numpy()
-    cls = boxes.cls.cpu().numpy().astype(int)
-    kpts = result.keypoints.xy.cpu().numpy()
-    kconf = result.keypoints.conf.cpu().numpy() if result.keypoints.conf is not None else None
+    xyxy = _to_numpy(boxes.xyxy)
+    conf = _to_numpy(boxes.conf)
+    cls = _to_numpy(boxes.cls).astype(int)
+    kpts = _to_numpy(result.keypoints.xy)
+    kconf = _to_numpy(result.keypoints.conf) if result.keypoints.conf is not None else None
     ours = [i for i in range(len(cls)) if names[cls[i]] == TARGET_CLASS and conf[i] >= MIN_BOX_CONF]
     if len(ours) != 1:
         return None
@@ -68,14 +89,14 @@ def pick_detection(result: Any, names: dict[int, str]) -> dict[str, Any] | None:
     for j in range(len(cls)):
         if j != i and conf[j] >= 0.25 and box_gap(xyxy[i], xyxy[j]) < MIN_SEPARATION_PX:
             return None
-    return {
-        "box": xyxy[i].tolist(),
-        "conf": float(conf[i]),
-        "front": kpts[i][0].tolist(),
-        "back": kpts[i][1].tolist(),
-        "keypoint_conf": kconf[i][:2].tolist(),
-        "others": [xyxy[j].tolist() for j in range(len(cls)) if j != i and conf[j] >= 0.25],
-    }
+    return Detection(
+        box=xyxy[i].tolist(),
+        conf=float(conf[i]),
+        front=kpts[i][0].tolist(),
+        back=kpts[i][1].tolist(),
+        keypoint_conf=kconf[i][:2].tolist(),
+        others=[xyxy[j].tolist() for j in range(len(cls)) if j != i and conf[j] >= 0.25],
+    )
 
 
 def main() -> None:
@@ -119,7 +140,7 @@ def main() -> None:
         total = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
         if args.max_frames:
             total = min(total, args.max_frames)
-        candidates: list[tuple[int, dict[str, Any], np.ndarray]] = []
+        candidates: list[tuple[int, Detection, np.ndarray]] = []
         index = 0
         while index < total:
             ok, frame = capture.read()
@@ -130,7 +151,7 @@ def main() -> None:
                 det = pick_detection(result, names)
                 if det is not None:
                     centre = undistort_points(
-                        np.array([[(det["box"][0] + det["box"][2]) / 2, det["box"][3]]]),
+                        np.array([[(det.box[0] + det.box[2]) / 2, det.box[3]]]),
                         calibration,
                         k_rect,
                     )[0]
@@ -145,9 +166,9 @@ def main() -> None:
         picks = spread_picks(candidates, args.per_clip)
         for frame_index, det, frame in picks:
             rectified = cv2.remap(frame, map_x, map_y, cv2.INTER_LINEAR)
-            pts = undistort_points(np.array([det["front"], det["back"]]), calibration, k_rect)
+            pts = undistort_points(np.array([det.front, det.back]), calibration, k_rect)
             box = undistort_points(
-                np.array([[det["box"][0], det["box"][1]], [det["box"][2], det["box"][3]]]),
+                np.array([[det.box[0], det.box[1]], [det.box[2], det.box[3]]]),
                 calibration,
                 k_rect,
             )
@@ -180,7 +201,7 @@ def main() -> None:
                     float(box[1][1]),
                 ],
                 "keypoints_rect": pts.tolist(),
-                "detection": det,
+                "detection": asdict(det),
             }
             (frame_dir / "pose.json").write_text(json.dumps(pose, indent=2) + "\n")
             overlay = rectified.copy()
@@ -200,7 +221,7 @@ def main() -> None:
             kept_total += 1
             print(
                 f"{name}: x {centre_w[0]:+.2f} y {centre_w[1]:+.2f} m, yaw {yaw:.0f} deg, "
-                f"{len(det['others'])} other boxes"
+                f"{len(det.others)} other boxes"
             )
     print(f"{kept_total} robot frames under {out_root}")
 

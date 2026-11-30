@@ -299,7 +299,7 @@ def test_stop_recording_with_the_cable_in_reads_the_stop_summary(
     assert (out, samples, dropped) == (link, 6000, 3)
 
 
-def _args(**overrides: object) -> argparse.Namespace:
+def _args(**overrides: str | float | bool | None) -> argparse.Namespace:
     args = drive.build_parser().parse_args([])
     for key, value in overrides.items():
         setattr(args, key, value)

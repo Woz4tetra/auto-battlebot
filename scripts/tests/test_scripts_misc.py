@@ -322,7 +322,7 @@ def test_sync_models_never_overwrites_existing_files(
 
     downloads: list[str] = []
 
-    def fake_download(id: str, output: str, **_kwargs: object) -> None:
+    def fake_download(id: str, output: str, **_kwargs: bool) -> None:
         downloads.append(id)
         Path(output).write_bytes(b"remote")
 
@@ -385,7 +385,9 @@ def test_nhrl_rerun_gives_new_clips_the_stamps_a_full_run_would(
     videos = [tmp_path / f"{name}.mp4" for name in frames]
     starts: dict[str, int] = {}
 
-    def fake_convert(video: Path, output: Path, *, start_stamp_ns: int, **_: object) -> object:
+    def fake_convert(
+        video: Path, output: Path, *, start_stamp_ns: int, **_: str | float
+    ) -> nhrl.ConversionResult:
         starts[video.stem] = start_stamp_ns
         output.write_bytes(b"x")
         return nhrl.ConversionResult(

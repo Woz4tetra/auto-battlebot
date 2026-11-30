@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Sequence
+from typing import Sequence, Union
 
 import numpy as np
 from scipy.optimize import least_squares
@@ -503,11 +503,16 @@ class Motion:
     steer_left_pos: np.ndarray
 
 
-def _build(segments: Sequence[tuple[Any, ...]]) -> tuple[np.ndarray, np.ndarray]:
+Hold = tuple[float, float, float]
+Ramp = tuple[str, float, float, float, float, float]
+Segment = Union[Hold, Ramp]
+
+
+def _build(segments: Sequence[Segment]) -> tuple[np.ndarray, np.ndarray]:
     thr: list[float] = []
     st: list[float] = []
     for seg in segments:
-        if seg[0] == "ramp":
+        if len(seg) == 6:
             _tag, dur, l0, a0, l1, a1 = seg
             n = int(round(dur / DT_S))
             f = np.linspace(0.0, 1.0, n)
@@ -528,7 +533,7 @@ def _pct(a: float) -> str:
 def catalog() -> list[Motion]:
     out: list[Motion] = []
 
-    def add(mid: str, name: str, how: str, segs: Sequence[tuple[Any, ...]]) -> None:
+    def add(mid: str, name: str, how: str, segs: Sequence[Segment]) -> None:
         thr, st = _build(segs)
         out.append(Motion(mid, name, how, thr, st))
 

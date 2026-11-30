@@ -10,7 +10,7 @@ from typing import Protocol
 import numpy as np
 
 from auto_battlebot.mujoco_sim.actuator import PlantParams
-from auto_battlebot.mujoco_sim.rollout import pose_from_qpos
+from auto_battlebot.mujoco_sim.rollout import InitialState, pose_from_qpos
 from auto_battlebot.mujoco_sim.session import HORIZON_TOLERANCE_S, WindowBatch
 
 HUBER_DELTA_NOISE_MULTIPLES = 3.0
@@ -182,9 +182,19 @@ class Simulator(Protocol):
         ...
 
 
-def warp_simulator(rollout_factory: Callable[[int, int], object]) -> Simulator:
+class Rollout(Protocol):
+    record_every: int
+
+    def set_params(self, params: list[PlantParams]) -> None: ...
+
+    def set_tapes(self, volts: np.ndarray, zero: np.ndarray) -> None: ...
+
+    def run(self, state: InitialState) -> np.ndarray: ...
+
+
+def warp_simulator(rollout_factory: Callable[[int, int], Rollout]) -> Simulator:
     """Adapt WarpRollout to the Simulator shape, rebuilding the batch only when N changes."""
-    cache: dict[tuple[int, int], object] = {}
+    cache: dict[tuple[int, int], Rollout] = {}
 
     def simulate(
         batch: WindowBatch, params_per_world: list[PlantParams]
@@ -195,10 +205,10 @@ def warp_simulator(rollout_factory: Callable[[int, int], object]) -> Simulator:
             cache[key] = rollout_factory(len(batch), batch.steps)
         rollout = cache[key]
         volts, zero = batch.tapes(params_per_world)
-        rollout.set_params(params_per_world)  # type: ignore[attr-defined]
-        rollout.set_tapes(volts, zero)  # type: ignore[attr-defined]
-        qpos = rollout.run(batch.state)  # type: ignore[attr-defined]
-        return qpos, batch.dt * rollout.record_every  # type: ignore[attr-defined]
+        rollout.set_params(params_per_world)
+        rollout.set_tapes(volts, zero)
+        qpos = rollout.run(batch.state)
+        return qpos, batch.dt * rollout.record_every
 
     return simulate
 
