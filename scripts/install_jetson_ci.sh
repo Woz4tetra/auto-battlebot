@@ -7,6 +7,7 @@ source "$PROJECT_ROOT/install/fail_loudly.sh"
 source "$PROJECT_ROOT/install/check_jetson_orin.sh"
 source "$PROJECT_ROOT/install/install_packages.sh"
 source "$PROJECT_ROOT/install/install_llvm_toolchain.sh"
+source "$PROJECT_ROOT/install/install_protobuf.sh"
 source "$PROJECT_ROOT/install/install_opencv.sh"
 source "$PROJECT_ROOT/install/install_pytorch_jetson.sh"
 source "$PROJECT_ROOT/install/install_python_environment.sh"
@@ -26,6 +27,7 @@ install_packages "$PROJECT_ROOT/install/base_packages.txt"
 install_packages "$PROJECT_ROOT/install/jetson_r$(get_l4t_major)_packages.txt"
 install_zed_sdk
 install_llvm_toolchain
+install_protobuf
 install_opencv --cuda --cuda-arch 8.7 --gstreamer --python-bindings \
     --python-version "$(get_jetson_python_version)"
 install_python_environment -n

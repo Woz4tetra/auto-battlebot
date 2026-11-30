@@ -34,6 +34,8 @@ dependencies = [
   "mcap",
   "foxglove-sdk",
   "mcap-protobuf-support",
+  "protobuf==7.36.2",
+  "grpcio-tools==1.85.1",
   "trimesh",
   "shapely",
   "pyserial",

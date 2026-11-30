@@ -18,8 +18,9 @@ hoping a parity test covers it.
 
 ## Status, 2026-11-21
 
-Plan only. Nothing is implemented: there is no `proto/`, `.protobuf-version`,
-`install/install_protobuf.sh`, or `buf.yaml`, and no nanopb or protobuf-es dependency.
+Phase 0 steps 1 and 2 are done: `.protobuf-version` (36.2), `install/install_protobuf.sh`, and
+the protobuf, `grpcio-tools`, protobuf-es, and nanopb pins. Nothing uses them yet. There is no
+`proto/` or `buf.yaml`, and gate T1 has not run.
 
 The plan was written on 2026-10-17 and checked against the tree on 2026-11-18 and again on
 2026-11-21 (`74ef2fc3`).
@@ -183,9 +184,10 @@ accept both.
 | Firmware (robot, dongle, native tests) | nanopb, exact version pinned in `lib_deps` | nanopb's PlatformIO integration (`custom_nanopb_protos`) | build tree |
 | Schema checks | `buf` CLI, pinned | `buf lint`, `buf format`, `buf breaking --against .git#branch=main` | none |
 
-- **libprotobuf release.** Pick the release that matches the venv's Python runtime: 7.34.1 is the
-  Python side of protobuf release 34.1. The 7.34.1 wheel declares `Requires-Python >=3.10`, so
-  it should install on JetPack 6. Gate T1 confirms that pairing and the install on the JetPack 6
+- **libprotobuf release.** protobuf 36.2, whose Python side is 7.36.2. It replaced 34.1 because
+  nanopb's PlatformIO script installs `grpcio-tools`, and every `grpcio-tools` from 1.82.1 on
+  needs protobuf 7.35.1 or newer. `grpcio-tools` is pinned at 1.85.1 beside it. The 7.36.2 wheel
+  declares `Requires-Python >=3.10`, so it should install on JetPack 6. Gate T1 confirms that pairing and the install on the JetPack 6
   venv, where a platform-conditional dependency could still cap protobuf lower. If one does, pin
   the newest release every box accepts.
 - **Install the C++ side the way the LLVM pin works.** `install/install_protobuf.sh` builds
@@ -1466,7 +1468,7 @@ rate for that reason.
 
 ## Risks
 
-- **Python protobuf pin on JetPack 6.** The 7.34.1 wheel supports Python 3.10 by its metadata.
+- **Python protobuf pin on JetPack 6.** The 7.36.2 wheel supports Python 3.10 by its metadata.
   What is left is a platform-conditional dependency on the JetPack 6 venv that caps protobuf
   lower; the dev venv's dependents set lower bounds only. T1 finds out before anything else
   depends on it.
