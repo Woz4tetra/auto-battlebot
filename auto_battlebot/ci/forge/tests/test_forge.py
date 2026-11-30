@@ -12,6 +12,7 @@ from typing import TypeAlias
 
 import pytest
 
+from auto_battlebot.ci import field
 from auto_battlebot.ci.forge import api, cli, git, pulls, runs
 from auto_battlebot.ci.status import Forge
 from auto_battlebot.json_types import JsonValue
@@ -603,3 +604,85 @@ def test_branch_new_refuses_an_incomplete_ticket_before_opening_an_issue(
 def test_branch_new_requires_a_problem_and_a_criterion() -> None:
     with pytest.raises(SystemExit):
         cli.parser().parse_args(["branch", "new", "fix-it", "--problem", "Broken."])
+
+
+def field_args(root: Path, *extra: str) -> list[str]:
+    return ["branch", "new", "hotfix", *TICKET, *extra, "--root", str(root)]
+
+
+def test_branch_new_field_branches_without_a_request_or_fetch(
+    stub: Forgejo, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = remote_repo(tmp_path)
+    run_git(root, "remote", "set-url", "origin", "ssh://127.0.0.1:9/gone.git")
+    args = cli.parser().parse_args(field_args(root, "--field"))
+    assert pulls.cmd_branch_new(stub.client(), args, NOW) == 0
+    assert stub.posts == []
+    assert run_git(root, "branch", "--show-current") == "field/hotfix"
+    assert run_git(root, "rev-parse", "HEAD") == run_git(root, "rev-parse", "origin/main")
+    stored = run_git(root, "config", "branch.field/hotfix.description")
+    assert stored.startswith("## Problem\n\nThe thing is broken.")
+    assert capsys.readouterr().out.splitlines()[0] == "field/hotfix"
+
+
+def test_promote_opens_the_stored_ticket_and_numbers_the_branch(
+    stub: Forgejo, tmp_path: Path
+) -> None:
+    root = remote_repo(tmp_path)
+    pulls.cmd_branch_new(stub.client(), cli.parser().parse_args(field_args(root, "--field")), NOW)
+    issue_stub(stub, 41)
+    client = stub.client()
+    client.forge.branch_prefix = "benw"
+    args = cli.parser().parse_args(["branch", "promote", "--root", str(root)])
+    assert pulls.cmd_branch_promote(client, args, NOW) == 0
+    title_body = stub.posts[0][1]
+    assert isinstance(title_body, dict) and title_body["title"] == "Hotfix"
+    assert str(title_body["body"]).startswith("## Problem\n\nThe thing is broken.")
+    assert run_git(root, "branch", "--show-current") == "benw/41-hotfix"
+
+
+def test_promote_refuses_a_numbered_branch(stub: Forgejo, tmp_path: Path) -> None:
+    root = remote_repo(tmp_path)
+    args = cli.parser().parse_args(["branch", "promote", "main", "--root", str(root)])
+    with pytest.raises(api.ForgeError, match="not a field/ branch"):
+        pulls.cmd_branch_promote(stub.client(), args, NOW)
+    assert stub.posts == []
+
+
+def test_push_github_pushes_only_field_branches(stub: Forgejo, tmp_path: Path) -> None:
+    root = remote_repo(tmp_path)
+    mirror = tmp_path / "github.git"
+    run_git(tmp_path, "init", "-q", "--bare", str(mirror))
+    run_git(root, "remote", "add", "github", str(mirror))
+    args = cli.parser().parse_args(["branch", "push-github", "--root", str(root)])
+    with pytest.raises(api.ForgeError, match="not a field/ branch"):
+        pulls.cmd_branch_push_github(stub.client(), args, NOW)
+    pulls.cmd_branch_new(stub.client(), cli.parser().parse_args(field_args(root, "--field")), NOW)
+    assert pulls.cmd_branch_push_github(stub.client(), args, NOW) == 0
+    assert run_git(mirror, "rev-parse", "field/hotfix") == run_git(root, "rev-parse", "HEAD")
+
+
+def test_branch_new_reports_a_dead_origin_as_unreachable(stub: Forgejo, tmp_path: Path) -> None:
+    root = remote_repo(tmp_path)
+    run_git(root, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
+    args = cli.parser().parse_args(field_args(root))
+    with pytest.raises(api.ForgeUnreachableError, match="git fetch origin main failed"):
+        pulls.cmd_branch_new(stub.client(), args, NOW)
+    assert stub.posts == []
+
+
+@pytest.mark.parametrize("code", [502, 503, 504])
+def test_gateway_errors_are_unreachable(stub: Forgejo, code: int) -> None:
+    stub.routes[f"{REPO}/actions/runs"] = (code, "bad gateway")
+    with pytest.raises(api.ForgeUnreachableError, match=f"HTTP {code}"):
+        stub.client().runs({})
+
+
+def test_main_prints_the_field_hint_when_forgejo_is_down(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(cli, "load_forge", lambda: Forge("http://127.0.0.1:9", "beb/x", None))
+    assert cli.main(["--timeout", "1", "pr", "list"]) == 3
+    err = capsys.readouterr().err
+    assert err.startswith("forge: http://127.0.0.1:9:")
+    assert field.UNREACHABLE_HINT in err

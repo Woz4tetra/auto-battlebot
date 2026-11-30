@@ -1,0 +1,36 @@
+name: review
+on:
+  issue_comment:
+    types: [created]
+  pull_request_comment:
+    types: [created]
+jobs:
+  probe:
+    if: ${{ startsWith(github.event.comment.body, '/review') }}
+    runs-on: review
+    steps:
+      - name: event
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          NUMBER: ${{ github.event.issue.number }}
+          IS_PR: ${{ github.event.issue.pull_request != null }}
+          BODY: ${{ github.event.comment.body }}
+          AUTHOR: ${{ github.event.comment.user.login }}
+        run: |
+          echo "event=$EVENT ref=$REF sha=$SHA"
+          echo "number=$NUMBER is_pr=$IS_PR author=$AUTHOR"
+          echo "body=$BODY"
+          claude --version
+      - name: checkout PR head
+        env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number }}
+        run: |
+          git -c init.defaultBranch=main init -q .
+          git -c http.extraHeader="Authorization: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)" \
+            fetch -q --depth=1 "$FORGEJO_INTERNAL_URL/$REPO.git" "refs/pull/$NUMBER/head"
+          git checkout -q --detach FETCH_HEAD
+          git log --oneline -1

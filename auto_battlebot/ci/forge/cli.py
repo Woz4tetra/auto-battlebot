@@ -9,9 +9,12 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
-from auto_battlebot.ci.forge.api import Client, ForgeError
+from auto_battlebot.ci.field import UNREACHABLE_HINT
+from auto_battlebot.ci.forge.api import Client, ForgeError, ForgeUnreachableError
 from auto_battlebot.ci.forge.pulls import (
     cmd_branch_new,
+    cmd_branch_promote,
+    cmd_branch_push_github,
     cmd_pr_create,
     cmd_pr_list,
     cmd_pr_reply,
@@ -78,7 +81,7 @@ def parser() -> argparse.ArgumentParser:
 
     branch = groups.add_parser("branch", help="Branches").add_subparsers(dest="cmd", required=True)
     new = branch.add_parser(
-        "new", help="Open an issue and branch <prefix>/<number>-<slug> off base"
+        "new", help="Open an issue and branch <prefix>/<number>-<slug> off origin/main"
     )
     new.add_argument("slug", help="Short descriptor, e.g. adds-a-feature")
     new.add_argument("--problem", required=True, help="One sentence: the problem the branch solves")
@@ -88,10 +91,29 @@ def parser() -> argparse.ArgumentParser:
         required=True,
         help="One acceptance criterion; repeat for each",
     )
-    new.add_argument("-B", "--base", default="main")
     new.add_argument("-w", "--worktree", type=Path, help="Add a worktree here instead of switching")
+    new.add_argument(
+        "--field",
+        action="store_true",
+        help="Forgejo is down: branch field/<slug> with no issue and no fetch",
+    )
     new.add_argument("--root", type=Path, default=Path.cwd(), help=argparse.SUPPRESS)
     new.set_defaults(handler=cmd_branch_new)
+
+    promote = branch.add_parser(
+        "promote", help="Open the issue for a field/ branch and rename it to its number"
+    )
+    promote.add_argument("branch", nargs="?", help="Default: the current branch")
+    promote.add_argument("--problem", help="Default: the ticket branch new --field stored")
+    promote.add_argument("--criterion", action="append")
+    promote.add_argument("--root", type=Path, default=Path.cwd(), help=argparse.SUPPRESS)
+    promote.set_defaults(handler=cmd_branch_promote)
+
+    push_github = branch.add_parser(
+        "push-github", help="Push the current field/ branch straight to the GitHub mirror"
+    )
+    push_github.add_argument("--root", type=Path, default=Path.cwd(), help=argparse.SUPPRESS)
+    push_github.set_defaults(handler=cmd_branch_push_github)
     return top
 
 
@@ -107,6 +129,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         code: int = args.handler(Client(forge, args.timeout), args, datetime.now(timezone.utc))
         return code
+    except ForgeUnreachableError as error:
+        print(f"forge: {error}\n{UNREACHABLE_HINT}", file=sys.stderr)
+        return 3
     except (ForgeError, ValueError, OSError, subprocess.CalledProcessError) as error:
         print(f"forge: {error}", file=sys.stderr)
         return 2

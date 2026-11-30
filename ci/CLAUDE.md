@@ -1,8 +1,8 @@
 # CI
 
 Forgejo on genericservername holds every PR, review and CI run. GitHub is a public mirror with no
-runner. Forgejo is not kept highly available: when it is down, work stays on a local branch and
-pushes when it is back.
+runner. Forgejo is not kept highly available: when it is down, work goes on a `field/` branch
+(see `### When Forgejo is down` in the root `CLAUDE.md`).
 
 Topology diagram: `docs/diagrams/forgejo_ci_topology.svg`.
 
@@ -10,7 +10,7 @@ Topology diagram: `docs/diagrams/forgejo_ci_topology.svg`.
 
 | Box | Role | Access |
 | --- | --- | --- |
-| genericservername | Forgejo 17 (`home-apps-forgejo`), `github-sync` | `ssh genericservername`; compose project in `~/home-app` |
+| genericservername | Forgejo 17 (`home-apps-forgejo`), `github-sync`, `review-runner` | `ssh genericservername`; compose project in `~/home-apps` |
 | auto-battlebot-compute-1 | `jetson` runner, user `ci` | `ssh -i ~/.ssh/auto-battlebot-compute-1 ben@auto-battlebot-compute-1` |
 | megamind | `x86` runner, user `ci` | |
 
@@ -22,7 +22,13 @@ Topology diagram: `docs/diagrams/forgejo_ci_topology.svg`.
 - compute-1: JetPack 6.2.1 (R36.4.4), CUDA 12.6, TensorRT 10.3, ZED SDK 5.2.3. `ci` is in the
   `zed` group (`/usr/local/zed` is `ben:zed 0770`).
 - Runner v13 has no `register`: Site administration > Actions > Runners > Create new runner gives
-  a UUID and token for `~ci/runner/config.yml`.
+  a UUID and token for `~ci/runner/config.yml`. `POST /repos/beb/auto-battlebot/actions/runners`
+  with a `name` returns the same pair for a repo-level runner.
+- `review-runner` (`home-apps-review-runner`) on genericservername: a service in the home-apps
+  stack, since any Forgejo repo can use it. Dockerfile, config and deploy steps:
+  `~/home-apps/review-runner/README.md`. Label `review:host`, Claude Code CLI, 20 min timeout,
+  reaches Forgejo at `http://forgejo:3000` and passes jobs `FORGEJO_INTERNAL_URL`. The tailnet
+  URL times out from a bridge container.
 
 ## Remotes and PRs
 
@@ -30,12 +36,15 @@ Topology diagram: `docs/diagrams/forgejo_ci_topology.svg`.
 git remote -v   # origin = forgejo:beb/auto-battlebot.git (fetch, push); github = fetch only, push DISABLED
 python -m auto_battlebot.ci.forge branch new <slug> --problem "<sentence>" --criterion "<check>"  # issue + branch <prefix>/<issue>-<slug> off origin/main
 python -m auto_battlebot.ci.forge branch new <slug> --problem ... --criterion ... -w .claude/worktrees/<name>  # same, in a new worktree
+python -m auto_battlebot.ci.forge branch new --field <slug> --problem ... --criterion ...  # Forgejo down: field/<slug>, no issue, no fetch
+python -m auto_battlebot.ci.forge branch promote [field/<slug>]  # open the stored issue, rename to <prefix>/<issue>-<slug>
+python -m auto_battlebot.ci.forge branch push-github  # push the current field/ branch to GitHub by URL
 python -m auto_battlebot.ci.forge pr create          # PR from the current branch into main, Closes #<issue>
 python -m auto_battlebot.ci.forge pr view --comments # current branch's PR, with review comments
 python -m auto_battlebot.ci.forge pr list
 python -m auto_battlebot.ci.forge run list
 python -m auto_battlebot.ci.forge run view [N|URL] --log-failed
-python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure, 2 pending, 3 unreachable or dirty
+python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure, 2 pending, 3 unknown or dirty, 4 unreachable
 ```
 
 - `forge` and `status` read `~/.config/auto-battlebot/forgejo.toml` (`url`, `repo`, and the
@@ -43,6 +52,13 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
   `write:repository` and `write:issue` token).
 - `branch new` writes the issue body as `## Problem` and an `## Acceptance criteria` checklist.
   Both flags are required; `--criterion` repeats.
+- `branch new` always starts from `origin/main` and has no base option.
+- `branch new --field` stores the issue body in `branch.<name>.description`; `promote` reads it
+  back, or takes `--problem` and `--criterion` instead. `push-github` pushes by the `github`
+  fetch URL because the remote's push URL is `DISABLED`. A GitHub-only `field/` branch is never
+  touched by `github-sync`, which deletes only branches it pushed itself.
+- Forgejo counts as unreachable on a connection error, a timeout, an HTTP 502, 503 or 504, or a
+  failed `git fetch origin main`.
 - `branch new` takes the branch number from the issue Forgejo creates, so two machines or agents
   starting branches at once never get the same number. Issues and PRs share one counter, so the
   PR number is never the branch number.
@@ -187,12 +203,12 @@ Jobs run any pushed code, so `ci` reaches Forgejo and the public internet and no
   catches up. Other branches push with `--force-with-lease`. It deletes only GitHub branches it
   recorded in `/data/sync_state.json`; GitHub-only branches (`amro/playback`) stay.
 - No GitHub ruleset. The only way left to diverge is GitHub's web UI; don't edit or merge there.
-- Files in `~/home-app/github-sync/`: `sync.env` (`FORGEJO_TOKEN` read-only, `WEBHOOK_SECRET`),
+- Files in `~/home-apps/github-sync/`: `sync.env` (`FORGEJO_TOKEN` read-only, `WEBHOOK_SECRET`),
   `github_deploy_key`, `Dockerfile` (copy of `ci/github_sync.Dockerfile`), `github_sync.py`,
   `data/`. Deploy a change:
   ```bash
-  scp auto_battlebot/ci/github_sync.py genericservername:home-app/github-sync/github_sync.py
-  ssh genericservername 'cd ~/home-app && docker compose up -d --build github-sync'
+  scp auto_battlebot/ci/github_sync.py genericservername:home-apps/github-sync/github_sync.py
+  ssh genericservername 'cd ~/home-apps && docker compose up -d --build github-sync'
   ssh genericservername 'docker logs home-apps-github-sync'
   ```
 - Fork PRs on GitHub: read the whole diff first (`.forgejo/workflows/`, `scripts/`, `install/`,
@@ -204,7 +220,7 @@ Jobs run any pushed code, so `ci` reaches Forgejo and the public internet and no
 - Compose env beyond the defaults: SQLite, `ROOT_URL` with `/forgejo/`, `SSH_DOMAIN` and
   `SSH_PORT=2222`, `DISABLE_REGISTRATION`, `REQUIRE_SIGNIN_VIEW`, `actions ENABLED`,
   `DEFAULT_PRIVATE=private`, `webhook ALLOWED_HOST_LIST=github-sync`. Data in
-  `~/home-app/forgejo/data`, no backup: the dev box and GitHub hold the code.
+  `~/home-apps/forgejo/data`, no backup: the dev box and GitHub hold the code.
 - Caddy: `redir /forgejo /forgejo/ 301` and `handle_path /forgejo/*` to `forgejo:3000` with
   `flush_interval -1` (live logs) and a 200 MB body limit.
 - Forgejo has its own login; the home-apps passcode does not cover it.
