@@ -1,0 +1,23 @@
+syntax = "proto3";
+
+package auto_battlebot.msg;
+
+message HelloPoint {
+  float x = 1;
+  float y = 2;
+}
+
+message Hello {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    KIND_GREETING = 1;
+  }
+
+  string name = 1;
+  double value = 2;
+  int64 stamp_ns = 3;
+  repeated float samples = 4;
+  Kind kind = 5;
+  optional float maybe = 6;
+  HelloPoint point = 7;
+}

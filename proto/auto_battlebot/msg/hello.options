@@ -1,0 +1,2 @@
+auto_battlebot.msg.Hello.name max_size:16
+auto_battlebot.msg.Hello.samples max_count:4
