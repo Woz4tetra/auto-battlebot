@@ -106,7 +106,7 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
 - `--playback` configures `build/` as a release build when `build/Makefile` is missing.
 - With `--nightly`, the lockstep group runs `playback check --tier lockstep --nightly`: each clip
   twice, gated on the previous nightly and the one 7 runs back in `~ci/ci-data/playback_last/`,
-  never on `playback_baselines.json`. Rules: `docs/reference/tools/playback_regression.md`.
+  never on `playback/baselines.json`. Rules: `docs/reference/tools/playback_regression.md`.
 - `metrics report` joins both tiers' `clips.json` into one document in `~ci/ci-data/metrics_spool/`;
   `metrics post` sends the spool to the metrics app oldest first and always exits 0
   (`docs/reference/tools/metrics_app.md`).
@@ -132,7 +132,7 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
   engine the clip profiles name on a cache miss and symlinks the name the config expects to the
   cached engine. Engines are never copied between boxes. `ci_engines list --tag aarch64_sm87`
   prints the mapping.
-- The real-time A/A bounds live in `auto_battlebot/verify/playback_baselines.json`, one entry per
+- The real-time A/A bounds live in `auto_battlebot/verify/playback/baselines.json`, one entry per
   machine class (`python -m auto_battlebot.verify.playback machine`). Record them on the box that
   runs them, in a `ci` checkout of the commit, with the runner stopped so no job moves them (20
   runs per clip, about 75 min on compute-1):

@@ -9,7 +9,7 @@ import pytest
 
 from auto_battlebot.paths import REPO_ROOT
 from auto_battlebot.verify import ci_clips, ci_engines
-from auto_battlebot.verify.playback import load_clips
+from auto_battlebot.verify.playback.clips import load_clips
 
 pytestmark = pytest.mark.jetson
 

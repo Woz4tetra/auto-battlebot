@@ -1,0 +1,112 @@
+"""Read Forgejo Actions runs and logs, open and read PRs, start numbered branches."""
+
+from __future__ import annotations
+
+import argparse
+import subprocess
+import sys
+from dataclasses import replace
+from datetime import datetime, timezone
+from pathlib import Path
+
+from auto_battlebot.ci.forge.api import Client, ForgeError
+from auto_battlebot.ci.forge.pulls import (
+    cmd_branch_new,
+    cmd_pr_create,
+    cmd_pr_list,
+    cmd_pr_reply,
+    cmd_pr_view,
+)
+from auto_battlebot.ci.forge.runs import cmd_list, cmd_view
+from auto_battlebot.ci.status import CONFIG_FILE, load_forge
+
+
+def parser() -> argparse.ArgumentParser:
+    top = argparse.ArgumentParser(prog="forge", description=__doc__)
+    top.add_argument("-R", "--repo", help="owner/repo, default from forgejo.toml")
+    top.add_argument("--timeout", type=float, default=30.0, help="HTTP timeout in seconds")
+    groups = top.add_subparsers(dest="group", required=True)
+    run = groups.add_parser("run", help="Workflow runs").add_subparsers(dest="cmd", required=True)
+
+    listing = run.add_parser("list", help="List recent runs, newest first")
+    listing.add_argument("-L", "--limit", type=int, default=20)
+    listing.add_argument("-b", "--branch")
+    listing.add_argument("-c", "--commit", help="Full commit SHA")
+    listing.add_argument("-s", "--status", action="append", help="success, failure, running...")
+    listing.add_argument("-e", "--event", action="append", help="push, schedule...")
+    listing.add_argument("--json", action="store_true", help="Print the API objects")
+    listing.set_defaults(handler=cmd_list)
+
+    view = run.add_parser("view", help="Show a run, its jobs, or their logs")
+    view.add_argument("run", nargs="?", help="Run number or web URL, default: newest run on HEAD")
+    view.add_argument("-j", "--job", type=int, help="Job ID from the JOBS list")
+    view.add_argument("--attempt", type=int)
+    view.add_argument("--log", action="store_true", help="Print every step's log")
+    view.add_argument("--log-failed", action="store_true", help="Print failed steps' logs")
+    view.add_argument("-v", "--verbose", action="store_true", help="List every job's steps")
+    view.add_argument("--exit-status", action="store_true", help="Exit 1 if the run failed")
+    view.add_argument("--json", action="store_true", help="Print the API objects")
+    view.add_argument("--root", type=Path, default=Path.cwd(), help=argparse.SUPPRESS)
+    view.set_defaults(handler=cmd_view)
+
+    pr = groups.add_parser("pr", help="Pull requests").add_subparsers(dest="cmd", required=True)
+    create = pr.add_parser("create", help="Open a PR from a pushed branch")
+    create.add_argument("-t", "--title", help="Default: from the branch's commits")
+    create.add_argument("-b", "--body", help="Default: from the branch's commits")
+    create.add_argument("-B", "--base", default="main")
+    create.add_argument("-H", "--head", help="Default: the current branch")
+    create.add_argument("--root", type=Path, default=Path.cwd(), help=argparse.SUPPRESS)
+    create.set_defaults(handler=cmd_pr_create)
+
+    pr_list = pr.add_parser("list", help="List PRs")
+    pr_list.add_argument("-s", "--state", choices=("open", "closed", "all"), default="open")
+    pr_list.add_argument("-L", "--limit", type=int, default=20)
+    pr_list.set_defaults(handler=cmd_pr_list)
+
+    pr_view = pr.add_parser("view", help="Show a PR, default: the current branch's open PR")
+    pr_view.add_argument("number", nargs="?", type=int)
+    pr_view.add_argument("-c", "--comments", action="store_true", help="Also print comments")
+    pr_view.add_argument("--root", type=Path, default=Path.cwd(), help=argparse.SUPPRESS)
+    pr_view.set_defaults(handler=cmd_pr_view)
+
+    reply = pr.add_parser("reply", help="Reply to a review comment, prefixed with 'Claude: '")
+    reply.add_argument("comment", type=int, help="Review comment ID from pr view --comments")
+    reply.add_argument("body")
+    reply.add_argument("-p", "--pr", type=int, help="Default: the current branch's open PR")
+    reply.add_argument("--root", type=Path, default=Path.cwd(), help=argparse.SUPPRESS)
+    reply.set_defaults(handler=cmd_pr_reply)
+
+    branch = groups.add_parser("branch", help="Branches").add_subparsers(dest="cmd", required=True)
+    new = branch.add_parser(
+        "new", help="Open an issue and branch <prefix>/<number>-<slug> off base"
+    )
+    new.add_argument("slug", help="Short descriptor, e.g. adds-a-feature")
+    new.add_argument("--problem", required=True, help="One sentence: the problem the branch solves")
+    new.add_argument(
+        "--criterion",
+        action="append",
+        required=True,
+        help="One acceptance criterion; repeat for each",
+    )
+    new.add_argument("-B", "--base", default="main")
+    new.add_argument("-w", "--worktree", type=Path, help="Add a worktree here instead of switching")
+    new.add_argument("--root", type=Path, default=Path.cwd(), help=argparse.SUPPRESS)
+    new.set_defaults(handler=cmd_branch_new)
+    return top
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parser().parse_args(argv)
+    try:
+        forge = load_forge()
+    except (OSError, KeyError, ValueError) as error:
+        print(f"Forgejo not configured ({CONFIG_FILE}): {error}", file=sys.stderr)
+        return 2
+    if args.repo:
+        forge = replace(forge, repo=args.repo)
+    try:
+        code: int = args.handler(Client(forge, args.timeout), args, datetime.now(timezone.utc))
+        return code
+    except (ForgeError, ValueError, OSError, subprocess.CalledProcessError) as error:
+        print(f"forge: {error}", file=sys.stderr)
+        return 2

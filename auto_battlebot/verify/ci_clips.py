@@ -11,7 +11,7 @@ from pathlib import Path
 
 from auto_battlebot.paths import REPO_ROOT
 from auto_battlebot.verify.ci_engines import required_engines
-from auto_battlebot.verify.playback import load_clips
+from auto_battlebot.verify.playback.clips import load_clips
 
 MANIFEST = Path(__file__).with_name("ci_clips.json")
 HASH_CACHE = Path.home() / ".cache" / "auto_battlebot" / "ci_clips_hashes.json"
