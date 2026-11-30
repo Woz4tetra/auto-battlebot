@@ -14,16 +14,18 @@ import sys
 import tempfile
 from contextlib import ExitStack, closing, contextmanager, suppress
 from pathlib import Path
-from typing import Any, Iterator, List, NamedTuple, NewType, Optional, Tuple
+from typing import Iterator, List, NamedTuple, NewType, Optional, Tuple
 
 from mcap.exceptions import McapError
 from mcap.reader import make_reader
-from mcap.records import Attachment, Channel, Header, Message, Metadata, Schema
+from mcap.records import Attachment, Channel, Header, McapRecord, Message, Metadata, Schema
 from mcap.stream_reader import StreamReader
 from mcap.writer import Writer
 from tqdm import tqdm
 
 from auto_battlebot.recording import mcap_io, mcap_write, svo2
+
+SourcedMessage = Tuple[int, int, Optional[Schema], Channel, Message]
 
 logger = logging.getLogger("combine_mcap_svo")
 
@@ -138,7 +140,7 @@ def _iter_with_source(
     topics: Optional[List[str]] = None,
     start_time: Optional[int] = None,
     end_time: Optional[int] = None,
-) -> Iterator[Tuple[int, int, Any, Any, Any]]:
+) -> Iterator[SourcedMessage]:
     """Yield (log_time, source_idx, schema, channel, message) for heapq.merge."""
     with open(mcap_path, "rb") as f:
         reader = make_reader(f)
@@ -151,7 +153,9 @@ def _iter_with_source(
             yield (message.log_time, source_idx, schema, channel, message)
 
 
-def _make_left_image(jpeg: bytes, stamp_ns: int, frame_id: Optional[str]) -> Any:
+def _make_left_image(
+    jpeg: bytes, stamp_ns: int, frame_id: Optional[str]
+) -> mcap_write.fg.CompressedImage:
     """Wrap a JPEG as foxglove.CompressedImage. `stamp_ns` is the SVO frame's own timestamp."""
     return mcap_write.compressed_image(stamp_ns, frame_id or "", jpeg)
 
@@ -279,7 +283,7 @@ def _load_retimed_originals(
     retimer: HeaderStampRetimer,
     start_ns: int,
     end_ns: int,
-) -> List[Tuple[int, int, object, object, object]]:
+) -> List[SourcedMessage]:
     """Load original messages, retime their log_times, and filter to [start, end]."""
     if retimer:
         margin_ns = retimer.offset_stats_ns[1]
@@ -288,7 +292,7 @@ def _load_retimed_originals(
     fetch_start = max(0, start_ns - margin_ns)
     fetch_end = end_ns + margin_ns
 
-    original_buffer: List[Tuple[int, int, object, object, object]] = []
+    original_buffer: List[SourcedMessage] = []
     with open(original_path, "rb") as f:
         reader = make_reader(f)
         for schema, channel, message in reader.iter_messages(
@@ -442,7 +446,7 @@ def _describe_damage(mcap_path: Path) -> Optional[str]:
 
 def _copy_record(
     writer: Writer,
-    record: Any,
+    record: McapRecord,
     schema_ids: "dict[int, int]",
     channel_ids: "dict[int, int]",
 ) -> int:

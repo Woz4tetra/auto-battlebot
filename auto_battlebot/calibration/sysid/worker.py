@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import math
 import multiprocessing as mp
+import multiprocessing.queues
 import queue
 from dataclasses import dataclass, field
-from typing import Any, NamedTuple, Protocol
+from typing import NamedTuple, Protocol
 
 import numpy as np
 
@@ -19,6 +20,7 @@ from auto_battlebot.calibration.sysid.maneuvers import (
     edges_of,
 )
 from auto_battlebot.control.plant import MODEL_LADDER
+from auto_battlebot.json_types import JsonObject
 
 MAX_FIT_WINDOWS = 300
 LADDER_EVERY = 3
@@ -57,7 +59,7 @@ class RefitReply:
     contact: list[int]
     holdout: float
     ladder_holdout: dict[str, float]
-    candidates: list[dict[str, Any]]
+    candidates: list[JsonObject]
     floor_limited: list[bool]
     upto: int
     driving_s: float
@@ -188,7 +190,7 @@ class RefitState:
         return model.stack(subs, owners, view_azimuth)
 
     @staticmethod
-    def _candidate(c: model.Candidate, loop_on: bool) -> dict[str, Any]:
+    def _candidate(c: model.Candidate, loop_on: bool) -> JsonObject:
         m = c.motion
         edges = edges_of(
             m.throttle_fwd_pos,
@@ -209,7 +211,10 @@ class RefitState:
             "thr": np.round(m.throttle_fwd_pos[::4], 3).tolist(),
             "steer": np.round(m.steer_left_pos[::4], 3).tolist(),
             "cells": _hint_cells(m),
-            "edge_cells": sorted({e.edge_cell for e in edges if e.edge_cell is not None}),
+            "edge_cells": [
+                [c.row, c.col]
+                for c in sorted({e.edge_cell for e in edges if e.edge_cell is not None})
+            ],
         }
 
 
@@ -246,7 +251,10 @@ class InlineEngine:
         pass
 
 
-def _serve(jobs: Any, replies: Any) -> None:
+def _serve(
+    jobs: multiprocessing.queues.Queue[RefitJob | None],
+    replies: multiprocessing.queues.Queue[RefitReply],
+) -> None:
     state = RefitState()
     while True:
         job = jobs.get()
@@ -260,8 +268,8 @@ class ProcessEngine:
 
     def __init__(self) -> None:
         ctx = mp.get_context("spawn")
-        self._jobs = ctx.Queue()
-        self._replies = ctx.Queue()
+        self._jobs: multiprocessing.queues.Queue[RefitJob | None] = ctx.Queue()
+        self._replies: multiprocessing.queues.Queue[RefitReply] = ctx.Queue()
         self._proc = ctx.Process(target=_serve, args=(self._jobs, self._replies), daemon=True)
         self._proc.start()
         self._busy = False

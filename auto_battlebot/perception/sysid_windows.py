@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import asdict, dataclass, replace
 
 import numpy as np
 import pandas as pd
 
+from auto_battlebot.json_types import JsonObject
 from auto_battlebot.perception.tag_pose_smoother import RobotGeometry
 
 _NS = 1_000_000_000
@@ -42,6 +42,37 @@ class WindowOptions:
     rest_pitch_upside_down_rad: float = 0.0
     pitch_limit_deg: float = 4.0
     esp32_max_gap_s: float = 0.05
+
+
+@dataclass(frozen=True)
+class WindowRow:
+    window_id: int
+    start_ns: int
+    end_ns: int
+    kind: str
+    coverage: float
+    x0: float
+    y0: float
+    yaw0: float
+    vx0: float
+    vy0: float
+    yaw_rate0: float
+    pitch0: float
+    wheel_left0: float
+    wheel_right0: float
+
+
+@dataclass
+class WindowReport:
+    gate_drop_seconds: dict[str, float]
+    windows_dropped: dict[str, int]
+    windows: dict[str, int]
+    options: dict[str, float | list[float]]
+
+    def to_json(self) -> JsonObject:
+        """The report as a JSON object."""
+        out: JsonObject = asdict(self)
+        return out
 
 
 def wheel_speeds(
@@ -94,7 +125,7 @@ def make_windows(
     esp32_stamps_ns: np.ndarray,
     geometry: RobotGeometry,
     options: WindowOptions | None = None,
-) -> tuple[pd.DataFrame, dict[str, Any]]:
+) -> tuple[pd.DataFrame, WindowReport]:
     """Gate and cut windows, returning the table and a report of what each gate dropped."""
     opts = options or WindowOptions()
     grid_ns = grid["stamp_ns"].to_numpy().astype(np.int64)
@@ -115,15 +146,15 @@ def make_windows(
         flip[changed] = True
         flip[changed + 1] = True
 
-    report: dict[str, Any] = {
-        "gate_drop_seconds": {
+    report = WindowReport(
+        gate_drop_seconds={
             "near_rail": float(near_rail.sum() * dt_s),
             "esp32_gap": float((~esp32_ok & ~near_rail).sum() * dt_s),
             "flip": float((flip & esp32_ok & ~near_rail).sum() * dt_s),
         },
-        "windows_dropped": {"span_too_short": 0, "coverage": 0},
-        "windows": {"flat": 0, "nose_lift": 0},
-        "options": {
+        windows_dropped={"span_too_short": 0, "coverage": 0},
+        windows={"flat": 0, "nose_lift": 0},
+        options={
             "window_s": opts.window_s,
             "coverage_min": opts.coverage_min,
             "box_half_extent_m": opts.box_half_extent_m,
@@ -133,30 +164,29 @@ def make_windows(
             "rest_pitch_rad": opts.rest_pitch_rad,
             "esp32_max_gap_s": opts.esp32_max_gap_s,
         },
-    }
+    )
     usable = ~near_rail & esp32_ok & ~flip
     frames = np.sort(np.asarray(all_frame_stamps_ns, dtype=np.int64))
     accepted = np.unique(np.asarray(gated_tag_stamps_ns, dtype=np.int64))
     per_window = max(int(round(opts.window_s / dt_s)), 1) if dt_s > 0 else 1
-    rows: list[dict[str, Any]] = []
+    rows: list[WindowRow] = []
     for first, last in _runs(usable):
         length = last - first + 1
         pieces = length // per_window
         if pieces == 0:
-            report["windows_dropped"]["span_too_short"] += 1
+            report.windows_dropped["span_too_short"] += 1
             continue
         edges = np.linspace(first, last + 1, pieces + 1).round().astype(np.int64)
         for a, b in zip(edges[:-1], edges[1:]):
             row = _window_row(grid, int(a), int(b) - 1, frames, accepted, geometry, opts)
             if row is None:
                 continue
-            if row["coverage"] < opts.coverage_min:
-                report["windows_dropped"]["coverage"] += 1
+            if row.coverage < opts.coverage_min:
+                report.windows_dropped["coverage"] += 1
                 continue
-            report["windows"][row["kind"]] += 1
-            row["window_id"] = len(rows)
-            rows.append(row)
-    return pd.DataFrame(rows, columns=WINDOW_COLUMNS), report
+            report.windows[row.kind] += 1
+            rows.append(replace(row, window_id=len(rows)))
+    return pd.DataFrame([asdict(r) for r in rows], columns=WINDOW_COLUMNS), report
 
 
 def _window_row(
@@ -167,7 +197,7 @@ def _window_row(
     accepted: np.ndarray,
     geometry: RobotGeometry,
     opts: WindowOptions,
-) -> dict[str, Any] | None:
+) -> WindowRow | None:
     start_ns = int(grid["stamp_ns"].iloc[first])
     end_ns = int(grid["stamp_ns"].iloc[last])
     n_frames = int(np.searchsorted(frames, end_ns, "right") - np.searchsorted(frames, start_ns))
@@ -187,18 +217,19 @@ def _window_row(
         np.array([inverted]),
         geometry,
     )
-    return {
-        "start_ns": start_ns,
-        "end_ns": end_ns,
-        "kind": "nose_lift" if lifted else "flat",
-        "coverage": min(n_hits / n_frames, 1.0),
-        "x0": float(s0["x"]),
-        "y0": float(s0["y"]),
-        "yaw0": float(s0["yaw"]),
-        "vx0": float(s0["vx"]),
-        "vy0": float(s0["vy"]),
-        "yaw_rate0": float(s0["yaw_rate"]),
-        "pitch0": float(s0["pitch"]),
-        "wheel_left0": float(left[0]),
-        "wheel_right0": float(right[0]),
-    }
+    return WindowRow(
+        window_id=0,
+        start_ns=start_ns,
+        end_ns=end_ns,
+        kind="nose_lift" if lifted else "flat",
+        coverage=min(n_hits / n_frames, 1.0),
+        x0=float(s0["x"]),
+        y0=float(s0["y"]),
+        yaw0=float(s0["yaw"]),
+        vx0=float(s0["vx"]),
+        vy0=float(s0["vy"]),
+        yaw_rate0=float(s0["yaw_rate"]),
+        pitch0=float(s0["pitch"]),
+        wheel_left0=float(left[0]),
+        wheel_right0=float(right[0]),
+    )

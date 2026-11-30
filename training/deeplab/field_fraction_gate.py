@@ -3,6 +3,7 @@
 import argparse
 import json
 import random
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import NamedTuple, TypedDict
 
@@ -14,6 +15,66 @@ from auto_battlebot.segmentation.load_deeplabv3 import common_transforms, load_m
 
 FLOOR_CLASS = 1
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png"}
+
+Box = tuple[float, float, float, float]
+
+
+@dataclass(frozen=True)
+class FrameRow:
+    """One sampled frame: field coverage, field box, and the label boxes when read."""
+
+    path: str
+    mask_frac: float
+    bbox_frac: float
+    field_box: Box | None
+    boxes: list[Box] | None = None
+
+    def to_json(self) -> dict[str, str | float | Box | list[Box] | None]:
+        """The JSON record, with ``boxes`` only when labels were read."""
+        out: dict[str, str | float | Box | list[Box] | None] = {
+            "path": self.path,
+            "mask_frac": self.mask_frac,
+            "bbox_frac": self.bbox_frac,
+            "field_box": self.field_box,
+        }
+        if self.boxes is not None:
+            out["boxes"] = self.boxes
+        return out
+
+
+@dataclass(frozen=True)
+class CorpusStats:
+    mask_frac_median: float
+    mask_frac_p10: float
+    mask_frac_p90: float
+    bbox_frac_median: float
+    bbox_frac_p10: float
+    bbox_frac_p90: float
+    empty_mask_frames: int
+
+
+@dataclass(frozen=True)
+class CorpusSummary:
+    corpus: str
+    n: int
+    stats: CorpusStats | None = None
+
+    def to_json(self) -> dict[str, str | int | float]:
+        """The JSON record, flattening the stats when the corpus had frames."""
+        out: dict[str, str | int | float] = {"corpus": self.corpus, "n": self.n}
+        if self.stats is not None:
+            out.update(asdict(self.stats))
+        return out
+
+
+@dataclass(frozen=True)
+class TradeoffRow:
+    tensor: str
+    pixels: int
+    cropped: bool
+    zoom: float
+    padding: float
+    aspect: float | None
 
 
 def predict_field(
@@ -90,22 +151,22 @@ class MarginRow(TypedDict):
     n_labels: int
 
 
-def margin_retention(rows: list[dict[str, float]], margins: tuple[float, ...]) -> list[MarginRow]:
+def margin_retention(rows: list[FrameRow], margins: tuple[float, ...]) -> list[MarginRow]:
     """For each margin: share of labels surviving the crop, and the zoom the crop still buys."""
     out: list[MarginRow] = []
     for margin in margins:
         total = kept = whole = 0
         areas = []
         for row in rows:
-            box = row.get("field_box")
+            box = row.field_box
             if box is None:
                 continue
-            fx0, fy0, fx1, fy1 = box  # type: ignore[misc]
+            fx0, fy0, fx1, fy1 = box
             mx, my = (fx1 - fx0) * margin, (fy1 - fy0) * margin
             cx0, cy0 = max(fx0 - mx, 0.0), max(fy0 - my, 0.0)
             cx1, cy1 = min(fx1 + mx, 1.0), min(fy1 + my, 1.0)
             areas.append((cx1 - cx0) * (cy1 - cy0))
-            for bx0, by0, bx1, by1 in row.get("boxes", []):  # type: ignore[union-attr]
+            for bx0, by0, bx1, by1 in row.boxes or []:
                 iw = max(0.0, min(bx1, cx1) - max(bx0, cx0))
                 ih = max(0.0, min(by1, cy1) - max(by0, cy0))
                 visible = (iw * ih) / max((bx1 - bx0) * (by1 - by0), 1e-9)
@@ -138,31 +199,31 @@ def crop_dims(
 
 
 def tensor_tradeoff(
-    rows: list[dict[str, float]],
+    rows: list[FrameRow],
     tensors: list[tuple[int, int]],
     margin: float,
     src_w: float = 1280.0,
     src_h: float = 720.0,
-) -> list[dict[str, object]]:
+) -> list[TradeoffRow]:
     """Zoom and padding for each engine input shape, cropped and uncropped."""
     base = min(640.0 / src_h, 640.0 / src_w)
-    boxes = [r["field_box"] for r in rows if r.get("field_box")]
-    out: list[dict[str, object]] = []
+    boxes = [r.field_box for r in rows if r.field_box]
+    out: list[TradeoffRow] = []
     for th, tw in tensors:
         plain = min(th / src_h, tw / src_w)
         out.append(
-            {
-                "tensor": f"{th}x{tw}",
-                "pixels": th * tw,
-                "cropped": False,
-                "zoom": plain / base,
-                "padding": 1.0 - (round(src_w * plain) * round(src_h * plain)) / (tw * th),
-                "aspect": None,
-            }
+            TradeoffRow(
+                tensor=f"{th}x{tw}",
+                pixels=th * tw,
+                cropped=False,
+                zoom=plain / base,
+                padding=1.0 - (round(src_w * plain) * round(src_h * plain)) / (tw * th),
+                aspect=None,
+            )
         )
         zooms, pads, aspects = [], [], []
         for box in boxes:
-            cw, ch = crop_dims(box, margin, src_w, src_h)  # type: ignore[arg-type]
+            cw, ch = crop_dims(box, margin, src_w, src_h)
             scale = min(th / ch, tw / cw)
             zooms.append(scale / base)
             pads.append(1.0 - (round(cw * scale) * round(ch * scale)) / (tw * th))
@@ -170,14 +231,14 @@ def tensor_tradeoff(
         if not zooms:
             continue
         out.append(
-            {
-                "tensor": f"{th}x{tw}",
-                "pixels": th * tw,
-                "cropped": True,
-                "zoom": float(np.median(zooms)),
-                "padding": float(np.median(pads)),
-                "aspect": float(np.median(aspects)),
-            }
+            TradeoffRow(
+                tensor=f"{th}x{tw}",
+                pixels=th * tw,
+                cropped=True,
+                zoom=float(np.median(zooms)),
+                padding=float(np.median(pads)),
+                aspect=float(np.median(aspects)),
+            )
         )
     return out
 
@@ -189,22 +250,21 @@ def sample_images(root: Path, n: int, rng: random.Random) -> list[Path]:
     return rng.sample(files, n)
 
 
-def summarize(name: str, rows: list[dict[str, float]]) -> dict[str, object]:
+def summarize(name: str, rows: list[FrameRow]) -> CorpusSummary:
     if not rows:
-        return {"corpus": name, "n": 0}
-    mask = np.array([r["mask_frac"] for r in rows])
-    bbox = np.array([r["bbox_frac"] for r in rows])
-    return {
-        "corpus": name,
-        "n": len(rows),
-        "mask_frac_median": float(np.median(mask)),
-        "mask_frac_p10": float(np.percentile(mask, 10)),
-        "mask_frac_p90": float(np.percentile(mask, 90)),
-        "bbox_frac_median": float(np.median(bbox)),
-        "bbox_frac_p10": float(np.percentile(bbox, 10)),
-        "bbox_frac_p90": float(np.percentile(bbox, 90)),
-        "empty_mask_frames": int((mask == 0).sum()),
-    }
+        return CorpusSummary(name, 0)
+    mask = np.array([r.mask_frac for r in rows])
+    bbox = np.array([r.bbox_frac for r in rows])
+    stats = CorpusStats(
+        mask_frac_median=float(np.median(mask)),
+        mask_frac_p10=float(np.percentile(mask, 10)),
+        mask_frac_p90=float(np.percentile(mask, 90)),
+        bbox_frac_median=float(np.median(bbox)),
+        bbox_frac_p10=float(np.percentile(bbox, 10)),
+        bbox_frac_p90=float(np.percentile(bbox, 90)),
+        empty_mask_frames=int((mask == 0).sum()),
+    )
+    return CorpusSummary(name, len(rows), stats)
 
 
 def run_corpus(
@@ -216,31 +276,25 @@ def run_corpus(
     image_size: int,
     pad_size: int,
     with_labels: bool = False,
-) -> tuple[dict[str, object], list[dict[str, float]]]:
-    rows: list[dict[str, float]] = []
+) -> tuple[CorpusSummary, list[FrameRow]]:
+    rows: list[FrameRow] = []
     for i, path in enumerate(images):
         frame = cv2.imread(str(path))
         if frame is None:
             continue
         mask = predict_field(model, frame, transform, device, image_size, pad_size)
         mask_frac, bbox_frac, _ = measure(mask)
-        row: dict[str, object] = {
-            "path": str(path),
-            "mask_frac": mask_frac,
-            "bbox_frac": bbox_frac,
-            "field_box": field_box(mask),
-        }
+        boxes = None
         if with_labels:
-            label = path.parent.parent / "labels" / f"{path.stem}.txt"
-            row["boxes"] = read_boxes(label)
-        rows.append(row)  # type: ignore[arg-type]
+            boxes = read_boxes(path.parent.parent / "labels" / f"{path.stem}.txt")
+        rows.append(FrameRow(str(path), mask_frac, bbox_frac, field_box(mask), boxes))
         if (i + 1) % 50 == 0:
             print(f"  {name}: {i + 1}/{len(images)}", flush=True)
     return summarize(name, rows), rows
 
 
 def report_crop_tradeoffs(
-    per_frame: dict[str, list[dict[str, float]]],
+    per_frame: dict[str, list[FrameRow]],
     margins: tuple[float, ...],
     tensor_specs: list[str],
 ) -> None:
@@ -262,11 +316,10 @@ def report_crop_tradeoffs(
     for name, rows in corpora:
         print(f"\n{name}: what the crop is worth once letterboxed into a real engine input")
         print(f"  {'tensor':>9} {'px':>9} {'zoom vs A':>10} {'padding':>9}  source")
-        for r in tensor_tradeoff(rows, tensors, margin=0.20):
-            label = "field crop" if r["cropped"] else "no crop"
+        for t in tensor_tradeoff(rows, tensors, margin=0.20):
+            label = "field crop" if t.cropped else "no crop"
             print(
-                f"  {r['tensor']:>9} {r['pixels']:>9,} {r['zoom']:>9.2f}x "
-                f"{r['padding'] * 100:>8.1f}%  {label}"
+                f"  {t.tensor:>9} {t.pixels:>9,} {t.zoom:>9.2f}x {t.padding * 100:>8.1f}%  {label}"
             )
 
 
@@ -306,8 +359,8 @@ def main() -> None:
     transform = common_transforms(pad_size=cfg.pad_size)
     rng = random.Random(args.seed)
 
-    results = []
-    per_frame: dict[str, list[dict[str, float]]] = {}
+    results: list[CorpusSummary] = []
+    per_frame: dict[str, list[FrameRow]] = {}
 
     train_images = sample_images(args.train_images, args.sample, rng)
     summary, rows = run_corpus(
@@ -333,20 +386,25 @@ def main() -> None:
 
     print(f"\n{'corpus':<52} {'n':>5} {'mask%':>8} {'bbox%':>8} {'bbox p10-p90':>16}")
     for r in results:
-        if not r.get("n"):
+        s = r.stats
+        if s is None:
             continue
         print(
-            f"{str(r['corpus']):<52} {r['n']:>5} "
-            f"{float(r['mask_frac_median']) * 100:>7.1f}% "
-            f"{float(r['bbox_frac_median']) * 100:>7.1f}% "
-            f"{float(r['bbox_frac_p10']) * 100:>6.1f}-{float(r['bbox_frac_p90']) * 100:<.1f}%"
+            f"{r.corpus:<52} {r.n:>5} "
+            f"{s.mask_frac_median * 100:>7.1f}% "
+            f"{s.bbox_frac_median * 100:>7.1f}% "
+            f"{s.bbox_frac_p10 * 100:>6.1f}-{s.bbox_frac_p90 * 100:<.1f}%"
         )
 
     if args.labels:
         report_crop_tradeoffs(per_frame, tuple(args.margins), args.tensors)
 
     if args.output:
-        args.output.write_text(json.dumps({"summary": results, "frames": per_frame}, indent=2))
+        report = {
+            "summary": [r.to_json() for r in results],
+            "frames": {k: [row.to_json() for row in v] for k, v in per_frame.items()},
+        }
+        args.output.write_text(json.dumps(report, indent=2))
         print(f"\nwrote {args.output}")
 
 

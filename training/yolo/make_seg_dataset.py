@@ -6,18 +6,24 @@ from __future__ import annotations
 import argparse
 import shutil
 from collections import defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TypeAlias
 
 import cv2
 import numpy as np
 import yaml
 from shapely.errors import GEOSException
 from shapely.geometry import GeometryCollection, LineString, MultiPolygon, Polygon
+from shapely.geometry.base import BaseGeometry
 from shapely.ops import nearest_points, unary_union
 
+from auto_battlebot.json_types import ParsedTable, ParsedValue, as_dict, to_float, to_int
+
 HIERARCHY_PARENT = 3
+ConfigChoice: TypeAlias = "ParsedValue | Path"
+
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".webp"}
 
 
@@ -91,22 +97,24 @@ def load_dataset_yaml(dataset_root: Path) -> dict:
     raise FileNotFoundError(f"No data.yaml/data.yml found in {dataset_root}")
 
 
-def load_runtime_config(config_path: Path | None) -> dict[str, Any]:
+def load_runtime_config(config_path: Path | None) -> ParsedTable:
     if config_path is None:
         return {}
     with config_path.open("r", encoding="utf-8") as f:
         config = yaml.safe_load(f) or {}
     if not isinstance(config, dict):
         raise ValueError("Config root must be a YAML mapping/object")
-    return config
+    return as_dict(config, "config")
 
 
-def config_get(config: dict[str, Any], key: str, default: Any) -> Any:
+def config_get(config: ParsedTable, key: str, default: ParsedValue) -> ParsedValue:
     value = config.get(key, default)
     return default if value is None else value
 
 
-def choose_arg_or_config(cli_value: Any, cfg_value: Any, default: Any) -> Any:
+def choose_arg_or_config(
+    cli_value: ConfigChoice, cfg_value: ConfigChoice, default: ConfigChoice
+) -> ConfigChoice:
     if cli_value is not None:
         return cli_value
     if cfg_value is not None:
@@ -114,12 +122,31 @@ def choose_arg_or_config(cli_value: Any, cfg_value: Any, default: Any) -> Any:
     return default
 
 
+def choice_str(value: ConfigChoice, where: str) -> str:
+    """The chosen value as a str, or SystemExit."""
+    if not isinstance(value, (str, Path)):
+        raise SystemExit(f"Config field '{where}' must be a string")
+    return str(value)
+
+
+def choice_path(value: ConfigChoice, where: str) -> Path:
+    """The chosen value as a Path, or SystemExit."""
+    return Path(choice_str(value, where))
+
+
+def choice_number(value: ConfigChoice, where: str) -> ParsedValue:
+    """The chosen value as a parsed scalar, or SystemExit for a Path."""
+    if isinstance(value, Path):
+        raise SystemExit(f"Config field '{where}' must be a number")
+    return value
+
+
 def normalize_label(label: str) -> str:
     return label.strip().lower().replace("-", " ").replace("_", " ")
 
 
 def parse_merged_class_rules(
-    mode_cfg: dict[str, Any],
+    mode_cfg: ParsedTable,
 ) -> tuple[list[str], dict[str, str], str | None]:
     output_names = mode_cfg.get("output_names")
     if not isinstance(output_names, list) or not output_names:
@@ -179,7 +206,7 @@ def find_yolo_datasets(search_dir: Path) -> list[Path]:
     return sorted(datasets)
 
 
-def normalize_names(names_value: object) -> list[str]:
+def normalize_names(names_value: ParsedValue) -> list[str]:
     if isinstance(names_value, list):
         return [str(n) for n in names_value]
 
@@ -294,7 +321,7 @@ def as_valid_polygons(points: list[tuple[float, float]]) -> list[Polygon]:
     return []
 
 
-def repair_geometry(geometry: object) -> object:
+def repair_geometry(geometry: BaseGeometry | None) -> BaseGeometry | None:
     if geometry is None:
         return None
     try:
@@ -307,7 +334,7 @@ def repair_geometry(geometry: object) -> object:
         return None
 
 
-def robust_unary_union(polygons: list[Polygon]) -> object:
+def robust_unary_union(polygons: list[Polygon]) -> BaseGeometry:
     if not polygons:
         return GeometryCollection()
     try:
@@ -325,7 +352,7 @@ def robust_unary_union(polygons: list[Polygon]) -> object:
         return unary_union(repaired)
 
 
-def robust_difference(floor_geom: object, obstacle_geom: object) -> object:
+def robust_difference(floor_geom: BaseGeometry, obstacle_geom: BaseGeometry) -> BaseGeometry:
     try:
         return floor_geom.difference(obstacle_geom)
     except GEOSException:
@@ -342,7 +369,7 @@ def robust_difference(floor_geom: object, obstacle_geom: object) -> object:
         obstacle_polys = explode_to_polygons(fixed_obstacles)
         result_pieces: list[Polygon] = []
         for floor_poly in explode_to_polygons(fixed_floor):
-            piece: object = floor_poly
+            piece: BaseGeometry = floor_poly
             for obs_poly in obstacle_polys:
                 try:
                     piece = piece.difference(obs_poly)
@@ -372,7 +399,7 @@ def _build_hole_cut_buffers(polygon: Polygon, epsilon: float) -> list[Polygon]:
     return cutters
 
 
-def _collect_split_pieces(split_geom: object, min_area: float) -> list[Polygon]:
+def _collect_split_pieces(split_geom: BaseGeometry, min_area: float) -> list[Polygon]:
     pieces: list[Polygon] = []
     for piece in explode_to_polygons(split_geom):
         if piece.is_empty:
@@ -411,7 +438,7 @@ def decompose_polygon_without_holes(
     return _collect_split_pieces(split_geom, min_area)
 
 
-def normalize_result_polygons(result: object, min_area: float) -> list[Polygon]:
+def normalize_result_polygons(result: BaseGeometry | None, min_area: float) -> list[Polygon]:
     normalized: list[Polygon] = []
     for poly in explode_to_polygons(result):
         if poly.is_empty:
@@ -445,7 +472,7 @@ def gather_polygons(
     return floor_polys, obstacle_polys
 
 
-def explode_to_polygons(geometry: object) -> list[Polygon]:
+def explode_to_polygons(geometry: BaseGeometry | None) -> list[Polygon]:
     if geometry is None:
         return []
     if isinstance(geometry, Polygon):
@@ -554,8 +581,8 @@ def _contour_to_ring(contour: np.ndarray, max_idx: int) -> list[tuple[float, flo
 
 
 def _collect_contour_holes(
-    contours: Any,
-    hierarchy_data: Any,
+    contours: Sequence[np.ndarray],
+    hierarchy_data: np.ndarray,
     parent_idx: int,
     max_idx: int,
 ) -> list[list[tuple[float, float]]]:
@@ -753,7 +780,7 @@ class RunStats:
 
 
 def _resolve_floor_only_options(
-    args: argparse.Namespace, config: dict[str, Any], modes_cfg: dict[str, Any]
+    args: argparse.Namespace, config: ParsedTable, modes_cfg: ParsedTable
 ) -> tuple[list[str], str]:
     floor_cfg = modes_cfg.get("floor_only", {})
     if not isinstance(floor_cfg, dict):
@@ -764,11 +791,11 @@ def _resolve_floor_only_options(
         "floor",
     )
     output_names = [str(floor_cfg.get("output_class_name", "floor"))]
-    return output_names, floor_class_name
+    return output_names, choice_str(floor_class_name, "floor_class_name")
 
 
 def _resolve_merged_options(
-    modes_cfg: dict[str, Any],
+    modes_cfg: ParsedTable,
 ) -> tuple[list[str], dict[str, str], dict[str, int], str | None]:
     merged_cfg = modes_cfg.get("merged_classes", {})
     if not isinstance(merged_cfg, dict):
@@ -778,7 +805,7 @@ def _resolve_merged_options(
     return output_names, alias_to_output_name, output_name_to_id, remaining_to_group
 
 
-def resolve_options(args: argparse.Namespace, config: dict[str, Any]) -> Options:
+def resolve_options(args: argparse.Namespace, config: ParsedTable) -> Options:
     mode = choose_arg_or_config(args.mode, config.get("mode"), "floor_only")
     if mode not in {"floor_only", "merged_classes"}:
         raise SystemExit(f"Unsupported mode '{mode}'. Expected floor_only or merged_classes")
@@ -790,9 +817,25 @@ def resolve_options(args: argparse.Namespace, config: dict[str, Any]) -> Options
 
     overwrite = bool(choose_arg_or_config(args.overwrite, config.get("overwrite"), False))
     copy_empty = bool(choose_arg_or_config(args.copy_empty, config.get("copy_empty"), False))
-    min_area = float(choose_arg_or_config(args.min_area, config.get("min_area"), 1e-5))
-    max_polygons = int(choose_arg_or_config(args.max_polygons, config.get("max_polygons"), 5))
-    mask_size = int(choose_arg_or_config(args.mask_size, config.get("mask_size"), 2048))
+    min_area = to_float(
+        choice_number(
+            choose_arg_or_config(args.min_area, config.get("min_area"), 1e-5), "min_area"
+        ),
+        "min_area",
+    )
+    max_polygons = to_int(
+        choice_number(
+            choose_arg_or_config(args.max_polygons, config.get("max_polygons"), 5),
+            "max_polygons",
+        ),
+        "max_polygons",
+    )
+    mask_size = to_int(
+        choice_number(
+            choose_arg_or_config(args.mask_size, config.get("mask_size"), 2048), "mask_size"
+        ),
+        "mask_size",
+    )
 
     modes_cfg = config_get(config, "modes", {})
     if not isinstance(modes_cfg, dict):
@@ -811,9 +854,9 @@ def resolve_options(args: argparse.Namespace, config: dict[str, Any]) -> Options
         )
 
     return Options(
-        mode=mode,
-        input_dir=Path(input_dir_raw),
-        output_dir=Path(output_dir_raw),
+        mode=choice_str(mode, "mode"),
+        input_dir=choice_path(input_dir_raw, "input_dir"),
+        output_dir=choice_path(output_dir_raw, "output_dir"),
         overwrite=overwrite,
         copy_empty=copy_empty,
         min_area=min_area,

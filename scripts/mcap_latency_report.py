@@ -9,10 +9,11 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import numpy as np
 
+from auto_battlebot.json_types import to_float
 from auto_battlebot.recording.mcap_io import (
     DIAGNOSTICS_TOPIC,
     decode_diagnostic_array,
@@ -96,12 +97,12 @@ def extract_latency_samples(path: Path, include_field_init: bool = False) -> Lat
 
             if "elapsed_ms" in values:
                 stage_t_ns[stage].append(t_ns)
-                stage_ms[stage].append(float(values["elapsed_ms"]))
+                stage_ms[stage].append(to_float(values["elapsed_ms"]))
             elif hw_id == RUNNER_HW_ID and name == PIPELINE_NAME and "latency_ms" in values:
                 stage_t_ns[PIPELINE_STAGE].append(t_ns)
-                stage_ms[PIPELINE_STAGE].append(float(values["latency_ms"]))
+                stage_ms[PIPELINE_STAGE].append(to_float(values["latency_ms"]))
             elif hw_id == RUNNER_HW_ID and "rate" in values:
-                rate_hz.append(float(values["rate"]))
+                rate_hz.append(to_float(values["rate"]))
                 rate_t_ns.append(t_ns)
 
     if first_ns is None or last_ns is None or not stage_ms:
@@ -290,7 +291,9 @@ def plot_end_to_end_latency(ax_time: Axes, samples: LatencySamples) -> None:
     ax_time.grid(True, alpha=0.3)
 
 
-def plot_stage_distributions(ax_box: Any, samples: LatencySamples, stats: list[StageStats]) -> None:
+def plot_stage_distributions(
+    ax_box: Axes, samples: LatencySamples, stats: list[StageStats]
+) -> None:
     box_stats = [s for s in stats if s.stage != PIPELINE_STAGE]
     box_stats.reverse()
     if box_stats:

@@ -1,12 +1,20 @@
 """Robot instances are compared by identity: they wrap live Blender handles."""
 
-from types import SimpleNamespace
-from typing import Any
+from __future__ import annotations
+
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from typing import TYPE_CHECKING, TypeVar
 
 import numpy as np
 
+if TYPE_CHECKING:
+    from synthgen.robots import RobotInstance
 
-def make_robot(robots: Any) -> Any:
+_Point = TypeVar("_Point")
+
+
+def make_robot(robots: ModuleType) -> RobotInstance:
     return robots.RobotInstance(
         name="bot",
         instance_id=1,
@@ -38,10 +46,10 @@ class FakeWorld:
     def __init__(self, tag: str) -> None:
         self.tag = tag
 
-    def copy(self) -> "FakeWorld":
+    def copy(self) -> FakeWorld:
         return FakeWorld(self.tag)
 
-    def __matmul__(self, point: Any) -> Any:
+    def __matmul__(self, point: _Point) -> _Point:
         return point
 
 
@@ -60,11 +68,11 @@ class FakeMesh:
         return self._world
 
     @matrix_world.setter
-    def matrix_world(self, value: Any) -> None:
+    def matrix_world(self, value: FakeWorld) -> None:
         self.events.append("write_world")
 
     @property
-    def matrix_local(self) -> Any:
+    def matrix_local(self) -> FakeWorld | None:
         return None
 
     @matrix_local.setter
@@ -72,7 +80,7 @@ class FakeMesh:
         self.events.append(f"write_local:{value.tag}")
 
 
-def import_with_fakes(blender_stubs: SimpleNamespace, tmp_path: Any) -> list[str]:
+def import_with_fakes(blender_stubs: SimpleNamespace, tmp_path: Path) -> list[str]:
     from synthgen import robots
 
     events: list[str] = []
@@ -93,7 +101,7 @@ def import_with_fakes(blender_stubs: SimpleNamespace, tmp_path: Any) -> list[str
 
 
 def test_gltf_import_updates_the_view_layer_before_capturing_world_matrices(
-    blender_stubs: SimpleNamespace, tmp_path: Any
+    blender_stubs: SimpleNamespace, tmp_path: Path
 ) -> None:
     events = import_with_fakes(blender_stubs, tmp_path)
 
@@ -102,7 +110,7 @@ def test_gltf_import_updates_the_view_layer_before_capturing_world_matrices(
 
 
 def test_gltf_import_pins_parts_through_matrix_local_not_matrix_world(
-    blender_stubs: SimpleNamespace, tmp_path: Any
+    blender_stubs: SimpleNamespace, tmp_path: Path
 ) -> None:
     events = import_with_fakes(blender_stubs, tmp_path)
 

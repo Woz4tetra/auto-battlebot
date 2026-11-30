@@ -25,7 +25,7 @@ from auto_battlebot.kinematic_sim.protocol import (
     recv_all,
     unpack_request,
 )
-from auto_battlebot.rl.envs.warp_nav import HOUSE_RADIUS_M
+from auto_battlebot.rl.envs.warp_nav import HOUSE_RADIUS_M, Scenario
 from auto_battlebot.rl.lockstep_world import LockstepWorld
 from auto_battlebot.rl.torch_plant import saturate
 
@@ -77,7 +77,7 @@ class RlEvalServer(KinematicServer):
         )
         conn, _ = srv.accept()
         configure_socket(conn)
-        world = LockstepWorld(self.scenario)
+        world = LockstepWorld(Scenario.from_json(self.scenario))
         from auto_battlebot.kinematic_sim.kinematic_sim_server import Perception
 
         perception = Perception(self._cfg)

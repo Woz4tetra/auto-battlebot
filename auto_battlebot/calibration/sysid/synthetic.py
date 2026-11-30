@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import NamedTuple
 
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -20,6 +20,8 @@ from auto_battlebot.control.firmware_mixer import (
     motor_to_plant,
 )
 from auto_battlebot.control.plant import Plant, PlantParams, PlantState
+from auto_battlebot.json_types import JsonObject, as_int
+from auto_battlebot.perception.tag_pose_smoother import TagMount
 from auto_battlebot.recording import mcap_write
 from auto_battlebot.recording.sysid_io import ROBOT_TAGS_TOPIC
 
@@ -64,12 +66,12 @@ def camera_pose() -> np.ndarray:
     return t
 
 
-HostStampedTelemetryRow = dict[str, Any]
+HostStampedTelemetryRow = JsonObject
 
 
 class TagFrame(NamedTuple):
     log_ns: int
-    payload: dict[str, Any]
+    payload: JsonObject
 
 
 class TruthRow(NamedTuple):
@@ -153,8 +155,8 @@ class _Driver:
 
 
 def _tag_payload(
-    stamp_ns: int, t_field_body: np.ndarray, mount: Any, rng: np.random.Generator
-) -> dict[str, Any] | None:
+    stamp_ns: int, t_field_body: np.ndarray, mount: TagMount, rng: np.random.Generator
+) -> JsonObject | None:
     t_cam_tag = np.linalg.inv(camera_pose()) @ t_field_body @ mount.t_body_tag
     r, t = t_cam_tag[:3, :3], t_cam_tag[:3, 3]
     s = TAG_SIZE_M / 2.0
@@ -167,7 +169,7 @@ def _tag_payload(
     return {
         "image_stamp_ns": stamp_ns,
         "frame_id": "camera",
-        "camera": CAMERA,
+        "camera": dict(CAMERA),
         "tag_size_m": TAG_SIZE_M,
         "roi": None,
         "detections": [
@@ -285,7 +287,7 @@ def simulate_session(
                         {
                             "image_stamp_ns": stamp,
                             "frame_id": "camera",
-                            "camera": CAMERA,
+                            "camera": dict(CAMERA),
                             "tag_size_m": TAG_SIZE_M,
                             "roi": None,
                             "detections": [],
@@ -313,18 +315,18 @@ def write_mcap(session: Session, path: Path | str, profile_name: str) -> Path:
     path = Path(path)
     cam = camera_pose()
     with mcap_write.McapWriter(path, active_profile=profile_name, allow_overwrite=True) as writer:
-        events: list[tuple[int, int, Any]] = []
+        events: list[tuple[int, int, JsonObject | None]] = []
         for row in session.telemetry:
-            events.append((row["host_receive_ns"], 0, row))
-        for log_ns, payload in session.frames:
-            events.append((log_ns, 1, payload))
+            events.append((as_int(row["host_receive_ns"]), 0, row))
+        for frame in session.frames:
+            events.append((frame.log_ns, 1, frame.payload))
         for k in range(0, len(session.frames), 30):
             events.append((session.frames[k][0], 2, None))
         events.sort(key=lambda e: (e[0], e[1]))
         for log_ns, kind, payload in events:
-            if kind == 0:
+            if kind == 0 and payload is not None:
                 writer.log_json(ESPNOW_TELEMETRY_TOPIC, payload, log_ns)
-            elif kind == 1:
+            elif kind == 1 and payload is not None:
                 writer.log_json(ROBOT_TAGS_TOPIC, payload, log_ns)
             else:
                 writer.log(

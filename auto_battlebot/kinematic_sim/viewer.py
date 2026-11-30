@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Protocol
 
 import cv2
 import numpy as np
 
-from auto_battlebot.kinematic_sim.plants.base import Pose, footprint_center
+from auto_battlebot.kinematic_sim.config.kinematic import KinematicSimConfig, ObstacleConfig
+from auto_battlebot.kinematic_sim.plants.base import PlantInterface, Pose, footprint_center
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -55,8 +57,16 @@ class SpriteSet:
         return self._sprites.get(name)
 
 
+class _ViewerOpponent(Protocol):
+    dragged: bool
+
+    def pose(self) -> Pose: ...
+
+    def place(self, x: float, y: float) -> None: ...
+
+
 class Viewer:
-    def __init__(self, cfg: Any, obstacles: list[Any]) -> None:
+    def __init__(self, cfg: KinematicSimConfig, obstacles: list[ObstacleConfig]) -> None:
         self._cfg = cfg
         self._obstacles = obstacles
         self._size = int(cfg.viewer.window_px)
@@ -67,7 +77,7 @@ class Viewer:
         self._background = self._load_background(cfg.viewer.background)
         self._window = "auto-battlebot sim"
         self._drag_index: int | None = None
-        self._opponents: list[Any] = []
+        self._opponents: Sequence[_ViewerOpponent] = []
         self._window_open = False
 
     def _to_px(self, x: float, y: float) -> tuple[int, int]:
@@ -156,7 +166,7 @@ class Viewer:
             patch[:, :, :3].astype(np.float32) * alpha + region * (1.0 - alpha)
         ).astype(np.uint8)
 
-    def _draw_collision(self, canvas: np.ndarray, plant: Any) -> None:
+    def _draw_collision(self, canvas: np.ndarray, plant: PlantInterface) -> None:
         """Draw what the plant actually collides with over the sprites."""
         polygons = [
             np.column_stack(
@@ -172,7 +182,7 @@ class Viewer:
         cv2.polylines(canvas, polygons, True, COLLISION_BGR, 1, cv2.LINE_AA)
 
     def _draw_overlays(
-        self, canvas: np.ndarray, plant: Any, tick: int, sim_time: float, command: tuple
+        self, canvas: np.ndarray, plant: PlantInterface, tick: int, sim_time: float, command: tuple
     ) -> None:
         x, y, yaw = plant.pose()
         origin = self._to_px(x, y)
@@ -220,7 +230,7 @@ class Viewer:
                 cv2.LINE_AA,
             )
 
-    def _on_mouse(self, event: int, px: int, py: int, _flags: int, _param: Any) -> None:
+    def _on_mouse(self, event: int, px: int, py: int, _flags: int, _param: None) -> None:
         if event == cv2.EVENT_LBUTTONDOWN:
             wx, wy = self._to_world(px, py)
             for i, opponent in enumerate(self._opponents):
@@ -243,7 +253,9 @@ class Viewer:
             return "mrs_buff_mk2"
         return str(opponents[min(index, len(opponents) - 1)].sprite)
 
-    def compose_world(self, plant: Any, opponents: list[Any]) -> np.ndarray:
+    def compose_world(
+        self, plant: PlantInterface, opponents: Sequence[_ViewerOpponent]
+    ) -> np.ndarray:
         """Top-down arena: floor, hazards, robots. No HUD."""
         canvas: np.ndarray = self._background.copy()
         self._draw_obstacles(canvas, inflate=self._cfg.our_robot.radius)
@@ -269,7 +281,12 @@ class Viewer:
         return float(1.0 / self._px_per_m)
 
     def compose(
-        self, plant: Any, opponents: list[Any], tick: int, sim_time: float, command: tuple
+        self,
+        plant: PlantInterface,
+        opponents: Sequence[_ViewerOpponent],
+        tick: int,
+        sim_time: float,
+        command: tuple,
     ) -> np.ndarray:
         """Build one frame. Pure: no window, no waiting, so it can be unit-tested headless."""
         canvas = self.compose_world(plant, opponents)
@@ -278,7 +295,12 @@ class Viewer:
         return canvas
 
     def render(
-        self, plant: Any, opponents: list[Any], tick: int, sim_time: float, command: tuple
+        self,
+        plant: PlantInterface,
+        opponents: Sequence[_ViewerOpponent],
+        tick: int,
+        sim_time: float,
+        command: tuple,
     ) -> None:
         self._opponents = opponents
         if tick % max(1, self._cfg.viewer.render_every) != 0:

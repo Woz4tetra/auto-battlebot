@@ -32,7 +32,7 @@ def test_running_out_of_jpegs_names_the_frame_index() -> None:
 def test_decoder_is_closed_when_the_merge_aborts(monkeypatch: pytest.MonkeyPatch) -> None:
     closed: list[bool] = []
 
-    def fake_jpegs(*_args: object, **_kwargs: object) -> Iterator[bytes]:
+    def fake_jpegs(*_args: Path | str | float, **_kwargs: str) -> Iterator[bytes]:
         try:
             yield b"frame"
         finally:

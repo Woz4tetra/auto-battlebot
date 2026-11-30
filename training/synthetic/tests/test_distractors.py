@@ -1,11 +1,16 @@
 """Distractor instances are compared by identity: they wrap live Blender handles."""
 
-from types import SimpleNamespace
-from typing import Any
+from __future__ import annotations
+
+from types import ModuleType, SimpleNamespace
+from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
 
+if TYPE_CHECKING:
+    from synthgen.distractors import DistractorInstance
 
-def make_instance(distractors: Any, parent: Any) -> Any:
+
+def make_instance(distractors: ModuleType, parent: str) -> DistractorInstance:
     return distractors.DistractorInstance(
         parent=parent, meshes=[], native_size=1.0, source_kind="cad"
     )
@@ -24,7 +29,7 @@ def test_instance_identity_semantics(blender_stubs: SimpleNamespace) -> None:
     assert pool[0] is first
 
 
-def make_vertex_colored_object(color_attributes: list, tree: Any) -> Any:
+def make_vertex_colored_object(color_attributes: list, tree: SimpleNamespace) -> SimpleNamespace:
     slot = SimpleNamespace(material=SimpleNamespace(use_nodes=True, node_tree=tree))
     return SimpleNamespace(
         name="blob",
@@ -59,9 +64,9 @@ def test_mesh_without_vertex_colors_keeps_its_material(blender_stubs: SimpleName
 
 
 class FakeNodes(list):
-    def __init__(self, nodes: list, created: Any) -> None:
+    def __init__(self, nodes: list, created: SimpleNamespace | None) -> None:
         super().__init__(nodes)
         self.created = created
 
-    def new(self, _kind: str) -> Any:
+    def new(self, _kind: str) -> SimpleNamespace | None:
         return self.created

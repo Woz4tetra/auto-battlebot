@@ -5,16 +5,20 @@ from __future__ import annotations
 import json
 import math
 import struct
+from collections.abc import Mapping
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from types import TracebackType
+from typing import Callable, Protocol, Sequence
 
 import foxglove
 import foxglove.channels as fg_channels
 import foxglove.messages as fg
 import numpy as np
 from foxglove.mcap import MCAPCompression, MCAPWriteOptions
+from foxglove.messages import FoxgloveMessage
 
+from auto_battlebot.json_types import JsonScalar, JsonValue
 from auto_battlebot.recording import mcap_io
 
 _NS = 1_000_000_000
@@ -73,7 +77,7 @@ _COMPRESSION = {
 }
 
 
-def chunk_compression(compression: Compression) -> Any:
+def chunk_compression(compression: Compression) -> MCAPCompression | None:
     """Writer option for a chunk compression."""
     return _COMPRESSION[compression]
 
@@ -367,7 +371,7 @@ def log_message(entry: mcap_io.LogMessage) -> fg.Log:
     )
 
 
-def json_number(value: Any) -> Any:
+def json_number(value: JsonScalar | np.integer | np.floating) -> JsonScalar:
     """JSON-safe scalar: NaN and infinities become null, numpy scalars become Python ones."""
     if isinstance(value, (np.integer,)):
         return int(value)
@@ -377,7 +381,13 @@ def json_number(value: Any) -> Any:
     return value
 
 
-_PROTOBUF_CHANNEL_CLASSES: dict[str, Callable[..., Any]] = {
+class _Channel(Protocol):
+    @property
+    def log(self) -> Callable[..., None]: ...
+    def close(self) -> None: ...
+
+
+_PROTOBUF_CHANNEL_CLASSES: dict[str, Callable[..., _Channel]] = {
     "foxglove.CompressedImage": fg_channels.CompressedImageChannel,
     "foxglove.CompressedVideo": fg_channels.CompressedVideoChannel,
     "foxglove.CameraCalibration": fg_channels.CameraCalibrationChannel,
@@ -427,26 +437,31 @@ class McapWriter:
             self._writer.write_metadata("auto_battlebot", {"active_profile": active_profile})
         for name, values in (metadata or {}).items():
             self._writer.write_metadata(name, dict(values))
-        self._channels: dict[str, Any] = {}
+        self._channels: dict[str, _Channel] = {}
         self._closed = False
 
     def __enter__(self) -> McapWriter:
         return self
 
-    def __exit__(self, *exc: object) -> None:
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
         self.close()
 
     def write_metadata(self, name: str, values: dict[str, str]) -> None:
         self._writer.write_metadata(name, dict(values))
 
-    def protobuf_channel(self, topic: str, schema_name: str) -> Any:
+    def protobuf_channel(self, topic: str, schema_name: str) -> _Channel:
         channel = self._channels.get(topic)
         if channel is None:
             channel = _PROTOBUF_CHANNEL_CLASSES[schema_name](topic, context=self._context)
             self._channels[topic] = channel
         return channel
 
-    def json_channel(self, topic: str, schema_name: str, json_schema: str) -> Any:
+    def json_channel(self, topic: str, schema_name: str, json_schema: str) -> _Channel:
         channel = self._channels.get(topic)
         if channel is None:
             channel = foxglove.Channel(
@@ -467,7 +482,7 @@ class McapWriter:
         schema_name: str | None,
         schema_encoding: str | None,
         schema_data: bytes | None,
-    ) -> Any:
+    ) -> _Channel:
         """A channel that takes already-encoded bytes, for copying messages between files."""
         channel = self._channels.get(topic)
         if channel is None:
@@ -497,7 +512,7 @@ class McapWriter:
             bytes(data), log_time=int(log_time_ns)
         )
 
-    def log(self, topic: str, message: Any, log_time_ns: int) -> None:
+    def log(self, topic: str, message: FoxgloveMessage, log_time_ns: int) -> None:
         """Log a Foxglove message object on ``topic``."""
         schema_name = _MESSAGE_SCHEMA_NAMES[type(message)]
         self.protobuf_channel(topic, schema_name).log(message, log_time=int(log_time_ns))
@@ -505,7 +520,7 @@ class McapWriter:
     def log_json(
         self,
         topic: str,
-        payload: dict[str, Any] | bytes | str,
+        payload: Mapping[str, JsonValue] | bytes | str,
         log_time_ns: int,
         schema: tuple[str, str] | None = None,
     ) -> None:
@@ -519,7 +534,9 @@ class McapWriter:
             payload = json.dumps(payload, separators=(",", ":")).encode("utf-8")
         channel.log(payload, log_time=int(log_time_ns))
 
-    def log_diagnostics(self, module: str, sections: dict[str, Any], log_time_ns: int) -> None:
+    def log_diagnostics(
+        self, module: str, sections: Mapping[str, JsonValue], log_time_ns: int
+    ) -> None:
         self.log_json(
             f"{mcap_io.DIAGNOSTICS_TOPIC_PREFIX}{module}",
             sections,

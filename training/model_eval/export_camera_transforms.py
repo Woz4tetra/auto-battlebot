@@ -6,13 +6,14 @@ from __future__ import annotations
 import argparse
 import json
 from bisect import bisect_right
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import yaml
 from scipy.spatial.transform import Rotation, Slerp
 
+from auto_battlebot.json_types import JsonObject
 from auto_battlebot.recording.mcap_io import (
     decode_camera_info,
     decode_image_stamp_ns,
@@ -36,7 +37,7 @@ CAMERA_WORLD_FRAME = "camera_world"
 MAX_INTERP_GAP_FRAMES = 8
 
 
-def decompose(matrix: np.ndarray) -> dict[str, Any]:
+def decompose(matrix: np.ndarray) -> JsonObject:
     """Split a 4x4 matrix into the JSON form: matrix, translation, xyzw quaternion."""
     quat = Rotation.from_matrix(matrix[:3, :3]).as_quat()
     return {
@@ -55,7 +56,7 @@ def decompose(matrix: np.ndarray) -> dict[str, Any]:
     }
 
 
-def _camera_info_dict(data: bytes) -> dict[str, Any]:
+def _camera_info_dict(data: bytes) -> JsonObject:
     info = decode_camera_info(data)
     return {
         "width": int(info.width),
@@ -83,10 +84,19 @@ def _field_sizes(data: bytes) -> list[tuple[int, float, float]]:
     return sizes
 
 
-def read_recording(mcap_path: Path) -> dict[str, Any]:
+@dataclass(frozen=True)
+class Recording:
+    image_stamps: np.ndarray
+    camera_infos: list[JsonObject]
+    dynamic: list[tuple[int, np.ndarray]]
+    field_from_cameraworld: list[tuple[int, np.ndarray]]
+    field_sizes: list[tuple[int, float, float]]
+
+
+def read_recording(mcap_path: Path) -> Recording:
     """Pull image stamps, intrinsics, and both transform streams out of one recording."""
     image_stamps: list[int] = []
-    camera_infos: list[dict[str, Any]] = []
+    camera_infos: list[JsonObject] = []
     dynamic: list[tuple[int, np.ndarray]] = []
     field_from_cameraworld: list[tuple[int, np.ndarray]] = []
     field_sizes: list[tuple[int, float, float]] = []
@@ -116,13 +126,13 @@ def read_recording(mcap_path: Path) -> dict[str, Any]:
     dynamic.sort(key=lambda item: item[0])
     field_from_cameraworld.sort(key=lambda item: item[0])
     field_sizes.sort(key=lambda item: item[0])
-    return {
-        "image_stamps": np.array(image_stamps, dtype=np.int64),
-        "camera_infos": camera_infos,
-        "dynamic": dynamic,
-        "field_from_cameraworld": field_from_cameraworld,
-        "field_sizes": field_sizes,
-    }
+    return Recording(
+        image_stamps=np.array(image_stamps, dtype=np.int64),
+        camera_infos=camera_infos,
+        dynamic=dynamic,
+        field_from_cameraworld=field_from_cameraworld,
+        field_sizes=field_sizes,
+    )
 
 
 def frame_indices(image_stamps: np.ndarray, stamps: np.ndarray) -> np.ndarray:
@@ -130,16 +140,16 @@ def frame_indices(image_stamps: np.ndarray, stamps: np.ndarray) -> np.ndarray:
     return np.searchsorted(image_stamps, stamps, side="right") - 1
 
 
-def summarize_intrinsics(camera_infos: list[dict[str, Any]]) -> dict[str, Any]:
+def summarize_intrinsics(camera_infos: list[JsonObject]) -> JsonObject:
     """Collapse the camera_info stream to one entry, recording any variation seen."""
-    first = dict(camera_infos[0])
+    first: JsonObject = dict(camera_infos[0])
     varying = sorted(
         key
         for key in ("width", "height", "distortion_model", "D", "K", "R", "P")
         if any(info[key] != first[key] for info in camera_infos)
     )
     first["message_count"] = len(camera_infos)
-    first["varying_fields"] = varying
+    first["varying_fields"] = list(varying)
     return first
 
 
@@ -159,7 +169,7 @@ def resolve_dynamic(
     frame_index: int,
     dynamic: list[tuple[int, np.ndarray]],
     dynamic_frames: np.ndarray,
-) -> tuple[str, np.ndarray | None, dict[str, Any]]:
+) -> tuple[str, np.ndarray | None, JsonObject]:
     """Find or interpolate camera_world -> camera for one SVO frame index."""
     left = int(np.searchsorted(dynamic_frames, frame_index, side="left"))
     right = int(np.searchsorted(dynamic_frames, frame_index, side="right"))
@@ -210,15 +220,15 @@ def export_sub_dataset(sub_dir: Path, dry_run: bool) -> dict[str, int]:
     mcap_path = Path(config["source_mcap"])
     recording = read_recording(mcap_path)
 
-    image_stamps = recording["image_stamps"]
-    dynamic = recording["dynamic"]
-    field_from_cameraworld = recording["field_from_cameraworld"]
+    image_stamps = recording.image_stamps
+    dynamic = recording.dynamic
+    field_from_cameraworld = recording.field_from_cameraworld
     dynamic_frames = frame_indices(image_stamps, np.array([s for s, _ in dynamic], dtype=np.int64))
     field_tf_stamps = [stamp for stamp, _ in field_from_cameraworld]
-    field_sizes = recording["field_sizes"]
+    field_sizes = recording.field_sizes
     field_size_stamps = [stamp for stamp, _, _ in field_sizes]
 
-    intrinsics = summarize_intrinsics(recording["camera_infos"])
+    intrinsics = summarize_intrinsics(recording.camera_infos)
     intrinsics.update(
         {
             "frame_id": "camera",
@@ -252,7 +262,7 @@ def export_sub_dataset(sub_dir: Path, dry_run: bool) -> dict[str, int]:
             method, cameraworld_from_camera = "unavailable", None
             provenance = {"reason": "image precedes the first field initialization"}
 
-        record: dict[str, Any] = {
+        record: JsonObject = {
             "image": image_path.name,
             "stamp_ns": stamp,
             "image_stream_index": position,
@@ -266,9 +276,7 @@ def export_sub_dataset(sub_dir: Path, dry_run: bool) -> dict[str, int]:
             record["tf_field_from_camera"] = decompose(field_from_camera)
             record["tf_field_from_cameraworld"] = decompose(field_from_cameraworld_matrix)
             record["tf_cameraworld_from_camera"] = decompose(cameraworld_from_camera)
-            record["provenance"]["field_tf_stamp_ns"] = int(
-                field_from_cameraworld[field_tf_index][0]
-            )
+            provenance["field_tf_stamp_ns"] = int(field_from_cameraworld[field_tf_index][0])
             size_index = bisect_right(field_size_stamps, stamp) - 1
             size = None if size_index < 0 else field_sizes[size_index][1:]
             record["field_size_m"] = (

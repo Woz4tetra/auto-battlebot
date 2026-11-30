@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from auto_battlebot.json_types import JsonObject
+
 _NS = 1_000_000_000
 
 
@@ -38,7 +40,7 @@ class ClockFit:
     app_clock_stamp_ns: np.ndarray
     receive_minus_mapped_ms: np.ndarray
 
-    def summary(self) -> dict[str, object]:
+    def summary(self) -> JsonObject:
         pct = _percentiles(self.receive_minus_mapped_ms)
         return {
             "segments": len(self.segments),
@@ -46,7 +48,7 @@ class ClockFit:
             "drift_ppm": [s.drift_ppm for s in self.segments],
             "robot_ref_ms": [s.robot_ref_ms for s in self.segments],
             "host_ref_ns": [s.host_ref_ns for s in self.segments],
-            "residual_ms_percentiles": pct,
+            "residual_ms_percentiles": dict(pct),
         }
 
 

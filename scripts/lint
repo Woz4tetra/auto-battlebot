@@ -11,6 +11,7 @@ Steps (in order):
   2. taplo          TOML under config/                  (apply, or --dry-run check)
   3. ruff format    Python under scripts/ etc.          (apply, or --dry-run check)
   4. ruff check     Python lint                         (report)
+     object types   `object` used as a Python type      (report)
   5. protocol.ts    web/src/generated/protocol.ts from remote_protocol_dump (regenerate,
                     or --dry-run check; needs build/ and web/node_modules)
   6. prettier       web/src, firmware web pages         (apply, or --dry-run check)
@@ -24,7 +25,7 @@ Options:
   --quick     Skip the slow checks (clang-tidy and mypy) for fast iteration.
   --strict    Fail a step whose tool is missing instead of skipping it (CI).
   --only=STEP Run one step. --skip=STEP leaves one out (repeatable). Steps:
-              clang-format taplo ruff-format ruff-check install-scripts
+              clang-format taplo ruff-format ruff-check object-types install-scripts
               comment-budget protocol prettier clang-tidy mypy svelte-check
   --protocol-dump=PATH
               remote_protocol_dump to read (default: build/remote_protocol_dump).
@@ -244,6 +245,13 @@ run_ruff_check() {
     fi
 }
 runs ruff-check && run_ruff_check
+
+run_object_types() {
+    header "object types"
+    python3 "$SCRIPT_DIR/check_object_annotations.py" "${PY_FMT_DIRS[@]}"
+    record "object types" $?
+}
+runs object-types && run_object_types
 
 run_install_scripts() {
     header "install scripts"

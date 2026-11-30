@@ -166,7 +166,9 @@ def test_one_way_glass_rewrites_visibility_only_when_the_hidden_set_changes(
     assert writes == [True, False]
 
 
-def camera_with(animation_data: object | None, data_animation_data: object | None):
+def camera_with(
+    animation_data: SimpleNamespace | None, data_animation_data: SimpleNamespace | None
+):
     return SimpleNamespace(
         animation_data=animation_data,
         data=SimpleNamespace(animation_data=data_animation_data),
@@ -174,9 +176,11 @@ def camera_with(animation_data: object | None, data_animation_data: object | Non
     )
 
 
-@pytest.mark.parametrize(("object_anim", "data_anim"), [(object(), None), (None, object())])
+@pytest.mark.parametrize(
+    ("object_anim", "data_anim"), [(SimpleNamespace(), None), (None, SimpleNamespace())]
+)
 def test_set_pose_refuses_a_camera_that_picked_up_animation_data(
-    blender_stubs, object_anim: object | None, data_anim: object | None
+    blender_stubs, object_anim: SimpleNamespace | None, data_anim: SimpleNamespace | None
 ) -> None:
     from synthgen import preview_render
 

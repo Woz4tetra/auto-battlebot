@@ -9,7 +9,7 @@ import random
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import NamedTuple
 
 import bpy
 import mathutils
@@ -196,8 +196,8 @@ class CageStage:
         width: int,
         height: int,
         collection: bpy.types.Collection,
-        tubes: list[Any],
-        panels_by_wall: dict[str, Any],
+        tubes: list[bproc.types.MeshObject],
+        panels_by_wall: dict[str, bproc.types.MeshObject],
         house_bot: HouseBot | None,
         generic_state: RenderState,
     ) -> None:
@@ -474,11 +474,11 @@ def _isolate(objects: list[bpy.types.Object], name: str) -> bpy.types.Collection
     return collection
 
 
-def _tube_strength(tube: Any) -> float:
+def _tube_strength(tube: bproc.types.MeshObject) -> float:
     node = tube.get_materials()[0].get_the_one_node_with_type("BsdfPrincipled")
     return float(node.inputs["Emission Strength"].default_value)
 
 
-def _set_tube_strength(tube: Any, strength: float) -> None:
+def _set_tube_strength(tube: bproc.types.MeshObject, strength: float) -> None:
     node = tube.get_materials()[0].get_the_one_node_with_type("BsdfPrincipled")
     node.inputs["Emission Strength"].default_value = strength

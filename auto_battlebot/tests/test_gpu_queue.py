@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -17,27 +17,17 @@ def make_job(
     job_id: int,
     command: list[str],
     seconds: float | None = None,
-    hint: dict[str, Any] | None = None,
-) -> dict[str, Any]:
+    hint: queue.Hint | None = None,
+) -> queue.Job:
     """A finished job that took `seconds`, or a queued one when seconds is None."""
-    job: dict[str, Any] = {
-        "id": job_id,
-        "name": f"job{job_id}",
-        "command": command,
-        "hint": hint or {},
-        "state": "queued",
-        "started_at": None,
-        "finished_at": None,
-    }
+    job = queue.Job(job_id, f"job{job_id}", command, hint=hint or queue.Hint())
     if seconds is not None:
-        job |= {
-            "state": "done",
-            "started_at": "2026-09-16T00:00:00",
-            "finished_at": (
-                f"2026-09-16T{int(seconds // 3600):02d}:"
-                f"{int(seconds % 3600 // 60):02d}:{int(seconds % 60):02d}"
-            ),
-        }
+        job.state = "done"
+        job.started_at = "2026-09-16T00:00:00"
+        job.finished_at = (
+            f"2026-09-16T{int(seconds // 3600):02d}:"
+            f"{int(seconds % 3600 // 60):02d}:{int(seconds % 60):02d}"
+        )
     return job
 
 
@@ -81,7 +71,7 @@ class TestScriptName:
 
 class TestJobProfile:
     def test_declared_profile_wins(self) -> None:
-        job = make_job(1, arm_command("d40000", "yolo26x-pose"), hint={"profile": "custom"})
+        job = make_job(1, arm_command("d40000", "yolo26x-pose"), hint=queue.Hint(profile="custom"))
         assert queue.job_profile(job) == "custom"
 
     def test_falls_back_to_model_and_size(self) -> None:
@@ -92,44 +82,46 @@ class TestJobProfile:
 class TestWorkEstimate:
     def test_scales_a_measured_rate_by_this_job_s_work(self) -> None:
         """Two hours for 1 M units means six for 3 M, which epoch counts alone cannot say."""
-        past = make_job(1, arm_command("d20000", "yolo26s-pose"), 7200, {"work": 1_000_000})
-        job = make_job(2, arm_command("d40000", "yolo26s-pose"), hint={"work": 3_000_000})
-        state = {"jobs": [past, job]}
+        past = make_job(1, arm_command("d20000", "yolo26s-pose"), 7200, queue.Hint(work=1_000_000))
+        job = make_job(2, arm_command("d40000", "yolo26s-pose"), hint=queue.Hint(work=3_000_000))
+        state = queue.QueueState(jobs=[past, job])
         seconds, basis = queue.work_estimate(state, job)
         assert seconds == pytest.approx(21600)
         assert "1 past yolo26s-pose@default run" in basis
 
     def test_refuses_to_borrow_a_rate_across_model_sizes(self) -> None:
         """The 2h18m-for-most-of-a-day miss: an x cannot inherit an s's seconds per unit."""
-        past = make_job(1, arm_command("d40000", "yolo26s-pose"), 7200, {"work": 1_000_000})
-        job = make_job(2, arm_command("d40000", "yolo26x-pose"), hint={"work": 1_000_000})
-        seconds, _ = queue.work_estimate({"jobs": [past, job]}, job)
+        past = make_job(1, arm_command("d40000", "yolo26s-pose"), 7200, queue.Hint(work=1_000_000))
+        job = make_job(2, arm_command("d40000", "yolo26x-pose"), hint=queue.Hint(work=1_000_000))
+        seconds, _ = queue.work_estimate(queue.QueueState(jobs=[past, job]), job)
         assert seconds is None
 
     def test_no_work_declared_is_not_an_estimate(self) -> None:
         job = make_job(2, arm_command("d40000", "yolo26s-pose"))
-        assert queue.work_estimate({"jobs": [job]}, job) == (None, "")
+        assert queue.work_estimate(queue.QueueState(jobs=[job]), job) == (None, "")
 
 
 class TestTypicalSeconds:
     def test_eta_beats_history(self) -> None:
-        past = make_job(1, arm_command("d20000", "yolo26s-pose"), 7200, {"work": 1_000_000})
+        past = make_job(1, arm_command("d20000", "yolo26s-pose"), 7200, queue.Hint(work=1_000_000))
         job = make_job(
-            2, arm_command("d40000", "yolo26s-pose"), hint={"work": 3_000_000, "eta_seconds": 999}
+            2,
+            arm_command("d40000", "yolo26s-pose"),
+            hint=queue.Hint(work=3_000_000, eta_seconds=999),
         )
-        seconds, basis = queue.typical_seconds({"jobs": [past, job]}, job)
+        seconds, basis = queue.typical_seconds(queue.QueueState(jobs=[past, job]), job)
         assert (seconds, basis) == (999, "as submitted")
 
     def test_work_beats_the_shape_fallback(self) -> None:
-        past = make_job(1, arm_command("d20000", "yolo26s-pose"), 7200, {"work": 1_000_000})
-        job = make_job(2, arm_command("d40000", "yolo26s-pose"), hint={"work": 2_000_000})
-        seconds, _ = queue.typical_seconds({"jobs": [past, job]}, job)
+        past = make_job(1, arm_command("d20000", "yolo26s-pose"), 7200, queue.Hint(work=1_000_000))
+        job = make_job(2, arm_command("d40000", "yolo26s-pose"), hint=queue.Hint(work=2_000_000))
+        seconds, _ = queue.typical_seconds(queue.QueueState(jobs=[past, job]), job)
         assert seconds == pytest.approx(14400)
 
     def test_declared_work_with_no_rate_says_so_rather_than_guessing(self) -> None:
-        past = make_job(1, arm_command("d40000", "yolo26s-pose"), 7200, {"work": 1_000_000})
-        job = make_job(2, arm_command("d40000", "yolo26x-pose"), hint={"work": 1_000_000})
-        seconds, basis = queue.typical_seconds({"jobs": [past, job]}, job)
+        past = make_job(1, arm_command("d40000", "yolo26s-pose"), 7200, queue.Hint(work=1_000_000))
+        job = make_job(2, arm_command("d40000", "yolo26x-pose"), hint=queue.Hint(work=1_000_000))
+        seconds, basis = queue.typical_seconds(queue.QueueState(jobs=[past, job]), job)
         assert seconds is None
         assert basis == "no comparable runs yet"
 
@@ -137,7 +129,7 @@ class TestTypicalSeconds:
         """Everything already in state.json predates these flags and must still predict."""
         past = make_job(1, arm_command("d20000", "yolo26s-pose"), 7200)
         job = make_job(2, arm_command("d40000", "yolo26s-pose"))
-        seconds, basis = queue.typical_seconds({"jobs": [past, job]}, job)
+        seconds, basis = queue.typical_seconds(queue.QueueState(jobs=[past, job]), job)
         assert seconds == pytest.approx(7200)
         assert "run_domain_mix_arm.sh" in basis or "yolo26s-pose" in basis
 
@@ -147,7 +139,7 @@ class TestJobEnv:
         monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
         monkeypatch.setenv("PYTHONPATH", "/somewhere")
         job = make_job(1, ["true"])
-        job["env"] = {"NCCL_P2P_DISABLE": "1"}
+        job.env = {"NCCL_P2P_DISABLE": "1"}
         env = queue.job_env(job)
         assert "CUDA_VISIBLE_DEVICES" not in env
         assert "PYTHONPATH" not in env
@@ -164,10 +156,10 @@ class TestGpuBusy:
 
 
 class TestLogProgress:
-    def write_log(self, tmp_path: Path, text: str) -> dict[str, Any]:
+    def write_log(self, tmp_path: Path, text: str) -> queue.Job:
         log = tmp_path / "job.log"
         log.write_text(text)
-        return {"log": str(log)}
+        return queue.Job(1, "job1", [], log=str(log))
 
     def test_reads_epoch_counter_from_ultralytics_line(self, tmp_path: Path) -> None:
         job = self.write_log(tmp_path, "      Epoch    GPU_mem\n  46/100      12.7G  0.5\n")
@@ -195,9 +187,9 @@ class TestForecast:
     def test_unknown_duration_propagates_to_later_jobs(self) -> None:
         first = make_job(1, ["bash", "run.sh"])
         second = make_job(2, ["bash", "run.sh"])
-        plan = queue.forecast({"jobs": [first, second]}, datetime(2026, 9, 16))
-        assert plan[1]["finish"] is None
-        assert plan[2]["finish"] is None
+        plan = queue.forecast(queue.QueueState(jobs=[first, second]), datetime(2026, 9, 16))
+        assert plan[1].finish is None
+        assert plan[2].finish is None
 
 
 class TestIdleTick:
@@ -218,11 +210,11 @@ class TestSubmitLiveness:
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         held: list[bool] = []
-        state: dict[str, Any] = {"next_id": 1, "jobs": [], "worker_stop": False}
+        state = queue.QueueState()
         lock_held = {"value": False}
 
         @contextlib.contextmanager
-        def fake_locked_state() -> Any:
+        def fake_locked_state() -> Iterator[queue.QueueState]:
             lock_held["value"] = True
             try:
                 yield state
@@ -253,10 +245,10 @@ class TestSubmitHints:
     def test_submit_without_hints_records_no_hint_keys(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        state: dict[str, Any] = {"next_id": 1, "jobs": [], "worker_stop": False}
+        state = queue.QueueState()
 
         @contextlib.contextmanager
-        def fake_locked_state() -> Any:
+        def fake_locked_state() -> Iterator[queue.QueueState]:
             yield state
 
         monkeypatch.setattr(queue, "locked_state", fake_locked_state)
@@ -272,11 +264,13 @@ class TestSubmitHints:
             eta=None,
         )
         queue.cmd_submit(args)
-        assert state["jobs"][0]["hint"] == {}
+        assert state.jobs[0].hint.to_json() == {}
 
 
 class TestWorkerLoop:
-    def _run(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
+    def _run(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> tuple[list[str], list[float]]:
         import json
         import types
 
@@ -285,31 +279,27 @@ class TestWorkerLoop:
         monkeypatch.setattr(queue, "STATE_PATH", tmp_path / "state.json")
         monkeypatch.setattr(queue, "STATE_LOCK", tmp_path / "state.lock")
         monkeypatch.setattr(queue, "WORKER_LOCK", tmp_path / "worker.lock")
-        state = {
-            "next_id": 3,
-            "jobs": [
-                make_job(1, ["true"]) | {"cancel_requested": False},
-                make_job(2, ["true"]) | {"cancel_requested": False},
-            ],
-            "worker_stop": False,
-        }
-        queue.STATE_PATH.write_text(json.dumps(state))
+        state = queue.QueueState(3, [make_job(1, ["true"]), make_job(2, ["true"])])
+        queue.STATE_PATH.write_text(json.dumps(state.to_json()))
         clock = [0.0]
-        seen: dict[str, Any] = {"hooks": [], "idle": []}
+        hooks: list[str] = []
+        idles: list[float] = []
 
-        def run_job(job: dict[str, Any]) -> None:
+        def run_job(job: queue.Job) -> None:
             clock[0] += 1000.0
             with queue.locked_state() as fresh:
-                queue.find_job(fresh, job["id"])["state"] = "done"
+                record = queue.find_job(fresh, job.id)
+                assert record is not None
+                record.state = "done"
 
         def idle_tick(_args: argparse.Namespace, idle: float, yielded: bool) -> bool:
-            seen["idle"].append(idle)
+            idles.append(idle)
             return yielded
 
         def sleep(seconds: float) -> None:
             clock[0] += seconds
             with queue.locked_state() as fresh:
-                fresh["worker_stop"] = True
+                fresh.worker_stop = True
 
         fake_time = types.SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep)
         monkeypatch.setattr(queue, "time", fake_time)
@@ -317,32 +307,32 @@ class TestWorkerLoop:
         monkeypatch.setattr(queue, "idle_tick", idle_tick)
         monkeypatch.setattr(queue, "wait_for_gpus", lambda _job_id: True)
         monkeypatch.setattr(
-            queue, "run_yield_hooks", lambda action, devices=None: seen["hooks"].append(action)
+            queue, "run_yield_hooks", lambda action, devices=None: hooks.append(action)
         )
         assert queue.cmd_worker(argparse.Namespace(idle_exit=0.0)) == 0
-        return seen
+        return hooks, idles
 
     def test_tenants_pause_before_every_job(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        seen = self._run(monkeypatch, tmp_path)
-        assert seen["hooks"].count("pause") == 2
+        hooks, _ = self._run(monkeypatch, tmp_path)
+        assert hooks.count("pause") == 2
 
     def test_idle_time_counts_from_end_of_last_job(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        seen = self._run(monkeypatch, tmp_path)
-        assert seen["idle"] == [0.0]
+        _, idles = self._run(monkeypatch, tmp_path)
+        assert idles == [0.0]
 
 
 class TestSubmitNcclEnv:
     def _submit(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, devices: list[int]
-    ) -> dict[str, Any]:
-        state: dict[str, Any] = {"next_id": 1, "jobs": [], "worker_stop": False}
+    ) -> queue.Job:
+        state = queue.QueueState()
 
         @contextlib.contextmanager
-        def fake_locked_state() -> Any:
+        def fake_locked_state() -> Iterator[queue.QueueState]:
             yield state
 
         monkeypatch.setattr(queue, "locked_state", fake_locked_state)
@@ -358,17 +348,16 @@ class TestSubmitNcclEnv:
             eta=None,
         )
         assert queue.cmd_submit(args) == 0
-        job: dict[str, Any] = state["jobs"][0]
-        return job
+        return state.jobs[0]
 
     def test_multi_gpu_job_disables_p2p(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         job = self._submit(monkeypatch, tmp_path, [0, 1, 2])
-        assert job["env"]["NCCL_P2P_DISABLE"] == "1"
+        assert job.env["NCCL_P2P_DISABLE"] == "1"
 
     def test_single_gpu_job_leaves_p2p_alone(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         job = self._submit(monkeypatch, tmp_path, [0])
-        assert "NCCL_P2P_DISABLE" not in job["env"]
+        assert "NCCL_P2P_DISABLE" not in job.env

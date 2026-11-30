@@ -65,19 +65,28 @@ def main() -> int:
 
         GLib.timeout_add(int(RETRY_SECONDS * 1000), reload)
 
-    def on_load_failed(_view: object, _event: object, uri: str, error: GLib.Error) -> bool:
+    def on_load_failed(
+        _view: WebKit2.WebView, _event: WebKit2.LoadEvent, uri: str, error: GLib.Error
+    ) -> bool:
         print(f"dashboard_kiosk: {uri} failed to load ({error.message}); retrying", flush=True)
         reload_later()
         return False
 
-    def on_web_process_terminated(_view: object, reason: object) -> None:
+    def on_web_process_terminated(
+        _view: WebKit2.WebView, reason: WebKit2.WebProcessTerminationReason
+    ) -> None:
         print(f"dashboard_kiosk: web process ended ({reason}); reloading", flush=True)
         reload_later()
 
     view.connect("load-failed", on_load_failed)
     view.connect("web-process-terminated", on_web_process_terminated)
 
-    def suppress_long_press_menu(*_: object) -> bool:
+    def suppress_long_press_menu(
+        _view: WebKit2.WebView,
+        _menu: WebKit2.ContextMenu,
+        _event: Gdk.Event,
+        _hit: WebKit2.HitTestResult,
+    ) -> bool:
         return True
 
     view.connect("context-menu", suppress_long_press_menu)

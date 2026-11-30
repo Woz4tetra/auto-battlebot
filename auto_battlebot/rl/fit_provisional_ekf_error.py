@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import argparse
 import json
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 from auto_battlebot.compat import tomllib
+from auto_battlebot.json_types import ParsedTable, TomlTable, as_dict, as_float, get_path
 from auto_battlebot.paths import REPO_ROOT
 from auto_battlebot.recording.mcap_io import decode_json, iter_messages
 
@@ -44,19 +46,21 @@ ACF_LAG_S = 0.1
 def ekf_rows(mcap: Path) -> pd.DataFrame:
     rows = []
     for _topic, log_ns, data in iter_messages(mcap, ["/diagnostics/kalman_motion_estimator"]):
-        d = decode_json(data)
-        h = d.get("our_heading")
-        if not h or h.get("held") or h["values"].get("frame_id") != "OUR_ROBOT_1":
+        raw = as_dict(decode_json(data)).get("our_heading")
+        if not raw:
             continue
-        v = h["values"]
+        h = as_dict(raw, "our_heading")
+        if h.get("held") or as_dict(h["values"]).get("frame_id") != "OUR_ROBOT_1":
+            continue
+        v = as_dict(h["values"], "our_heading.values")
         if not v.get("accepted"):
             continue
         rows.append(
             {
-                "stamp_ns": log_ns - int(float(v["stamp_age_s"]) * 1e9),
-                "theta": np.deg2rad(float(v["state_theta_deg"])),
-                "v": float(v["state_v"]),
-                "omega": np.deg2rad(float(v["state_w_dps"])),
+                "stamp_ns": log_ns - int(as_float(v["stamp_age_s"]) * 1e9),
+                "theta": np.deg2rad(as_float(v["state_theta_deg"])),
+                "v": as_float(v["state_v"]),
+                "omega": np.deg2rad(as_float(v["state_w_dps"])),
             }
         )
     return pd.DataFrame(rows).sort_values("stamp_ns").drop_duplicates("stamp_ns")
@@ -95,17 +99,21 @@ TICK_S = 0.02
 
 def lockstep_errors(mcap: Path) -> pd.DataFrame:
     """Per policy step: the C++ estimate minus the sim truth of the same tick."""
-    truth, est = [], []
+    truth: list[tuple[float, float, float]] = []
+    est: list[ParsedTable | None] = []
     topics = ["/diagnostics/sim_camera", "/diagnostics/rl_policy_nav"]
     for topic, _log_ns, data in iter_messages(mcap, topics):
         d = decode_json(data)
         if topic == "/diagnostics/sim_camera":
-            g = d["ground_truth"]["values"]
-            truth.append((g["our_x"], g["our_y"], np.deg2rad(g["our_yaw_deg"])))
+            g = as_dict(get_path(d, "ground_truth", "values"), "ground_truth.values")
+            truth.append(
+                (as_float(g["our_x"]), as_float(g["our_y"]), np.deg2rad(as_float(g["our_yaw_deg"])))
+            )
             continue
-        p = d.get("policy")
-        fresh = p is not None and not p["held"] and "our_yaw" in p["values"]
-        est.append(p["values"] if fresh else None)
+        raw = as_dict(d).get("policy")
+        p = None if raw is None else as_dict(raw, "policy")
+        fresh = p is not None and not p["held"] and "our_yaw" in as_dict(p["values"])
+        est.append(as_dict(p["values"]) if fresh and p is not None else None)
     n = min(len(truth), len(est))
     tr = np.asarray(truth[:n], dtype=float)
     yaw = np.unwrap(tr[:, 2])
@@ -116,7 +124,7 @@ def lockstep_errors(mcap: Path) -> pd.DataFrame:
         if e is None:
             continue
         c, s_ = np.cos(yaw[k]), np.sin(yaw[k])
-        dx, dy = e["our_x"] - tr[k, 0], e["our_y"] - tr[k, 1]
+        dx, dy = as_float(e["our_x"]) - tr[k, 0], as_float(e["our_y"]) - tr[k, 1]
         rows.append(
             {
                 "stamp_s": k * TICK_S,
@@ -124,9 +132,9 @@ def lockstep_errors(mcap: Path) -> pd.DataFrame:
                 "yaw_rate": float(abs(w[k])),
                 "along": c * dx + s_ * dy,
                 "cross": -s_ * dx + c * dy,
-                "theta": (e["our_yaw"] - yaw[k] + np.pi) % (2 * np.pi) - np.pi,
-                "v": e["our_speed"] - (vx[k] * c + vy[k] * s_),
-                "omega": e["our_yaw_rate"] - w[k],
+                "theta": (as_float(e["our_yaw"]) - yaw[k] + np.pi) % (2 * np.pi) - np.pi,
+                "v": as_float(e["our_speed"]) - (vx[k] * c + vy[k] * s_),
+                "omega": as_float(e["our_yaw_rate"]) - w[k],
             }
         )
     out = pd.DataFrame(rows)
@@ -146,7 +154,15 @@ def tau_from_acf(series: np.ndarray, stamps: np.ndarray) -> float:
     return float(-ACF_LAG_S / np.log(rho))
 
 
-def replace_dropped_tables(text: str, base: dict[str, object]) -> str:
+@dataclass(frozen=True)
+class EkfErrorReport:
+    samples: int
+    per_bin_counts: list[int]
+    sigma: dict[str, list[float]]
+    tau_s: dict[str, float]
+
+
+def replace_dropped_tables(text: str, base: TomlTable) -> str:
     """Every `dropped_s = [[...], ...]` block, rewritten with the measured pooled gap row."""
     import re
 
@@ -160,7 +176,7 @@ def replace_dropped_tables(text: str, base: dict[str, object]) -> str:
         return "dropped_s = [\n" + row * cells + "]\n"
 
     out = re.sub(r"dropped_s = \[\n.*?\n\]\n", table, text, flags=re.DOTALL)
-    if count != len(base["robots"]):  # type: ignore[arg-type]
+    if count != len(as_dict(base["robots"], "robots")):
         raise ValueError(f"replaced {count} dropped_s tables, expected one per robot")
     return out
 
@@ -223,10 +239,6 @@ def main() -> None:
         "along": [float(x) for x in position["sigma_along_m"]],
         "cross": [float(x) for x in position["sigma_cross_m"]],
     }
-    report: dict[str, object] = {
-        "samples": int(len(err)),
-        "per_bin_counts": np.bincount(bins, minlength=len(edges)).tolist(),
-    }
     for comp in components:
         values = err[comp].to_numpy()
         per_bin = []
@@ -242,8 +254,12 @@ def main() -> None:
     for comp in components:
         taus = [tau_from_acf(f[comp].to_numpy(), f["stamp_s"].to_numpy()) for f in frames]
         tau[comp] = float(np.median(taus))
-    report["sigma"] = sigma
-    report["tau_s"] = tau
+    report = EkfErrorReport(
+        samples=int(len(err)),
+        per_bin_counts=np.bincount(bins, minlength=len(edges)).tolist(),
+        sigma=sigma,
+        tau_s=tau,
+    )
 
     if args.lockstep is not None:
         source = (
@@ -258,7 +274,7 @@ def main() -> None:
         )
     text = append_ekf_error(replace_dropped_tables(args.base.read_text(), base), source, sigma, tau)
     args.out.write_text(text)
-    print(json.dumps(report, indent=2))
+    print(json.dumps(asdict(report), indent=2))
     print(f"wrote {args.out}")
 
 

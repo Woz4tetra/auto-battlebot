@@ -6,18 +6,19 @@ import json
 import threading
 from http import HTTPStatus
 from pathlib import Path
-from typing import Any
 
 from websockets.datastructures import Headers
 from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Request, Response
 from websockets.sync.server import Server, ServerConnection, serve
 
+from auto_battlebot.json_types import JsonObject, JsonValue
+
 STATIC = Path(__file__).resolve().parent / "static"
 
 
 class PageServer:
-    def __init__(self, host: str, port: int, hello: dict[str, Any]) -> None:
+    def __init__(self, host: str, port: int, hello: JsonObject) -> None:
         self.hello = json.dumps({"type": "hello", **hello})
         self._cond = threading.Condition()
         self._snapshot: str | None = None
@@ -28,7 +29,7 @@ class PageServer:
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
 
-    def publish(self, snapshot: dict[str, Any]) -> None:
+    def publish(self, snapshot: JsonValue) -> None:
         text = json.dumps({"type": "snapshot", "snapshot": snapshot}, allow_nan=False)
         with self._cond:
             self._snapshot = text

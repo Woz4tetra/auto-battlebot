@@ -2,11 +2,30 @@
 
 from __future__ import annotations
 
-from typing import Any, Protocol
+from typing import Protocol, TypeAlias
 
 import torch
+from torch.optim.optimizer import StateDict
 
 from auto_battlebot.rl.registry import Registry
+
+LearnerState: TypeAlias = "dict[str, StateDict | int | float]"
+
+
+def state_table(state: LearnerState, key: str) -> StateDict:
+    """The nested state dict under *key*, or TypeError."""
+    value = state[key]
+    if not isinstance(value, dict):
+        raise TypeError(f"learner state {key!r}: expected a table, got {type(value).__name__}")
+    return value
+
+
+def state_number(state: LearnerState, key: str) -> float:
+    """The scalar under *key*, or TypeError."""
+    value = state[key]
+    if isinstance(value, dict):
+        raise TypeError(f"learner state {key!r}: expected a number, got a table")
+    return value
 
 
 class Learner(Protocol):
@@ -14,12 +33,12 @@ class Learner(Protocol):
 
     def iterate(self) -> dict[str, float]: ...
 
-    def state_dict(self) -> dict[str, Any]: ...
+    def state_dict(self) -> LearnerState: ...
 
-    def load_state_dict(self, state: dict[str, Any]) -> None: ...
+    def load_state_dict(self, state: LearnerState) -> None: ...
 
 
-LEARNERS: Registry[Any] = Registry("learner")
+LEARNERS: Registry[type[Learner]] = Registry("learner")
 
 
 class EpisodeLog:

@@ -23,7 +23,7 @@ class FlipSwitch(str, Enum):
     UP = "up"
 
     @classmethod
-    def _missing_(cls, value: object) -> FlipSwitch:
+    def _missing_(cls, value: object) -> FlipSwitch:  # noqa: OBJ001
         raise ValueError(f"unknown flip switch {value!r}; valid: {', '.join(m.value for m in cls)}")
 
 

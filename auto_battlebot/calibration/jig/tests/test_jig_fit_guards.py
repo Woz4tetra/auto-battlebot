@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
 
 import numpy as np
 import pytest
@@ -23,7 +22,7 @@ from auto_battlebot.compat import tomllib
 from auto_battlebot.control.plant import MODEL_LADDER, PlantParams
 
 
-def _run(name: str, kind: str, channel: str) -> Any:
+def _run(name: str, kind: str, channel: str) -> SimpleNamespace:
     spec = WaveformSpec(name=name, kind=kind, channel=channel)
     return SimpleNamespace(spec=spec, name=name)
 
@@ -69,7 +68,7 @@ def test_a_cell_without_a_mirror_is_dropped() -> None:
     assert _mirror_pairs([(0.5, 0.065, 1.0, 2.0, 0.08)]) == []
 
 
-def _grid_run(levels: list[tuple[float, float, float]]) -> Any:
+def _grid_run(levels: list[tuple[float, float, float]]) -> SimpleNamespace:
     dt, n = 0.01, 100
     lin = np.concatenate([np.full(n, lv) for lv, _, _ in levels])
     ang = np.concatenate([np.full(n, a) for _, a, _ in levels])
@@ -102,7 +101,7 @@ TAU_S = 0.02
 EXPECTED_LAG_MS = 44.3
 
 
-def _delay_run() -> Any:
+def _delay_run() -> SimpleNamespace:
     n = 4000
     t = np.arange(n) * DT
     cmd = np.zeros(n)

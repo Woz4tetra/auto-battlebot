@@ -3,11 +3,25 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import Any, TypeVar
+from typing import Protocol, TypeVar, runtime_checkable
 
 import bpy
 
-T = TypeVar("T")
+
+class PassIndexed(Protocol):
+    """A Blender object, which carries a segmentation pass index."""
+
+    pass_index: int
+
+
+@runtime_checkable
+class WrapsBlenderObject(Protocol):
+    """A BlenderProc wrapper around a Blender object."""
+
+    blender_obj: PassIndexed
+
+
+T = TypeVar("T", bound="PassIndexed | WrapsBlenderObject")
 
 
 def next_pass_index(taken: Iterable[int]) -> int:
@@ -15,6 +29,6 @@ def next_pass_index(taken: Iterable[int]) -> int:
 
 
 def assign_pass_index(obj: T) -> T:
-    target: Any = getattr(obj, "blender_obj", obj)
+    target: PassIndexed = obj.blender_obj if isinstance(obj, WrapsBlenderObject) else obj
     target.pass_index = next_pass_index(other.pass_index for other in bpy.data.objects)
     return obj

@@ -16,7 +16,7 @@ def test_slice_grams_writes_gcode_under_home(monkeypatch: pytest.MonkeyPatch) ->
 
     seen: list[list[str]] = []
 
-    def fake_run(cmd: list[str], **_: object) -> None:
+    def fake_run(cmd: list[str], **_: bool | int) -> None:
         seen.append(cmd)
         Path(cmd[cmd.index("-o") + 1]).write_text("; filament used [g] = 5.48\n")
 

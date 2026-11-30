@@ -39,7 +39,6 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any
 
 import bpy
 import numpy as np
@@ -59,7 +58,7 @@ from synthgen.cage import (  # noqa: E402
     set_world,
 )
 from synthgen.cage_mount import CageMount, CageMountRanges, mount_cam2world  # noqa: E402
-from synthgen.cage_spec import load_cage_spec  # noqa: E402
+from synthgen.cage_spec import CageSceneSpec, load_cage_spec  # noqa: E402
 from synthgen.configuration import load_render_config  # noqa: E402
 from synthgen.freefly import (  # noqa: E402
     FreeflyPose,
@@ -177,7 +176,9 @@ def find_mount_ranges(config_path: Path, cage_name: str) -> CageMountRanges:
     return CageMountRanges()
 
 
-def build_scene(args: argparse.Namespace) -> tuple[Any, Any]:
+def build_scene(
+    args: argparse.Namespace,
+) -> tuple[CageSceneSpec, dict[str, bproc.types.MeshObject]]:
     """`bproc.init()` plus the whole cage, exactly once. Returns (spec, cage objects)."""
     spec = load_cage_spec(resolve_under(SCRIPT_DIR, args.spec))
     bproc.init()

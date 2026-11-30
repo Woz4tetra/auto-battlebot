@@ -21,10 +21,12 @@ from auto_battlebot.rl.obs_spec import (
 REPO = Path(__file__).resolve().parents[3]
 OUT = REPO / "tests/rl_policy/rl_policy_golden_data.hpp"
 
+CaseValue = float | bool | np.ndarray | list[tuple[float, ...]]
 
-def case(rng: np.random.Generator, **over: object) -> dict[str, object]:
+
+def case(rng: np.random.Generator, **over: CaseValue) -> dict[str, CaseValue]:
     half = np.array([1.2, 1.0])
-    c: dict[str, object] = {
+    c: dict[str, CaseValue] = {
         "our_xy": rng.uniform(-0.9, 0.9, 2) * half,
         "our_yaw": rng.uniform(-math.pi, math.pi),
         "our_speed": rng.uniform(-2.0, 3.0),
@@ -61,9 +63,9 @@ def case(rng: np.random.Generator, **over: object) -> dict[str, object]:
     return c
 
 
-def cases() -> list[tuple[str, dict[str, object]]]:
+def cases() -> list[tuple[str, dict[str, CaseValue]]]:
     rng = np.random.default_rng(20261017)
-    out: list[tuple[str, dict[str, object]]] = [
+    out: list[tuple[str, dict[str, CaseValue]]] = [
         ("no target", case(rng, opp_present=False)),
         (
             "stale target, heading never measured",
@@ -116,11 +118,11 @@ def cases() -> list[tuple[str, dict[str, object]]]:
     return out
 
 
-def to_inputs(c: dict[str, object]) -> ObsInputs:
-    def t(x: object) -> torch.Tensor:
+def to_inputs(c: dict[str, CaseValue]) -> ObsInputs:
+    def t(x: CaseValue) -> torch.Tensor:
         return torch.as_tensor(np.asarray(x, dtype=float), dtype=torch.float64)[None]
 
-    def b(x: object) -> torch.Tensor:
+    def b(x: CaseValue) -> torch.Tensor:
         return torch.tensor([bool(x)])
 
     hz = np.asarray(c["hazards"], dtype=float).reshape(-1, 6)

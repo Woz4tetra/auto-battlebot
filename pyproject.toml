@@ -81,6 +81,7 @@ lint.ignore = [
   "E402",
   "Q003",
 ]
+lint.external = ["OBJ"]
 lint.unfixable = [
   "F401",
   "F841",
@@ -92,7 +93,6 @@ lint.unfixable = [
 "training/**/*.py" = ["INP"]
 "hardware/**/*.py" = ["INP"]
 "auto_battlebot/compat.py" = ["TID251"]
-"training/synthetic/**/*.py" = ["TID251"]
 "tests/fixtures/generators/*.py" = ["INP"]
 "**/tests/*.py" = ["INP"]
 "auto_battlebot/calibration/distill_mujoco_plant.py" = ["C901"]
@@ -114,6 +114,8 @@ section-order = ["future", "blenderproc", "standard-library", "third-party", "fi
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
 "tomllib".msg = "Import tomllib from auto_battlebot.compat: it is stdlib only from Python 3.11, and the JetPack 6 venv is 3.10."
+"typing.Any".msg = "Do not use Any. Give structured data a dataclass and an untyped library object a Protocol."
+"typing_extensions.Any".msg = "Do not use Any. Give structured data a dataclass and an untyped library object a Protocol."
 
 [tool.ruff.lint.flake8-quotes]
 multiline-quotes = "double"

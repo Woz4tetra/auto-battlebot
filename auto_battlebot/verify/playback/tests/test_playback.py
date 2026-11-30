@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
 
+import foxglove.messages as fg
 import pytest
 
 from auto_battlebot.compat import tomllib
+from auto_battlebot.json_types import JsonObject
 from auto_battlebot.paths import REPO_ROOT
 from auto_battlebot.recording import mcap_io, mcap_write
 from auto_battlebot.verify.cli import parse_args
@@ -21,15 +22,15 @@ FRAME_NS = 33_333_333
 FRAMES = 60
 
 
-def diag(sections: dict[str, dict[str, Any]]) -> bytes:
+def diag(sections: dict[str, JsonObject]) -> bytes:
     return json.dumps(sections).encode()
 
 
-def section(values: dict[str, Any], level: int = 0, held: bool = False, age: float = 1.0) -> dict:
+def section(values: JsonObject, level: int = 0, held: bool = False, age: float = 1.0) -> JsonObject:
     return {"level": level, "message": "", "age_ms": age, "held": held, "values": values}
 
 
-def robot_scene(robots: dict[str, tuple[float, float]]) -> Any:
+def robot_scene(robots: dict[str, tuple[float, float]]) -> fg.SceneUpdate:
     entities = []
     for index, (name, (x, y)) in enumerate(sorted(robots.items())):
         pose = mcap_io.Pose(position=(x, y, 0.0))

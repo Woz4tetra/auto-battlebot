@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import re
 from pathlib import Path
-from typing import Any
 
 import nhrl_common as nc
 
@@ -69,27 +68,21 @@ def main() -> None:
             print(f"SKIP {name!r}: thumbnail not found at {thumb_path} (drop the PNG there first)")
             continue
 
-        entry: dict[str, Any] = dict(state.get(clean) or {})
-        if entry.get("status") == nc.STATUS_DONE and not args.force:
+        entry = state.get(clean) or nc.BotEntry()
+        if entry.status == nc.STATUS_DONE and not args.force:
             print(f"SKIP {clean}: already done (use --force to re-register)")
             continue
 
-        existing_fights = entry.get("total_fights")
-        entry.update(
-            {
-                "name": name,
-                "clean_name": clean,
-                "weight_classes": entry.get("weight_classes") or [args.weight_class],
-                "total_fights": existing_fights
-                if existing_fights is not None
-                else args.total_fights,
-                "thumbnail_url": nc.bot_thumbnail_url(clean),
-                "thumbnail_file": thumb_file,
-                "status": "selected",
-                "thumbnail_reviewed": True,
-                "rejected": False,
-            }
-        )
+        entry.name = name
+        entry.clean_name = clean
+        entry.weight_classes = entry.weight_classes or [args.weight_class]
+        if entry.total_fights is None:
+            entry.total_fights = args.total_fights
+        entry.thumbnail_url = nc.bot_thumbnail_url(clean)
+        entry.thumbnail_file = thumb_file
+        entry.status = "selected"
+        entry.thumbnail_reviewed = True
+        entry.rejected = False
         state[clean] = entry
         registered.append(clean)
         print(f"registered {clean}: {name!r} -> thumbnails/{thumb_file} (status selected)")

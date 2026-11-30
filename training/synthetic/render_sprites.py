@@ -38,7 +38,7 @@ import json
 import math
 import os
 import sys
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import bpy
@@ -68,6 +68,17 @@ class SpriteSpec:
     robot: str
     model_path: Path | None = None
     front_model: tuple[float, float, float] | None = None
+
+
+@dataclass(frozen=True)
+class SpriteEntry:
+    """One manifest record: the PNG and the scale it came out at."""
+
+    file: str
+    pixels_per_meter: float
+    footprint_m: list[float]
+    front_axis: str
+    source: str
 
 
 SPRITES = (
@@ -160,7 +171,7 @@ def render_sprite(
     out_dir: Path,
     args: argparse.Namespace,
     flipped: bool = False,
-) -> dict[str, object]:
+) -> SpriteEntry:
     """Import one model, texture it, shoot it from straight above, write the PNG."""
     clear_scene()
 
@@ -216,13 +227,13 @@ def render_sprite(
     scene.render.filepath = str(out_path)
     bpy.ops.render.render(write_still=True)
 
-    return {
-        "file": out_path.name,
-        "pixels_per_meter": round(pixels / span, 4),
-        "footprint_m": [round(extent_x, 4), round(extent_y, 4)],
-        "front_axis": "+X",
-        "source": str(resolved_model.relative_to(REPO_ROOT)),
-    }
+    return SpriteEntry(
+        file=out_path.name,
+        pixels_per_meter=round(pixels / span, 4),
+        footprint_m=[round(extent_x, 4), round(extent_y, 4)],
+        front_axis="+X",
+        source=str(resolved_model.relative_to(REPO_ROOT)),
+    )
 
 
 def sprite_name(spec: SpriteSpec, flipped: bool) -> str:
@@ -281,9 +292,10 @@ def main() -> None:
         for flipped in (False, True):
             name = sprite_name(spec, flipped)
             print(f"rendering {name} from {spec.model_path or robots[spec.robot].model_path}")
-            manifest["sprites"][name] = render_sprite(
+            entry = render_sprite(
                 spec, robots[spec.robot], render_config, cc_materials, out_dir, args, flipped
             )
+            manifest["sprites"][name] = asdict(entry)
 
     manifest["front_axis"] = "+X"
     manifest["note"] = (

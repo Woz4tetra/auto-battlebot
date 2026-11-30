@@ -6,7 +6,7 @@ import select
 import sys
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import TextIO
 
 import pytest
 
@@ -60,7 +60,7 @@ def test_download_consumes_blank_and_end_trailer(console: ModuleType, tmp_path: 
 def test_newline_stops_live_stream(console: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
     ser = FakeSerial(b"OK\n")
     monkeypatch.setattr(sys, "stdin", io.StringIO("\n"))
-    ready: list[Any] = [[sys.stdin]]
+    ready: list[list[TextIO]] = [[sys.stdin]]
     monkeypatch.setattr(select, "select", lambda *_: (ready.pop() if ready else [], [], []))
     console.do_stream(ser)
     assert ser.writes[-1] == b"\n"

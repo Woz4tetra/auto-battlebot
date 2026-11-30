@@ -7,7 +7,6 @@ import random
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any
 
 import numpy as np
 
@@ -46,9 +45,9 @@ MOUNT_FIELD_BY_RANGE_NAME = {
 }
 
 
-def mount_by_range_name(mount: CageMount) -> dict[str, Any]:
+def mount_by_range_name(mount: CageMount) -> dict[str, str | float]:
     """The mount keyed the way `CageMountRanges` and the pose page name its fields."""
-    values: dict[str, Any] = {"wall": mount.wall}
+    values: dict[str, str | float] = {"wall": mount.wall}
     for range_name, field in MOUNT_FIELD_BY_RANGE_NAME.items():
         values[range_name] = getattr(mount, field)
     return values

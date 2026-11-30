@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Callable, Sequence
 
 from auto_battlebot.calibration.jig.velocity_jig import (
     CHANNELS,
@@ -15,6 +15,7 @@ from auto_battlebot.calibration.jig.velocity_jig import (
     ProtocolSegment,
 )
 from auto_battlebot.compat import tomllib
+from auto_battlebot.json_types import ParsedTable, ParsedValue, as_list, to_float, to_int
 
 MIN_HOLD_S = 0.5
 MIN_COAST_S = 1.5
@@ -34,7 +35,7 @@ class Program:
     at: Callable[[float], tuple[float, float]]
     segments: list[ProtocolSegment] | None = None
     label: str = ""
-    params: dict[str, Any] = field(default_factory=dict)
+    params: ParsedTable = field(default_factory=dict)
 
     def sample(self, rate_hz: float = DEFAULT_RATE_HZ) -> list[tuple[float, float, float]]:
         """(t, linear, angular) on a uniform grid. For --dry-run and footprint prediction."""
@@ -55,7 +56,7 @@ class WaveformDecl:
     kind: str
     channel: str
     role: str
-    params: dict[str, Any]
+    params: ParsedTable
     label: str = ""
     trim: bool = False
     motion: bool = True
@@ -107,6 +108,14 @@ def _axes(channel: str, primary: float, secondary: float = 0.0) -> tuple[float, 
     return primary, secondary
 
 
+def _floats(value: ParsedValue) -> list[float]:
+    return [to_float(v) for v in as_list(value)]
+
+
+def _opt_float(value: ParsedValue) -> float | None:
+    return None if value is None else to_float(value)
+
+
 def cap_amplitudes(amplitudes: Sequence[float], cap: float | None) -> list[float]:
     """Scale a ladder so its peak lands on `cap`, keeping the rung ratios."""
     values = [float(a) for a in amplitudes]
@@ -122,11 +131,13 @@ def cap_amplitudes(amplitudes: Sequence[float], cap: float | None) -> list[float
 def _build_step(d: WaveformDecl) -> Program:
     """Ladder of held commands, each returning to zero, optionally shuttling direction."""
     p = d.params
-    amps = cap_amplitudes(p.get("amplitudes", [0.25, 0.5, 0.75, 1.0]), p.get("cap"))
-    rev_amps = cap_amplitudes(amps, p.get("reverse_cap"))
-    secondary = float(p.get("secondary", 0.0))
-    hold = max(float(p.get("hold_s", MIN_HOLD_S)), MIN_HOLD_S)
-    coast = float(p.get("coast_s", MIN_COAST_S))
+    amps = cap_amplitudes(
+        _floats(p.get("amplitudes", [0.25, 0.5, 0.75, 1.0])), _opt_float(p.get("cap"))
+    )
+    rev_amps = cap_amplitudes(amps, _opt_float(p.get("reverse_cap")))
+    secondary = to_float(p.get("secondary", 0.0))
+    hold = max(to_float(p.get("hold_s", MIN_HOLD_S)), MIN_HOLD_S)
+    coast = to_float(p.get("coast_s", MIN_COAST_S))
     shuttle = bool(p.get("shuttle", True))
     b = _Builder()
     for amp, rev in zip(amps, rev_amps):
@@ -141,10 +152,10 @@ def _build_step(d: WaveformDecl) -> Program:
 def _build_staircase(d: WaveformDecl) -> Program:
     """Creep the command up until the wheels break static friction."""
     p = d.params
-    start = float(p.get("from", 0.01))
-    stop = float(p.get("to", 0.10))
-    step = float(p.get("step", 0.01))
-    hold = max(float(p.get("hold_s", MIN_HOLD_S)), MIN_HOLD_S)
+    start = to_float(p.get("from", 0.01))
+    stop = to_float(p.get("to", 0.10))
+    step = to_float(p.get("step", 0.01))
+    hold = max(to_float(p.get("hold_s", MIN_HOLD_S)), MIN_HOLD_S)
     b = _Builder()
     for sign in (1.0, -1.0) if bool(p.get("both_directions", True)) else (1.0,):
         level = start
@@ -159,12 +170,12 @@ def _build_staircase(d: WaveformDecl) -> Program:
 def _build_coast(d: WaveformDecl) -> Program:
     """Accelerate, hold, then drop to zero instantly and let the robot roll to a stop."""
     p = d.params
-    amp = float(p.get("amplitude", 0.6))
-    rev_amp = cap_amplitudes([amp], p.get("reverse_cap"))[0]
-    hold = max(float(p.get("hold_s", MIN_HOLD_S)), MIN_HOLD_S)
-    reps = int(p.get("reps", 10))
+    amp = to_float(p.get("amplitude", 0.6))
+    rev_amp = cap_amplitudes([amp], _opt_float(p.get("reverse_cap")))[0]
+    hold = max(to_float(p.get("hold_s", MIN_HOLD_S)), MIN_HOLD_S)
+    reps = to_int(p.get("reps", 10))
     shuttle = bool(p.get("shuttle", True))
-    coast = float(p.get("coast_s", MIN_COAST_S))
+    coast = to_float(p.get("coast_s", MIN_COAST_S))
     b = _Builder()
     for i in range(reps):
         reverse = shuttle and bool(i % 2)
@@ -178,11 +189,12 @@ def _build_coast(d: WaveformDecl) -> Program:
 def _build_grid(d: WaveformDecl) -> Program:
     """Cross linear against angular to separate the coupling terms."""
     p = d.params
-    lins = [float(v) for v in p.get("linear", [0.25, 0.5, 0.75, 1.0])]
+    lins = _floats(p.get("linear", [0.25, 0.5, 0.75, 1.0]))
     angs = cap_amplitudes(
-        p.get("angular", [-0.3, -0.2, -0.1, 0.0, 0.1, 0.2, 0.3]), p.get("angular_cap")
+        _floats(p.get("angular", [-0.3, -0.2, -0.1, 0.0, 0.1, 0.2, 0.3])),
+        _opt_float(p.get("angular_cap")),
     )
-    hold = max(float(p.get("hold_s", MIN_HOLD_S)), MIN_HOLD_S)
+    hold = max(to_float(p.get("hold_s", MIN_HOLD_S)), MIN_HOLD_S)
     b = _Builder()
     for lin in lins:
         for ang in angs:
@@ -194,11 +206,11 @@ def _build_grid(d: WaveformDecl) -> Program:
 def _build_prbs(d: WaveformDecl) -> Program:
     """Maximal-length 16-bit LFSR, taps 16/14/13/11."""
     p = d.params
-    amp = float(p.get("amplitude", 0.6))
-    bit_ms = float(p.get("bit_ms", 60.0))
-    duration = float(p.get("duration_s", 30.0))
-    seed = int(p.get("seed", 0xACE1)) & 0xFFFF or 0xACE1
-    ang_amp = float(p.get("angular_amplitude", amp))
+    amp = to_float(p.get("amplitude", 0.6))
+    bit_ms = to_float(p.get("bit_ms", 60.0))
+    duration = to_float(p.get("duration_s", 30.0))
+    seed = to_int(p.get("seed", 0xACE1)) & 0xFFFF or 0xACE1
+    ang_amp = to_float(p.get("angular_amplitude", amp))
 
     def bits(state: int, n: int) -> tuple[list[int], int]:
         out = []
@@ -239,10 +251,10 @@ def _build_prbs(d: WaveformDecl) -> Program:
 def _build_chirp(d: WaveformDecl) -> Program:
     """Swept sine, logarithmic by default."""
     p = d.params
-    f0 = float(p.get("f0_hz", 0.2))
-    f1 = float(p.get("f1_hz", 8.0))
-    amp = float(p.get("amplitude", 0.4))
-    duration = float(p.get("duration_s", 30.0))
+    f0 = to_float(p.get("f0_hz", 0.2))
+    f1 = to_float(p.get("f1_hz", 8.0))
+    amp = to_float(p.get("amplitude", 0.4))
+    duration = to_float(p.get("duration_s", 30.0))
     log_sweep = bool(p.get("log_sweep", True))
 
     def phase(t: float) -> float:
@@ -261,13 +273,13 @@ def _build_chirp(d: WaveformDecl) -> Program:
 
 def _periodic(d: WaveformDecl, shape: Callable[[float], float]) -> Program:
     p = d.params
-    freq = float(p.get("freq_hz", 1.0))
-    amp = float(p.get("amplitude", 0.5))
-    offset = float(p.get("offset", 0.0))
+    freq = to_float(p.get("freq_hz", 1.0))
+    amp = to_float(p.get("amplitude", 0.5))
+    offset = to_float(p.get("offset", 0.0))
     if p.get("cycles") is not None and freq > 0.0:
-        duration = float(p["cycles"]) / freq
+        duration = to_float(p["cycles"]) / freq
     else:
-        duration = float(p.get("duration_s", 20.0))
+        duration = to_float(p.get("duration_s", 20.0))
 
     def at(t: float) -> tuple[float, float]:
         if t < 0.0 or t >= duration:
@@ -288,7 +300,7 @@ def _build_triangle(d: WaveformDecl) -> Program:
 
 def _build_manual(d: WaveformDecl) -> Program:
     """Emits zeros. The operator drives or pushes; the radio readback is the command log."""
-    duration = float(d.params.get("duration_s", 60.0))
+    duration = to_float(d.params.get("duration_s", 60.0))
     return Program(
         name=d.name,
         kind=d.kind,
@@ -305,8 +317,8 @@ def _build_manual(d: WaveformDecl) -> Program:
 def _build_trim(d: WaveformDecl) -> Program:
     """Low-amplitude straight drive used to measure the arc, not to fit anything."""
     p = d.params
-    amp = float(p.get("amplitude", 0.15))
-    duration = float(p.get("duration_s", 5.0))
+    amp = to_float(p.get("amplitude", 0.15))
+    duration = to_float(p.get("duration_s", 5.0))
     b = _Builder()
     b.hold(duration, amp, 0.0, "trim")
     b.coast(MIN_COAST_S, "coast")

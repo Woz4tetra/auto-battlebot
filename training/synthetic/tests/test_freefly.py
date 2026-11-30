@@ -171,7 +171,7 @@ def test_ranges_need_at_least_one_mount() -> None:
 
 
 def test_the_ranges_block_parses_back_as_the_same_ranges() -> None:
-    import tomllib
+    import tomllib  # noqa: TID251
 
     from synthgen.configuration import _parse_mount
 

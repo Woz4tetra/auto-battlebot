@@ -120,16 +120,16 @@ def _render_topdown(
     ]
 
 
-def _metadata_for(glb_path: Path, by_glb: dict[str, dict]) -> dict:
+def _metadata_for(glb_path: Path, by_glb: dict[str, nc.BotEntry]) -> dict:
     entry = by_glb.get(glb_path.name)
     if entry is not None:
         return {
-            "name": str(entry.get("name", glb_path.stem)),
-            "clean_name": str(entry.get("clean_name", "")),
-            "weight_classes": list(entry.get("weight_classes", [])),
-            "total_fights": int(entry.get("total_fights", 0)),
-            "thumbnail_url": str(entry.get("thumbnail_url", "")),
-            "meshy_params": entry.get("meshy"),
+            "name": entry.name if entry.name is not None else glb_path.stem,
+            "clean_name": entry.clean_name or "",
+            "weight_classes": list(entry.weight_classes),
+            "total_fights": entry.total_fights or 0,
+            "thumbnail_url": entry.thumbnail_url or "",
+            "meshy_params": entry.meshy,
             "source": "nhrl_meshy",
         }
     return {
@@ -157,9 +157,7 @@ def main() -> None:
 
     models_dir = nc.resolve_cli_path(args.models_dir)
     state = nc.load_state(models_dir / nc.STATE_FILENAME)
-    by_glb = {
-        str(e["glb_file"]): e for e in state.values() if isinstance(e, dict) and e.get("glb_file")
-    }
+    by_glb = {str(e.glb_file): e for e in state.values() if e.glb_file}
     glb_files = sorted(models_dir.glob(args.models))
     if args.limit > 0:
         glb_files = glb_files[: args.limit]

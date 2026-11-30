@@ -8,20 +8,20 @@ import json
 import threading
 import time
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import pytest
-from websockets.sync.server import serve
+from websockets.sync.server import ServerConnection, serve
 
 from auto_battlebot.calibration.sysid import model, synthetic, telemetry
 from auto_battlebot.calibration.sysid.coverage import CoverageSession, WindowStatus, _pitched
 from auto_battlebot.calibration.sysid.maneuvers import EventKind, ManeuverSegmenter, edges_of
 from auto_battlebot.calibration.sysid.pose_stream import TagPose
-from auto_battlebot.calibration.sysid.profile import load_profile
+from auto_battlebot.calibration.sysid.profile import SysidProfile, load_profile
 from auto_battlebot.calibration.sysid.sources import Dispatcher, live, replay
-from auto_battlebot.calibration.sysid.worker import InlineEngine
+from auto_battlebot.calibration.sysid.worker import InlineEngine, RefitReply
 from auto_battlebot.control.firmware_mixer import BatchedMixer, LoopState
+from auto_battlebot.json_types import JsonObject
 from auto_battlebot.mujoco_sim.firmware import FirmwareMixer
 from auto_battlebot.paths import REPO_ROOT
 from auto_battlebot.recording import mcap_write
@@ -37,7 +37,7 @@ NOSE_LIFT_FRAMES = int(0.25 * 60)
 
 
 @pytest.fixture(scope="module")
-def profile() -> Any:
+def profile() -> SysidProfile:
     return load_profile()
 
 
@@ -60,7 +60,7 @@ def test_batched_mixer_matches_scalar_mirror(auto: bool) -> None:
         assert right_b[0] == pytest.approx(right_s, abs=1e-9)
 
 
-def test_mirror_reproduces_recorded_pid_output(profile: Any) -> None:
+def test_mirror_reproduces_recorded_pid_output(profile: SysidProfile) -> None:
     sim = synthetic.simulate_session(profile, seconds=20.0, seed=4, loop_on_from_s=5.0)
     mixer = FirmwareMixer(auto_steer=False)
     worst = 0.0
@@ -145,7 +145,7 @@ def _feed(session: CoverageSession, sim: synthetic.Session) -> None:
 
 
 @pytest.mark.slow
-def test_session_gates_and_converges(profile: Any) -> None:
+def test_session_gates_and_converges(profile: SysidProfile) -> None:
     sim = synthetic.simulate_session(profile, seconds=75.0, seed=2, loop_on_from_s=40.0)
     session = CoverageSession(profile, InlineEngine())
     _feed(session, sim)
@@ -189,7 +189,7 @@ def test_pitch_gate_ignores_single_frame_spikes() -> None:
     assert not _pitched([])
 
 
-def test_jetson_command_flag_drops_windows(profile: Any) -> None:
+def test_jetson_command_flag_drops_windows(profile: SysidProfile) -> None:
     sim = synthetic.simulate_session(profile, seconds=12.0, seed=5)
     for row in sim.telemetry[300:600]:
         row["espnow_active"] = True
@@ -200,7 +200,7 @@ def test_jetson_command_flag_drops_windows(profile: Any) -> None:
     assert snap["windows"]["jetson"] >= 2
 
 
-def test_replay_from_mcap_matches_direct_feed(profile: Any, tmp_path: Path) -> None:
+def test_replay_from_mcap_matches_direct_feed(profile: SysidProfile, tmp_path: Path) -> None:
     sim = synthetic.simulate_session(profile, seconds=20.0, seed=6)
     path = synthetic.write_mcap(sim, tmp_path / "s.mcap", profile.name)
     session = CoverageSession(profile, InlineEngine())
@@ -214,9 +214,9 @@ def test_replay_from_mcap_matches_direct_feed(profile: Any, tmp_path: Path) -> N
 
 
 def test_live_source_subscribes_only_to_telemetry_topics_and_sends_nothing_else() -> None:
-    received: list[Any] = []
+    received: list[JsonObject] = []
 
-    def handler(ws: Any) -> None:
+    def handler(ws: ServerConnection) -> None:
         channels = [
             {
                 "id": i,
@@ -252,10 +252,10 @@ def test_live_source_subscribes_only_to_telemetry_topics_and_sends_nothing_else(
 
 def test_subscriber_only_subscribes() -> None:
     """The live client sends subscribe and nothing else, and decodes message frames."""
-    received: list[Any] = []
+    received: list[JsonObject] = []
     payload = json.dumps({"timestamp_ms": 7}).encode()
 
-    def handler(ws: Any) -> None:
+    def handler(ws: ServerConnection) -> None:
         ws.send(
             json.dumps(
                 {
@@ -305,13 +305,13 @@ def test_subscriber_only_subscribes() -> None:
 
 
 def _ring_delivery(
-    rows: list[dict[str, Any]], poll_s: float, outage_s: tuple[float, float]
-) -> list[dict[str, Any]]:
+    rows: list[JsonObject], poll_s: float, outage_s: tuple[float, float]
+) -> list[JsonObject]:
     """Synthetic telemetry as the Jetson ring poller delivers it, bursting after ``outage_s``."""
     t0 = rows[0]["host_receive_ns"]
     poll_ns = int(poll_s * 1e9)
     lo, hi = (t0 + int(s * 1e9) for s in outage_s)
-    batches: dict[int, list[dict[str, Any]]] = {}
+    batches: dict[int, list[JsonObject]] = {}
     for r in rows:
         k = -(-(r["host_receive_ns"] - t0) // poll_ns)
         at = t0 + k * poll_ns
@@ -334,7 +334,7 @@ def _ring_delivery(
 
 
 @pytest.mark.slow
-def test_ring_backfill_matches_live_delivery(profile: Any) -> None:
+def test_ring_backfill_matches_live_delivery(profile: SysidProfile) -> None:
     sim = synthetic.simulate_session(profile, seconds=60.0, seed=3, loop_on_from_s=30.0)
     direct = CoverageSession(profile, InlineEngine())
     _feed(direct, sim)
@@ -386,11 +386,11 @@ def test_sysid_package_never_sends_commands() -> None:
     assert not offenders
 
 
-def _plain_row(robot_ms: int, host_ns: int, **extra: Any) -> dict[str, Any]:
+def _plain_row(robot_ms: int, host_ns: int, **extra: float | bool) -> JsonObject:
     return {"timestamp_ms": robot_ms, "host_receive_ns": host_ns, **extra}
 
 
-def test_session_survives_robot_reboot(profile: Any) -> None:
+def test_session_survives_robot_reboot(profile: SysidProfile) -> None:
     session = CoverageSession(profile, InlineEngine())
     host0 = 10_000_000_000
     for i in range(200):
@@ -406,7 +406,7 @@ def test_session_survives_robot_reboot(profile: Any) -> None:
     assert abs(mapped - expected) < 5_000_000
 
 
-def test_backfill_does_not_push_clock(profile: Any) -> None:
+def test_backfill_does_not_push_clock(profile: SysidProfile) -> None:
     session = CoverageSession(profile, InlineEngine())
     pushed: list[int] = []
     push = session.clock.push
@@ -426,7 +426,7 @@ def test_backfill_does_not_push_clock(profile: Any) -> None:
     assert len(session._tele) == 7
 
 
-def test_gyro_interpolated_commands_held(profile: Any) -> None:
+def test_gyro_interpolated_commands_held(profile: SysidProfile) -> None:
     session = CoverageSession(profile, InlineEngine())
     host0 = 10_000_000_000
     session.feed_telemetry(_plain_row(0, host0, yaw_rate=0.0, a_percent=0.0), 0)
@@ -438,11 +438,11 @@ def test_gyro_interpolated_commands_held(profile: Any) -> None:
 
 
 @pytest.mark.slow
-def test_windows_closed_during_refit_count_toward_fisher_new(profile: Any) -> None:
+def test_windows_closed_during_refit_count_toward_fisher_new(profile: SysidProfile) -> None:
     class Recording(InlineEngine):
-        replies: list[Any] = []
+        replies: list[RefitReply] = []
 
-        def poll(self) -> Any:
+        def poll(self) -> RefitReply | None:
             reply = super().poll()
             if reply is not None:
                 self.replies.append(reply)

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Any
 
 import cv2
 import numpy as np
@@ -30,7 +29,7 @@ class FieldResult:
     plane_normal: np.ndarray | None = None
     inlier_count: int = 0
     notes: str = ""
-    extra: dict[str, Any] = field(default_factory=dict)
+    extra: dict[str, float | int | bool | None] = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
@@ -647,7 +646,9 @@ def yaw_difference_deg(tf_a: np.ndarray, tf_b: np.ndarray, square: bool) -> floa
     return min(folded, period - folded)
 
 
-def compare(a: FieldResult, b: FieldResult, square: bool) -> dict[str, Any]:
+def compare(
+    a: FieldResult, b: FieldResult, square: bool
+) -> dict[str, bool | float | str | tuple[float, float] | None]:
     """Translation, normal and yaw agreement between two methods on one frame."""
     if a.tf_camera_from_field is None or b.tf_camera_from_field is None:
         return {"ok": False, "notes": f"{a.method}: {a.notes} | {b.method}: {b.notes}"}

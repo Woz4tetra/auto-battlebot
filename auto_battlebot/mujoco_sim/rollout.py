@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
 
 import mujoco
 import numpy as np
@@ -67,12 +67,12 @@ class ModelIndex:
 
     @classmethod
     def of(cls, model: mujoco.MjModel) -> ModelIndex:
-        def geom_ids(pred: object) -> np.ndarray:
+        def geom_ids(pred: Callable[[str], bool]) -> np.ndarray:
             names = [
                 mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, i) or ""
                 for i in range(model.ngeom)
             ]
-            return np.array([i for i, n in enumerate(names) if pred(n)], dtype=int)  # type: ignore[operator]
+            return np.array([i for i, n in enumerate(names) if pred(n)], dtype=int)
 
         joints = {model.joint(i).name for i in range(model.njnt)}
         followers = [n for n in FOLLOWER_JOINTS if n in joints]
@@ -310,9 +310,9 @@ class WarpRollout:
         self.coast = wp.zeros(nworld, dtype=float)
         self.record = wp.zeros((nworld, self.samples, 7), dtype=float)
         self.step_counter = wp.zeros(1, dtype=int)
-        self.wheel_dofs: Any = wp.array(self.index.wheel_dofs.astype(np.int32), dtype=int)
+        self.wheel_dofs: wp.array = wp.array(self.index.wheel_dofs.astype(np.int32), dtype=int)
         self.emf_per_radps = float(mp.gear_ratio * mp.motor_kt)
-        self._graph: Any = None
+        self._graph: wp.Graph | None = None
 
     def set_params(self, params: list[PlantParams]) -> None:
         if len(params) != self.nworld:

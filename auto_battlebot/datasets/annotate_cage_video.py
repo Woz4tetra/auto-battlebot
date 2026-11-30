@@ -7,16 +7,22 @@ import json
 import subprocess
 import sys
 from collections import Counter
+from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import NamedTuple, Sequence
 
 import cv2
 import numpy as np
+import torch
 from tqdm import tqdm
 from ultralytics import YOLO
+from ultralytics.engine.results import Results
 
+from auto_battlebot.json_types import JsonObject
 from auto_battlebot.segmentation.field_hull import (
+    ComputedHull,
     FieldSegmenter,
+    HullRecord,
     compute_hull,
     hull_mask_from_polygon,
     load_hull,
@@ -42,6 +48,108 @@ FONT = cv2.FONT_HERSHEY_SIMPLEX
 BOX_DUMP_STRIDE = 10
 
 
+def _to_numpy(values: torch.Tensor | np.ndarray) -> np.ndarray:
+    return values if isinstance(values, np.ndarray) else values.cpu().numpy()
+
+
+@dataclass
+class PosedRobot:
+    """One pose-model box with its back->front heading, when both keypoints are confident."""
+
+    box: tuple[int, int, int, int]
+    conf: float
+    cls: int
+    name: str
+    is_target: bool
+    front: tuple[float, float] | None = None
+    back: tuple[float, float] | None = None
+    heading_deg: float | None = None
+
+
+@dataclass(frozen=True)
+class Detection:
+    """One detector box tagged against the cage hull."""
+
+    box: tuple[int, int, int, int]
+    conf: float
+    cls: int
+    kept: bool
+    overlap: float
+
+
+@dataclass(frozen=True)
+class DumpedBox:
+    cls: int
+    conf: float
+    box: list[int]
+    kept: bool
+    overlap: float
+
+
+@dataclass(frozen=True)
+class BoxDump:
+    frame: int
+    boxes: list[DumpedBox]
+
+
+@dataclass(frozen=True)
+class PoseStats:
+    """Pose coverage for the named target class."""
+
+    pose_frames_with_target: int
+    pose_target_rate: float
+    pose_frames_with_heading: int
+    pose_heading_rate: float
+    pose_heading_given_target: float
+    pose_target_per_frame: list[int]
+    pose_heading_deg_sample: list[float]
+
+
+@dataclass(frozen=True)
+class ClipStats:
+    """Per-clip record written to ``<clip>_<model>.dets.json``."""
+
+    clip: str
+    model: str
+    output: str
+    frames: int
+    fps: float
+    width: int
+    height: int
+    conf: float
+    imgsz: int
+    class_names: dict[str, str]
+    hull_fraction: float
+    raw_mask_fraction: float
+    kept_total_by_class: dict[str, int]
+    dropped_at_wall_total: int
+    dropped_off_field_total: int
+    fighter_class: str
+    frames_with_two_robots: int
+    frames_with_one_robot: int
+    both_robots_rate: float
+    any_robot_rate: float
+    dropout_runs_under_two: int
+    longest_dropout_frames_under_two: int
+    blind_runs_zero_robots: int
+    longest_blind_frames: int
+    conf_percentiles: dict[str, float | int]
+    box_area_px_percentiles: dict[str, float | int]
+    robot_count_per_frame: list[int]
+    dropped_at_wall_per_frame: list[int]
+    dropped_off_field_per_frame: list[int]
+    box_dump_stride: int
+    box_dump: list[BoxDump]
+    pose: PoseStats | None
+
+    def to_json(self) -> JsonObject:
+        record: JsonObject = asdict(self)
+        pose = record.pop("pose")
+        if isinstance(pose, dict):
+            record.update(pose)
+        return record
+
+
 def dashed_rectangle(
     canvas: np.ndarray, box: tuple[int, int, int, int], color: tuple[int, int, int], dash: int = 10
 ) -> None:
@@ -54,62 +162,59 @@ def dashed_rectangle(
         cv2.line(canvas, (x2, y), (x2, min(y + dash, y2)), color, 1)
 
 
-def parse_poses(result: Any, target_name: str | None) -> list[dict[str, Any]]:
+def parse_poses(result: Results, target_name: str | None) -> list[PosedRobot]:
     """Ultralytics pose output to boxes plus a back->front heading vector."""
-    poses: list[dict[str, Any]] = []
+    poses: list[PosedRobot] = []
     boxes = result.boxes
     if boxes is None or not len(boxes):
         return poses
 
     names = result.names
-    xyxy = boxes.xyxy.cpu().numpy()
-    confs = boxes.conf.cpu().numpy()
-    classes = boxes.cls.cpu().numpy().astype(int)
+    xyxy = _to_numpy(boxes.xyxy)
+    confs = _to_numpy(boxes.conf)
+    classes = _to_numpy(boxes.cls).astype(int)
     kpts = result.keypoints
-    data = kpts.data.cpu().numpy() if kpts is not None else None
+    data = _to_numpy(kpts.data) if kpts is not None else None
 
     for index, ((x1, y1, x2, y2), conf, cls) in enumerate(zip(xyxy, confs, classes)):
         name = names.get(int(cls), str(cls))
-        entry: dict[str, Any] = {
-            "box": (int(x1), int(y1), int(x2), int(y2)),
-            "conf": float(conf),
-            "cls": int(cls),
-            "name": name,
-            "is_target": target_name is not None and name == target_name,
-            "front": None,
-            "back": None,
-            "heading_deg": None,
-        }
+        entry = PosedRobot(
+            box=(int(x1), int(y1), int(x2), int(y2)),
+            conf=float(conf),
+            cls=int(cls),
+            name=name,
+            is_target=target_name is not None and name == target_name,
+        )
         if data is not None and index < len(data) and data[index].shape[0] >= 2:
             front = data[index][FRONT_IDX]
             back = data[index][BACK_IDX]
             if front[2] >= KEYPOINT_MIN_CONF and back[2] >= KEYPOINT_MIN_CONF:
-                entry["front"] = (float(front[0]), float(front[1]))
-                entry["back"] = (float(back[0]), float(back[1]))
+                entry.front = (float(front[0]), float(front[1]))
+                entry.back = (float(back[0]), float(back[1]))
                 dx = front[0] - back[0]
                 dy = front[1] - back[1]
                 if abs(dx) > 1e-6 or abs(dy) > 1e-6:
-                    entry["heading_deg"] = float(np.degrees(np.arctan2(-dy, dx)))
+                    entry.heading_deg = float(np.degrees(np.arctan2(-dy, dx)))
         poses.append(entry)
     return poses
 
 
-def draw_pose(canvas: np.ndarray, pose: dict[str, Any], box: bool = True) -> None:
+def draw_pose(canvas: np.ndarray, pose: PosedRobot, box: bool = True) -> None:
     """Box, keypoints and heading arrow for one posed robot."""
-    color = TARGET_COLOR if pose["is_target"] else POSE_COLOR
-    x1, y1, x2, y2 = pose["box"]
-    thickness = 3 if pose["is_target"] else 2
+    color = TARGET_COLOR if pose.is_target else POSE_COLOR
+    x1, y1, x2, y2 = pose.box
+    thickness = 3 if pose.is_target else 2
     if box:
         cv2.rectangle(canvas, (x1, y1), (x2, y2), color, thickness)
 
-    label = f"{pose['name']} {pose['conf']:.2f}"
-    if pose["heading_deg"] is not None:
-        label += f"  {pose['heading_deg']:+.0f}deg"
+    label = f"{pose.name} {pose.conf:.2f}"
+    if pose.heading_deg is not None:
+        label += f"  {pose.heading_deg:+.0f}deg"
     cv2.putText(
         canvas, label, (x1, min(canvas.shape[0] - 6, y2 + 20)), FONT, 0.55, color, 2, cv2.LINE_AA
     )
 
-    front, back = pose["front"], pose["back"]
+    front, back = pose.front, pose.back
     if front is None or back is None:
         return
     fx, fy = front
@@ -124,11 +229,11 @@ def draw_pose(canvas: np.ndarray, pose: dict[str, Any], box: bool = True) -> Non
 
 def draw_frame(
     frame: np.ndarray,
-    detections: list[dict[str, Any]],
+    detections: list[Detection],
     polygon: np.ndarray | None,
     names: dict[int, str],
     header: str,
-    poses: list[dict[str, Any]] | None = None,
+    poses: list[PosedRobot] | None = None,
     pose_boxes: bool = True,
 ) -> np.ndarray:
     canvas = frame.copy()
@@ -136,14 +241,14 @@ def draw_frame(
         cv2.polylines(canvas, [polygon], isClosed=True, color=HULL_COLOR, thickness=2)
 
     for detection in detections:
-        x1, y1, x2, y2 = detection["box"]
-        label = f"{names.get(detection['cls'], detection['cls'])} {detection['conf']:.2f}"
-        if detection["kept"]:
-            color = KEPT_COLORS[detection["cls"] % len(KEPT_COLORS)]
+        x1, y1, x2, y2 = detection.box
+        label = f"{names.get(detection.cls, detection.cls)} {detection.conf:.2f}"
+        if detection.kept:
+            color = KEPT_COLORS[detection.cls % len(KEPT_COLORS)]
             cv2.rectangle(canvas, (x1, y1), (x2, y2), color, 2)
             cv2.putText(canvas, label, (x1, max(14, y1 - 6)), FONT, 0.5, color, 2, cv2.LINE_AA)
         else:
-            at_wall = detection["overlap"] >= WALL_OVERLAP_MIN
+            at_wall = detection.overlap >= WALL_OVERLAP_MIN
             color = DROPPED_AT_WALL_COLOR if at_wall else DROPPED_OFF_FIELD_COLOR
             dashed_rectangle(canvas, (x1, y1, x2, y2), color)
             suffix = " wall" if at_wall else " off-field"
@@ -209,18 +314,18 @@ def box_overlap(integral: np.ndarray, box: tuple[int, int, int, int]) -> float:
 
 
 def parse_detections(
-    result: Any, hull_mask: np.ndarray, integral: np.ndarray, has_hull: bool
-) -> list[dict[str, Any]]:
-    """Ultralytics boxes to plain dicts, each tagged against the cage hull."""
-    detections: list[dict[str, Any]] = []
+    result: Results, hull_mask: np.ndarray, integral: np.ndarray, has_hull: bool
+) -> list[Detection]:
+    """Ultralytics boxes to detections, each tagged against the cage hull."""
+    detections: list[Detection] = []
     boxes = result.boxes
     if boxes is None or not len(boxes):
         return detections
 
     height, width = hull_mask.shape[:2]
-    xyxy = boxes.xyxy.cpu().numpy()
-    confs = boxes.conf.cpu().numpy()
-    classes = boxes.cls.cpu().numpy().astype(int)
+    xyxy = _to_numpy(boxes.xyxy)
+    confs = _to_numpy(boxes.conf)
+    classes = _to_numpy(boxes.cls).astype(int)
     for (x1, y1, x2, y2), conf, cls in zip(xyxy, confs, classes):
         box = (
             int(np.clip(x1, 0, width - 1)),
@@ -231,13 +336,13 @@ def parse_detections(
         cx = int(np.clip((x1 + x2) / 2, 0, width - 1))
         cy = int(np.clip((y1 + y2) / 2, 0, height - 1))
         detections.append(
-            {
-                "box": box,
-                "conf": float(conf),
-                "cls": int(cls),
-                "kept": (not has_hull) or bool(hull_mask[cy, cx]),
-                "overlap": 1.0 if not has_hull else box_overlap(integral, box),
-            }
+            Detection(
+                box=box,
+                conf=float(conf),
+                cls=int(cls),
+                kept=(not has_hull) or bool(hull_mask[cy, cx]),
+                overlap=1.0 if not has_hull else box_overlap(integral, box),
+            )
         )
     return detections
 
@@ -261,7 +366,7 @@ def fighter_class_index(names: dict[int, str]) -> int:
     return 0
 
 
-def summarize_frame(detections: list[dict[str, Any]], class_count: int) -> FrameSummary:
+def summarize_frame(detections: Sequence[Detection], class_count: int) -> FrameSummary:
     """Kept count per class, both drop reasons, and the kept boxes' confidences and areas."""
     per_class = [0] * class_count
     at_wall = 0
@@ -269,39 +374,37 @@ def summarize_frame(detections: list[dict[str, Any]], class_count: int) -> Frame
     confs: list[float] = []
     areas: list[float] = []
     for detection in detections:
-        if not detection["kept"]:
-            if detection["overlap"] >= WALL_OVERLAP_MIN:
+        if not detection.kept:
+            if detection.overlap >= WALL_OVERLAP_MIN:
                 at_wall += 1
             else:
                 off_field += 1
             continue
-        per_class[detection["cls"]] += 1
-        confs.append(detection["conf"])
-        x1, y1, x2, y2 = detection["box"]
+        per_class[detection.cls] += 1
+        confs.append(detection.conf)
+        x1, y1, x2, y2 = detection.box
         areas.append(float((x2 - x1) * (y2 - y1)))
     return FrameSummary(per_class, at_wall, off_field, confs, areas)
 
 
-def maybe_dump(
-    box_dump: list[dict[str, Any]], frame_index: int, detections: list[dict[str, Any]]
-) -> None:
+def maybe_dump(box_dump: list[BoxDump], frame_index: int, detections: list[Detection]) -> None:
     """Record full box geometry every BOX_DUMP_STRIDE frames."""
     if frame_index % BOX_DUMP_STRIDE:
         return
     box_dump.append(
-        {
-            "frame": frame_index,
-            "boxes": [
-                {
-                    "cls": d["cls"],
-                    "conf": round(d["conf"], 3),
-                    "box": list(d["box"]),
-                    "kept": d["kept"],
-                    "overlap": round(d["overlap"], 3),
-                }
+        BoxDump(
+            frame=frame_index,
+            boxes=[
+                DumpedBox(
+                    cls=d.cls,
+                    conf=round(d.conf, 3),
+                    box=list(d.box),
+                    kept=d.kept,
+                    overlap=round(d.overlap, 3),
+                )
                 for d in detections
             ],
-        }
+        )
     )
 
 
@@ -324,12 +427,12 @@ def annotate(
     video_path: Path,
     model: YOLO,
     model_tag: str,
-    hull_record: dict[str, Any],
+    hull_record: HullRecord,
     output_dir: Path,
     args: argparse.Namespace,
     encoder: list[str],
     pose_model: YOLO | None = None,
-) -> dict[str, Any]:
+) -> ClipStats:
     capture = cv2.VideoCapture(str(video_path))
     if not capture.isOpened():
         raise RuntimeError(f"Cannot open {video_path}")
@@ -338,7 +441,7 @@ def annotate(
     fps = capture.get(cv2.CAP_PROP_FPS) or 30.0
     total = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
 
-    polygon_list = hull_record.get("polygon") or []
+    polygon_list = hull_record.polygon
     polygon = np.array(polygon_list, dtype=np.int32) if polygon_list else None
     hull_mask = hull_mask_from_polygon(polygon_list, (height, width))
     integral = cv2.integral((hull_mask > 0).astype(np.uint8))
@@ -357,7 +460,7 @@ def annotate(
     target_per_frame: list[int] = []
     heading_per_frame: list[int] = []
     heading_values: list[float] = []
-    box_dump: list[dict[str, Any]] = []
+    box_dump: list[BoxDump] = []
     conf_values: list[float] = []
     area_values: list[float] = []
     class_totals: Counter[int] = Counter()
@@ -394,17 +497,18 @@ def annotate(
             class_totals.update(dict(enumerate(summary.per_class)))
             maybe_dump(box_dump, source_index, detections)
 
-            if pose_model is not None:
-                poses = parse_poses(pose_results[local], args.pose_target)
+            pose_result = pose_results[local]
+            if pose_result is not None:
+                poses = parse_poses(pose_result, args.pose_target)
             elif result.keypoints is not None:
                 poses = parse_poses(result, args.pose_target)
             else:
                 poses = []
-            targets = [p for p in poses if p["is_target"]]
-            headed = [p for p in targets if p["heading_deg"] is not None]
+            targets = [p for p in poses if p.is_target]
+            headings = [p.heading_deg for p in targets if p.heading_deg is not None]
             target_per_frame.append(len(targets))
-            heading_per_frame.append(len(headed))
-            heading_values.extend(p["heading_deg"] for p in headed)
+            heading_per_frame.append(len(headings))
+            heading_values.extend(headings)
 
             header = (
                 f"{model_tag}  |  {stem[:52]}  |  frame {source_index}  |  "
@@ -412,7 +516,7 @@ def annotate(
                 f"off-field {summary.dropped_off_field}"
             )
             if poses:
-                header += f"  |  {args.pose_target}: {len(targets)}  heading: {len(headed)}"
+                header += f"  |  {args.pose_target}: {len(targets)}  heading: {len(headings)}"
             frames_in.write(
                 draw_frame(
                     batch[local],
@@ -480,22 +584,22 @@ def pose_stats(
     target_per_frame: list[int],
     heading_per_frame: list[int],
     heading_values: list[float],
-) -> dict[str, Any]:
-    """Pose coverage for the named target class. Empty when no pose model ran."""
+) -> PoseStats | None:
+    """Pose coverage for the named target class. None when no pose model ran."""
     if not target_per_frame:
-        return {}
+        return None
     frames = len(target_per_frame)
     found = sum(1 for value in target_per_frame if value)
     headed = sum(1 for value in heading_per_frame if value)
-    return {
-        "pose_frames_with_target": found,
-        "pose_target_rate": round(found / frames, 4),
-        "pose_frames_with_heading": headed,
-        "pose_heading_rate": round(headed / frames, 4),
-        "pose_heading_given_target": round(headed / found, 4) if found else 0.0,
-        "pose_target_per_frame": target_per_frame,
-        "pose_heading_deg_sample": [round(v, 1) for v in heading_values[::30]],
-    }
+    return PoseStats(
+        pose_frames_with_target=found,
+        pose_target_rate=round(found / frames, 4),
+        pose_frames_with_heading=headed,
+        pose_heading_rate=round(headed / frames, 4),
+        pose_heading_given_target=round(headed / found, 4) if found else 0.0,
+        pose_target_per_frame=target_per_frame,
+        pose_heading_deg_sample=[round(v, 1) for v in heading_values[::30]],
+    )
 
 
 def build_stats(
@@ -504,7 +608,7 @@ def build_stats(
     model_tag: str,
     destination: Path,
     names: dict[int, str],
-    hull_record: dict[str, Any],
+    hull_record: HullRecord,
     args: argparse.Namespace,
     fps: float,
     width: int,
@@ -515,11 +619,11 @@ def build_stats(
     target_per_frame: list[int],
     heading_per_frame: list[int],
     heading_values: list[float],
-    class_totals: Counter,
+    class_totals: Counter[int],
     conf_values: list[float],
     area_values: list[float],
-    box_dump: list[dict[str, Any]],
-) -> dict[str, Any]:
+    box_dump: list[BoxDump],
+) -> ClipStats:
     """Per-clip record, counting the class a 1v1 fight always has two of."""
     fighter = fighter_class_index(names)
     robot_counts = [counts[fighter] if len(counts) > fighter else 0 for counts in kept_per_class]
@@ -529,57 +633,58 @@ def build_stats(
     runs = zero_runs(robot_counts, 2)
     empty_runs = zero_runs(robot_counts, 1)
 
-    return {
-        "clip": video_path.name,
-        "model": model_tag,
-        "output": destination.name,
-        "frames": frames,
-        "fps": round(fps, 3),
-        "width": width,
-        "height": height,
-        "conf": args.conf,
-        "imgsz": args.imgsz,
-        "class_names": {str(k): v for k, v in names.items()},
-        "hull_fraction": hull_record.get("hull_fraction"),
-        "raw_mask_fraction": hull_record.get("raw_mask_fraction"),
-        "kept_total_by_class": {str(k): v for k, v in sorted(class_totals.items())},
-        "dropped_at_wall_total": int(sum(wall_counts)),
-        "dropped_off_field_total": int(sum(off_field_counts)),
-        "fighter_class": names.get(fighter, str(fighter)),
-        "frames_with_two_robots": both,
-        "frames_with_one_robot": at_least_one,
-        "both_robots_rate": round(both / frames, 4) if frames else 0.0,
-        "any_robot_rate": round(at_least_one / frames, 4) if frames else 0.0,
-        "dropout_runs_under_two": len(runs),
-        "longest_dropout_frames_under_two": max((b - a + 1 for a, b in runs), default=0),
-        "blind_runs_zero_robots": len(empty_runs),
-        "longest_blind_frames": max((b - a + 1 for a, b in empty_runs), default=0),
-        "conf_percentiles": percentiles(conf_values),
-        "box_area_px_percentiles": percentiles(area_values, as_int=True),
-        "robot_count_per_frame": robot_counts,
-        "dropped_at_wall_per_frame": wall_counts,
-        "dropped_off_field_per_frame": off_field_counts,
-        "box_dump_stride": BOX_DUMP_STRIDE,
-        "box_dump": box_dump,
-        **pose_stats(target_per_frame, heading_per_frame, heading_values),
-    }
+    return ClipStats(
+        clip=video_path.name,
+        model=model_tag,
+        output=destination.name,
+        frames=frames,
+        fps=round(fps, 3),
+        width=width,
+        height=height,
+        conf=args.conf,
+        imgsz=args.imgsz,
+        class_names={str(k): v for k, v in names.items()},
+        hull_fraction=hull_record.hull_fraction,
+        raw_mask_fraction=hull_record.raw_mask_fraction,
+        kept_total_by_class={str(k): v for k, v in sorted(class_totals.items())},
+        dropped_at_wall_total=int(sum(wall_counts)),
+        dropped_off_field_total=int(sum(off_field_counts)),
+        fighter_class=names.get(fighter, str(fighter)),
+        frames_with_two_robots=both,
+        frames_with_one_robot=at_least_one,
+        both_robots_rate=round(both / frames, 4) if frames else 0.0,
+        any_robot_rate=round(at_least_one / frames, 4) if frames else 0.0,
+        dropout_runs_under_two=len(runs),
+        longest_dropout_frames_under_two=max((b - a + 1 for a, b in runs), default=0),
+        blind_runs_zero_robots=len(empty_runs),
+        longest_blind_frames=max((b - a + 1 for a, b in empty_runs), default=0),
+        conf_percentiles=percentiles(conf_values),
+        box_area_px_percentiles=percentiles(area_values, as_int=True),
+        robot_count_per_frame=robot_counts,
+        dropped_at_wall_per_frame=wall_counts,
+        dropped_off_field_per_frame=off_field_counts,
+        box_dump_stride=BOX_DUMP_STRIDE,
+        box_dump=box_dump,
+        pose=pose_stats(target_per_frame, heading_per_frame, heading_values),
+    )
 
 
-def hull_preview(record: dict[str, Any], destination: Path) -> None:
+def hull_preview(computed: ComputedHull, destination: Path) -> None:
     """Median frame with the hull outline drawn on it, for eyeballing before a full run."""
-    preview = record["_background"].copy()
-    hull = record["_hull"]
+    record = computed.record
+    preview = computed.background.copy()
+    hull = computed.hull
     tint = preview.copy()
     tint[hull > 0] = (0.65 * tint[hull > 0] + 0.35 * np.array([60, 220, 60])).astype(np.uint8)
     preview = tint
-    polygon = record.get("polygon") or []
+    polygon = record.polygon
     if polygon:
         cv2.polylines(
             preview, [np.array(polygon, dtype=np.int32)], True, HULL_COLOR, 3, cv2.LINE_AA
         )
     caption = (
-        f"{record['video']}  hull {record['hull_fraction'] * 100:.1f}% of frame  "
-        f"(raw mask {record['raw_mask_fraction'] * 100:.1f}%)"
+        f"{record.video}  hull {record.hull_fraction * 100:.1f}% of frame  "
+        f"(raw mask {record.raw_mask_fraction * 100:.1f}%)"
     )
     cv2.rectangle(preview, (0, 0), (preview.shape[1], 34), (0, 0, 0), -1)
     cv2.putText(preview, caption, (10, 23), FONT, 0.6, TEXT_COLOR, 1, cv2.LINE_AA)
@@ -645,20 +750,20 @@ def main() -> int:
         f"at {segmenter.config.image_size}+{segmenter.config.pad_size}"
     )
 
-    hulls: dict[str, dict[str, Any]] = {}
+    hulls: dict[str, HullRecord] = {}
     for video in videos:
         cache = video.with_suffix(".hull.json")
         preview = preview_dir / f"{video.stem}_hull.jpg"
         if cache.exists() and preview.exists() and not args.rebuild_hulls:
             hulls[video.name] = load_hull(cache)
             continue
-        record = compute_hull(video, segmenter, args.hull_samples)
-        save_hull(record, cache)
-        hull_preview(record, preview)
-        hulls[video.name] = {k: v for k, v in record.items() if not k.startswith("_")}
+        computed = compute_hull(video, segmenter, args.hull_samples)
+        save_hull(computed.record, cache)
+        hull_preview(computed, preview)
+        hulls[video.name] = computed.record
         print(
-            f"  {video.name}: hull {record['hull_fraction'] * 100:.1f}% "
-            f"(raw {record['raw_mask_fraction'] * 100:.1f}%)"
+            f"  {video.name}: hull {computed.record.hull_fraction * 100:.1f}% "
+            f"(raw {computed.record.raw_mask_fraction * 100:.1f}%)"
         )
 
     if args.hull_only:
@@ -677,29 +782,31 @@ def main() -> int:
                 f"  WARNING: '{args.pose_target}' is not a class of this model; "
                 f"no box will ever be marked as the target"
             )
-    stats: list[dict[str, Any]] = []
+    stats: list[JsonObject] = []
     for model_path in args.models:
         tag = model_path.stem
         print(f"\n=== {tag} ({model_path.name}) ===")
         model = YOLO(str(model_path))
         for video in videos:
-            record = annotate(
+            clip_stats = annotate(
                 video, model, tag, hulls[video.name], args.output, args, encoder, pose_model
             )
+            record = clip_stats.to_json()
             stats.append(record)
             (args.output / f"{video.stem}_{tag}.dets.json").write_text(
                 json.dumps(record, separators=(",", ":")) + "\n"
             )
+            pose = clip_stats.pose
             print(
-                f"  {video.name}: both-robot {record['both_robots_rate'] * 100:.1f}%  "
-                f"any {record['any_robot_rate'] * 100:.1f}%  "
-                f"wall-drops {record['dropped_at_wall_total']}  "
-                f"off-field {record['dropped_off_field_total']}  "
-                f"longest blind {record['longest_blind_frames']}f"
+                f"  {video.name}: both-robot {clip_stats.both_robots_rate * 100:.1f}%  "
+                f"any {clip_stats.any_robot_rate * 100:.1f}%  "
+                f"wall-drops {clip_stats.dropped_at_wall_total}  "
+                f"off-field {clip_stats.dropped_off_field_total}  "
+                f"longest blind {clip_stats.longest_blind_frames}f"
                 + (
-                    f"  |  {args.pose_target} {record['pose_target_rate'] * 100:.1f}%"
-                    f"  heading {record['pose_heading_rate'] * 100:.1f}%"
-                    if "pose_target_rate" in record
+                    f"  |  {args.pose_target} {pose.pose_target_rate * 100:.1f}%"
+                    f"  heading {pose.pose_heading_rate * 100:.1f}%"
+                    if pose is not None
                     else ""
                 )
             )

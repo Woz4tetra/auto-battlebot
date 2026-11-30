@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Hashable, Iterator
 from enum import Enum
-from typing import Any, NamedTuple, cast
+from typing import NamedTuple, Protocol, cast
 
 import cv2
 import numpy as np
@@ -12,6 +13,34 @@ DetectionTuple = tuple[np.ndarray, float, int, np.ndarray]
 
 CPP_LETTERBOX_PADDING = 0.1
 E2E_FIXED_COLUMNS = 6
+
+
+class _TensorShape(Protocol):
+    def __len__(self) -> int: ...
+    def __getitem__(self, index: int) -> int: ...
+    def __iter__(self) -> Iterator[int]: ...
+
+
+class _DeviceBuffer(Protocol):
+    def __int__(self) -> int: ...
+
+
+class _TrtContext(Protocol):
+    def get_tensor_shape(self, name: str) -> _TensorShape: ...
+    def set_tensor_address(self, name: str, memory: int) -> bool: ...
+    def execute_async_v3(self, stream_handle: int) -> bool: ...
+
+
+class _TrtEngine(Protocol):
+    @property
+    def num_io_tensors(self) -> int: ...
+    def get_tensor_name(self, index: int) -> str: ...
+    def get_tensor_mode(self, name: str) -> Hashable: ...
+    def create_execution_context(self) -> _TrtContext: ...
+
+
+class _TrtRuntime(Protocol):
+    def deserialize_cuda_engine(self, serialized_engine: bytes) -> _TrtEngine | None: ...
 
 
 class PreprocessMode(Enum):
@@ -342,21 +371,21 @@ def resolve_num_classes(explicit: int, class_names: list[str] | None) -> int:
     return len(class_names) if class_names else 0
 
 
-def _allow_engine_host_code(runtime: Any) -> None:
+def _allow_engine_host_code(runtime: _TrtRuntime) -> None:
     if hasattr(runtime, "engine_host_code_allowed"):
         runtime.engine_host_code_allowed = True
     elif hasattr(runtime, "set_engine_host_code_allowed"):
         runtime.set_engine_host_code_allowed(True)
 
 
-def load_engine(engine_path: str) -> tuple[Any, Any]:
+def load_engine(engine_path: str) -> tuple[_TrtEngine, _TrtContext]:
     """Load TensorRT engine and create execution context."""
     import tensorrt as trt
 
     logger = trt.Logger(trt.Logger.WARNING)
     with open(engine_path, "rb") as f:
         engine_data = f.read()
-    runtime = trt.Runtime(logger)
+    runtime: _TrtRuntime = trt.Runtime(logger)
     _allow_engine_host_code(runtime)
     engine = runtime.deserialize_cuda_engine(engine_data)
     if engine is None:
@@ -472,15 +501,18 @@ class TrtYoloModel:
         )
         self.stream = cuda.Stream()
 
-    def _bind_all_io_tensors(self, input_name: str, output_name: str) -> tuple[list[Any], Any, Any]:
+    def _bind_all_io_tensors(
+        self, input_name: str, output_name: str
+    ) -> tuple[list[_DeviceBuffer], _DeviceBuffer | None, _DeviceBuffer | None]:
         """Bind every IO tensor; unused outputs (mask prototypes) still need an address."""
-        buffers = []
-        d_input = d_output = None
+        buffers: list[_DeviceBuffer] = []
+        d_input: _DeviceBuffer | None = None
+        d_output: _DeviceBuffer | None = None
         for i in range(self.engine.num_io_tensors):
             name = self.engine.get_tensor_name(i)
             shape = self.context.get_tensor_shape(name)
             nbytes = int(np.prod([int(d) for d in shape])) * 4
-            buf = self._cuda.mem_alloc(nbytes)
+            buf: _DeviceBuffer = self._cuda.mem_alloc(nbytes)
             buffers.append(buf)
             self.context.set_tensor_address(name, int(buf))
             if name == input_name:

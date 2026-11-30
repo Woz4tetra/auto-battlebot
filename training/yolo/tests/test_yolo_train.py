@@ -17,7 +17,7 @@ def train(load_training):
 def test_cache_cleanup_failure_does_not_abort(
     train, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def fail(*_args: object, **_kwargs: object) -> None:
+    def fail(*_args: Path | float, **_kwargs: set[Path] | None) -> None:
         raise OSError("disk gone")
 
     monkeypatch.setattr(train, "sweep", fail)

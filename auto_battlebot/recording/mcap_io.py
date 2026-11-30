@@ -7,13 +7,24 @@ import math
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable, Iterator, NamedTuple, TypedDict
+from typing import (
+    Callable,
+    Iterator,
+    NamedTuple,
+    Protocol,
+    Sequence,
+    TypedDict,
+    TypeGuard,
+    Union,
+)
 
 import cv2
 import numpy as np
-from mcap.reader import make_reader
+from mcap.reader import McapReader, make_reader
 from mcap.records import Schema
 from mcap_protobuf.decoder import DecoderFactory as _ProtobufDecoderFactory
+
+from auto_battlebot.json_types import JsonObject, JsonValue, to_float, to_int
 
 _H264_IDR_NAL_TYPE = 5
 DIAGNOSTICS_TOPIC = "/diagnostics"
@@ -70,10 +81,210 @@ def topic_of(data: bytes) -> str:
     return getattr(data, "topic", "")
 
 
-_PROTO_DECODERS: dict[str, Callable[[bytes], Any]] = {}
+class _ProtoStamp(Protocol):
+    seconds: int
+    nanos: int
 
 
-def _decoder_from_fresh_factory(schema: Schema) -> Callable[[bytes], Any] | None:
+class _ProtoStamped(Protocol):
+    timestamp: _ProtoStamp
+
+
+class _ProtoVector3(Protocol):
+    x: float
+    y: float
+    z: float
+
+
+class _ProtoQuaternion(Protocol):
+    x: float
+    y: float
+    z: float
+    w: float
+
+
+class _ProtoPose(Protocol):
+    position: _ProtoVector3
+    orientation: _ProtoQuaternion
+
+
+class _ProtoColor(Protocol):
+    r: float
+    g: float
+    b: float
+    a: float
+
+
+class _ProtoCompressedFrame(Protocol):
+    timestamp: _ProtoStamp
+    frame_id: str
+    format: str
+    data: bytes
+
+
+class _ProtoRawImage(Protocol):
+    timestamp: _ProtoStamp
+    frame_id: str
+    width: int
+    height: int
+    step: int
+    encoding: str
+    data: bytes
+
+
+class _ProtoCameraCalibration(Protocol):
+    timestamp: _ProtoStamp
+    frame_id: str
+    width: int
+    height: int
+    distortion_model: str
+    D: Sequence[float]
+    K: Sequence[float]
+    R: Sequence[float]
+    P: Sequence[float]
+
+
+class _ProtoFrameTransform(Protocol):
+    timestamp: _ProtoStamp
+    parent_frame_id: str
+    child_frame_id: str
+    translation: _ProtoVector3
+    rotation: _ProtoQuaternion
+
+
+class _ProtoFrameTransforms(Protocol):
+    transforms: Sequence[_ProtoFrameTransform]
+
+
+class _ProtoPackedElementField(Protocol):
+    name: str
+    offset: int
+    type: int
+
+
+class _ProtoPointCloud(Protocol):
+    point_stride: int
+    data: bytes
+    fields: Sequence[_ProtoPackedElementField]
+
+
+class _ProtoLinePrimitive(Protocol):
+    type: int
+    pose: _ProtoPose
+    thickness: float
+    scale_invariant: bool
+    points: Sequence[_ProtoVector3]
+    color: _ProtoColor
+
+
+class _ProtoSizedPrimitive(Protocol):
+    pose: _ProtoPose
+    size: _ProtoVector3
+    color: _ProtoColor
+
+
+class _ProtoArrowPrimitive(Protocol):
+    pose: _ProtoPose
+    shaft_length: float
+    shaft_diameter: float
+    head_length: float
+    head_diameter: float
+    color: _ProtoColor
+
+
+class _ProtoTextPrimitive(Protocol):
+    pose: _ProtoPose
+    billboard: bool
+    font_size: float
+    scale_invariant: bool
+    color: _ProtoColor
+    text: str
+
+
+class _ProtoSceneEntity(Protocol):
+    id: str
+    frame_id: str
+    timestamp: _ProtoStamp
+    lifetime: _ProtoStamp
+    frame_locked: bool
+    lines: Sequence[_ProtoLinePrimitive]
+    cubes: Sequence[_ProtoSizedPrimitive]
+    spheres: Sequence[_ProtoSizedPrimitive]
+    arrows: Sequence[_ProtoArrowPrimitive]
+    texts: Sequence[_ProtoTextPrimitive]
+
+
+class _ProtoSceneEntityDeletion(Protocol):
+    type: int
+    id: str
+    timestamp: _ProtoStamp
+
+
+class _ProtoSceneUpdate(Protocol):
+    entities: Sequence[_ProtoSceneEntity]
+    deletions: Sequence[_ProtoSceneEntityDeletion]
+
+
+class _ProtoLog(Protocol):
+    timestamp: _ProtoStamp
+    level: int
+    name: str
+    message: str
+    file: str
+    line: int
+
+
+_ProtoMessage = Union[
+    _ProtoCompressedFrame,
+    _ProtoRawImage,
+    _ProtoCameraCalibration,
+    _ProtoFrameTransforms,
+    _ProtoPointCloud,
+    _ProtoSceneUpdate,
+    _ProtoLog,
+]
+
+
+def _has_fields(msg: _ProtoMessage, shape: type) -> bool:
+    return all(hasattr(msg, name) for name in shape.__annotations__)
+
+
+def _is_camera_calibration(msg: _ProtoMessage) -> TypeGuard[_ProtoCameraCalibration]:
+    return _has_fields(msg, _ProtoCameraCalibration)
+
+
+def _is_compressed_frame(msg: _ProtoMessage) -> TypeGuard[_ProtoCompressedFrame]:
+    return _has_fields(msg, _ProtoCompressedFrame)
+
+
+def _is_frame_transforms(msg: _ProtoMessage) -> TypeGuard[_ProtoFrameTransforms]:
+    return _has_fields(msg, _ProtoFrameTransforms)
+
+
+def _is_log(msg: _ProtoMessage) -> TypeGuard[_ProtoLog]:
+    return _has_fields(msg, _ProtoLog)
+
+
+def _is_point_cloud(msg: _ProtoMessage) -> TypeGuard[_ProtoPointCloud]:
+    return _has_fields(msg, _ProtoPointCloud)
+
+
+def _is_raw_image(msg: _ProtoMessage) -> TypeGuard[_ProtoRawImage]:
+    return _has_fields(msg, _ProtoRawImage)
+
+
+def _is_scene_update(msg: _ProtoMessage) -> TypeGuard[_ProtoSceneUpdate]:
+    return _has_fields(msg, _ProtoSceneUpdate)
+
+
+def _is_stamped(msg: _ProtoMessage) -> TypeGuard[_ProtoStamped]:
+    return _has_fields(msg, _ProtoStamped)
+
+
+_PROTO_DECODERS: dict[str, Callable[[bytes], _ProtoMessage]] = {}
+
+
+def _decoder_from_fresh_factory(schema: Schema) -> Callable[[bytes], _ProtoMessage] | None:
     return _ProtobufDecoderFactory().decoder_for("protobuf", schema)
 
 
@@ -85,7 +296,7 @@ def _register_proto_schema(schema: Schema | None) -> None:
         _PROTO_DECODERS[schema.name] = decoder
 
 
-def _proto(data: bytes) -> Any:
+def _proto(data: bytes) -> _ProtoMessage:
     name = getattr(data, "schema_name", "")
     try:
         decoder = _PROTO_DECODERS[name]
@@ -96,7 +307,11 @@ def _proto(data: bytes) -> Any:
     return decoder(bytes(data))
 
 
-def _expand_topics(reader: Any, topics: list[str] | None) -> list[str] | None:
+def _not_a(data: bytes, shape: str) -> ValueError:
+    return ValueError(f"{getattr(data, 'schema_name', '')!r} message is not a {shape}")
+
+
+def _expand_topics(reader: McapReader, topics: list[str] | None) -> list[str] | None:
     """Map requested topics onto the channels the file has (/diagnostics expands per module)."""
     if topics is None:
         return None
@@ -167,7 +382,7 @@ def read_active_profile(path: Path | str) -> str | None:
     return None
 
 
-def _proto_stamp_ns(stamp: Any) -> int:
+def _proto_stamp_ns(stamp: _ProtoStamp) -> int:
     return int(stamp.seconds) * _NS + int(stamp.nanos)
 
 
@@ -185,8 +400,22 @@ def decode_string(data: bytes) -> str:
     return bytes(data).decode("utf-8")
 
 
-def decode_json(data: bytes) -> Any:
-    return json.loads(decode_string(data))
+def _json_object(value: JsonValue, where: str) -> JsonObject:
+    if not isinstance(value, dict):
+        raise TypeError(f"{where}: expected JSON object, got {type(value).__name__}")
+    return value
+
+
+def decode_json(data: bytes) -> JsonObject:
+    """The JSON object a JSON channel message carries."""
+    value: JsonValue = json.loads(decode_string(data))
+    return _json_object(value, topic_of(data) or "message")
+
+
+def _json_list(value: JsonValue) -> list[JsonValue]:
+    if not isinstance(value, list):
+        raise TypeError(f"expected JSON array, got {type(value).__name__}")
+    return value
 
 
 @dataclass
@@ -200,8 +429,8 @@ def decode_frame_meta(data: bytes) -> FrameMeta:
     payload = decode_json(data)
     index = payload.get("video_frame_index", payload.get("svo_frame_index", -1))
     return FrameMeta(
-        image_stamp_ns=int(payload["image_stamp_ns"]),
-        video_frame_index=int(index),
+        image_stamp_ns=to_int(payload["image_stamp_ns"], "image_stamp_ns"),
+        video_frame_index=to_int(index, "video_frame_index"),
     )
 
 
@@ -210,7 +439,7 @@ class DiagnosticStatus(TypedDict):
     name: str
     message: str
     hardware_id: str
-    values: dict[str, Any]
+    values: JsonObject
 
 
 def decode_diagnostic_array(data: bytes) -> list[DiagnosticStatus]:
@@ -220,15 +449,16 @@ def decode_diagnostic_array(data: bytes) -> list[DiagnosticStatus]:
         topic[len(DIAGNOSTICS_TOPIC_PREFIX) :] if topic.startswith(DIAGNOSTICS_TOPIC_PREFIX) else ""
     )
     payload = decode_json(data)
+    sections = {name: _json_object(section, name) for name, section in payload.items()}
     return [
         {
-            "level": int(section.get("level", 0)),
+            "level": to_int(section.get("level", 0), "level"),
             "name": name,
             "message": str(section.get("message", "")),
             "hardware_id": module,
-            "values": dict(section.get("values", {})),
+            "values": dict(_json_object(section.get("values", {}), "values")),
         }
-        for name, section in payload.items()
+        for name, section in sections.items()
         if not section.get("held", False)
     ]
 
@@ -244,13 +474,18 @@ class CompressedImage:
 def decode_image_stamp_ns(data: bytes) -> int:
     """Only the header stamp of a compressed image, without JPEG decode."""
     _require_current_format(data)
-    return _proto_stamp_ns(_proto(data).timestamp)
+    msg = _proto(data)
+    if not _is_stamped(msg):
+        raise _not_a(data, "stamped message")
+    return _proto_stamp_ns(msg.timestamp)
 
 
 def decode_compressed_image_bytes(data: bytes) -> tuple[int, str, str, bytes]:
     """(stamp_ns, frame_id, format, encoded bytes) without decoding the image."""
     _require_current_format(data)
     msg = _proto(data)
+    if not _is_compressed_frame(msg):
+        raise _not_a(data, "compressed image or video")
     return _proto_stamp_ns(msg.timestamp), str(msg.frame_id), str(msg.format), bytes(msg.data)
 
 
@@ -265,6 +500,8 @@ def decode_raw_image_bytes(data: bytes) -> RawImageFrame:
     """Decode a ``foxglove.RawImage``."""
     _require_current_format(data)
     msg = _proto(data)
+    if not _is_raw_image(msg):
+        raise _not_a(data, "RawImage")
     height, width, step = int(msg.height), int(msg.width), int(msg.step)
     encoding = str(msg.encoding)
     channels = max(step // max(width, 1), 1)
@@ -300,6 +537,8 @@ def decode_compressed_video_bytes(data: bytes) -> tuple[int, str, str, bytes]:
     """(stamp_ns, frame_id, format, Annex-B access unit) without decoding the frame."""
     _require_current_format(data)
     msg = _proto(data)
+    if not _is_compressed_frame(msg):
+        raise _not_a(data, "compressed image or video")
     return _proto_stamp_ns(msg.timestamp), str(msg.frame_id), str(msg.format), bytes(msg.data)
 
 
@@ -399,6 +638,8 @@ class CameraInfo:
 def decode_camera_info(data: bytes) -> CameraInfo:
     _require_current_format(data)
     msg = _proto(data)
+    if not _is_camera_calibration(msg):
+        raise _not_a(data, "CameraCalibration")
     k = np.asarray(list(msg.K), dtype=np.float64)
     p = np.asarray(list(msg.P), dtype=np.float64)
     r = np.asarray(list(msg.R), dtype=np.float64)
@@ -450,6 +691,8 @@ def decode_tf_message(data: bytes) -> list[Transform]:
     """Decode a ``foxglove.FrameTransforms`` message into 4x4 matrices."""
     _require_current_format(data)
     msg = _proto(data)
+    if not _is_frame_transforms(msg):
+        raise _not_a(data, "FrameTransforms")
     return [
         Transform(
             stamp_ns=_proto_stamp_ns(tf.timestamp),
@@ -504,24 +747,28 @@ def decode_detections(data: bytes) -> Detections:
     """Decode a detections message (JSON payload, ``auto_battlebot.Detections``)."""
     payload = decode_json(data)
     return Detections(
-        stamp=float(payload["stamp"]),
-        image_width=int(payload["w"]),
-        image_height=int(payload["h"]),
+        stamp=to_float(payload["stamp"], "stamp"),
+        image_width=to_int(payload["w"], "w"),
+        image_height=to_int(payload["h"], "h"),
         detections=[
-            Detection(
-                x1=float(det["x1"]),
-                y1=float(det["y1"]),
-                x2=float(det["x2"]),
-                y2=float(det["y2"]),
-                confidence=float(det["conf"]),
-                class_id=int(det["class_id"]),
-                label=str(det["label"]),
-                keypoints=[
-                    DetectionKeypoint(x=float(kp[0]), y=float(kp[1]), confidence=float(kp[2]))
-                    for kp in det.get("kps", [])
-                ],
-            )
-            for det in payload["dets"]
+            _decode_detection(_json_object(det, "det")) for det in _json_list(payload["dets"])
+        ],
+    )
+
+
+def _decode_detection(det: JsonObject) -> Detection:
+    keypoints = [_json_list(kp) for kp in _json_list(det.get("kps", []))]
+    return Detection(
+        x1=to_float(det["x1"], "x1"),
+        y1=to_float(det["y1"], "y1"),
+        x2=to_float(det["x2"], "x2"),
+        y2=to_float(det["y2"], "y2"),
+        confidence=to_float(det["conf"], "conf"),
+        class_id=to_int(det["class_id"], "class_id"),
+        label=str(det["label"]),
+        keypoints=[
+            DetectionKeypoint(x=to_float(kp[0]), y=to_float(kp[1]), confidence=to_float(kp[2]))
+            for kp in keypoints
         ],
     )
 
@@ -546,6 +793,8 @@ _POINT_FIELD_DTYPES = {
 def decode_point_cloud(data: bytes) -> np.ndarray:
     """``foxglove.PointCloud`` to an (N, 3) float32 array of x, y, z."""
     msg = _proto(data)
+    if not _is_point_cloud(msg):
+        raise _not_a(data, "PointCloud")
     stride = int(msg.point_stride)
     buffer = bytes(msg.data)
     if stride == 0 or not buffer:
@@ -693,7 +942,7 @@ _LINE_TYPES = {0: LineType.LINE_STRIP, 1: LineType.LINE_LOOP, 2: LineType.LINE_L
 _DELETION_TYPES = {0: DeletionType.MATCHING_ID, 1: DeletionType.ALL}
 
 
-def _proto_pose(pose: Any) -> Pose:
+def _proto_pose(pose: _ProtoPose) -> Pose:
     return Pose(
         position=(pose.position.x, pose.position.y, pose.position.z),
         orientation_xyzw=(
@@ -705,11 +954,11 @@ def _proto_pose(pose: Any) -> Pose:
     )
 
 
-def _proto_color(color: Any) -> Color:
+def _proto_color(color: _ProtoColor) -> Color:
     return Color(r=color.r, g=color.g, b=color.b, a=color.a)
 
 
-def _proto_entity(e: Any) -> SceneEntity:
+def _proto_entity(e: _ProtoSceneEntity) -> SceneEntity:
     entity = SceneEntity(
         id=str(e.id),
         frame_id=str(e.frame_id),
@@ -773,6 +1022,8 @@ def decode_scene_update(data: bytes) -> SceneUpdate:
     """``foxglove.SceneUpdate`` to entities and deletions."""
     _require_current_format(data)
     msg = _proto(data)
+    if not _is_scene_update(msg):
+        raise _not_a(data, "SceneUpdate")
     update = SceneUpdate()
     for e in msg.entities:
         update.entities.append(_proto_entity(e))
@@ -811,6 +1062,8 @@ def decode_log(data: bytes) -> LogMessage:
     """``foxglove.Log``."""
     _require_current_format(data)
     msg = _proto(data)
+    if not _is_log(msg):
+        raise _not_a(data, "Log")
     return LogMessage(
         stamp_ns=_proto_stamp_ns(msg.timestamp),
         level=_FOXGLOVE_LOG_LEVELS.get(int(msg.level), LogLevel.UNKNOWN),

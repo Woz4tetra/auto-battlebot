@@ -5,12 +5,11 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
-from typing import Any
 
 import nhrl_common as nc
+import numpy as np
 
 _NO_KEY = 255
-_THUMB_REVIEWED_KEY = "thumbnail_reviewed"
 _REJECTED_DIRNAME = "rejected_thumbnails"
 
 
@@ -23,13 +22,13 @@ def clean_name_from_token(token: str) -> str:
     return Path(token).stem
 
 
-def _thumbnail_path(thumb_dir: Path, entry: dict[str, Any], clean_name: str) -> Path:
+def _thumbnail_path(thumb_dir: Path, entry: nc.BotEntry, clean_name: str) -> Path:
     """On-disk thumbnail path for a state entry."""
-    return thumb_dir / str(entry.get("thumbnail_file") or f"{clean_name}.png")
+    return thumb_dir / str(entry.thumbnail_file or f"{clean_name}.png")
 
 
 def set_rejected(
-    entry: dict[str, Any],
+    entry: nc.BotEntry,
     rejected: bool,
     *,
     thumb_dir: Path,
@@ -37,8 +36,8 @@ def set_rejected(
     clean_name: str,
 ) -> None:
     """Flag *entry* rejected/accepted and move its PNG in or out of the pool."""
-    entry[_THUMB_REVIEWED_KEY] = True
-    entry[nc.STATE_REJECTED_KEY] = bool(rejected)
+    entry.thumbnail_reviewed = True
+    entry.rejected = bool(rejected)
     src = _thumbnail_path(thumb_dir, entry, clean_name)
     if rejected:
         if src.exists():
@@ -52,13 +51,13 @@ def set_rejected(
 
 
 def clear_decision(
-    entry: dict[str, Any], *, thumb_dir: Path, rejected_dir: Path, clean_name: str
+    entry: nc.BotEntry, *, thumb_dir: Path, rejected_dir: Path, clean_name: str
 ) -> None:
     """Undo a prior review: un-reject (restoring the PNG) and un-mark reviewed."""
     set_rejected(
         entry, False, thumb_dir=thumb_dir, rejected_dir=rejected_dir, clean_name=clean_name
     )
-    entry[_THUMB_REVIEWED_KEY] = False
+    entry.thumbnail_reviewed = False
 
 
 def _gather_tokens(args: argparse.Namespace) -> list[str]:
@@ -75,7 +74,11 @@ def _gather_tokens(args: argparse.Namespace) -> list[str]:
 
 
 def _bulk_reject(
-    state: dict[str, Any], state_path: Path, thumb_dir: Path, rejected_dir: Path, tokens: list[str]
+    state: nc.GenerationState,
+    state_path: Path,
+    thumb_dir: Path,
+    rejected_dir: Path,
+    tokens: list[str],
 ) -> None:
     names = [n for n in (clean_name_from_token(t) for t in tokens) if n]
     seen: set[str] = set()
@@ -93,7 +96,7 @@ def _bulk_reject(
             entry, True, thumb_dir=thumb_dir, rejected_dir=rejected_dir, clean_name=clean_name
         )
         rejected += 1
-        print(f"  rejected {entry.get('name') or clean_name}")
+        print(f"  rejected {entry.name or clean_name}")
 
     nc.save_state(state_path, state)
     print(f"\nFlagged {rejected} bot(s) as rejected. State written to {state_path}.")
@@ -101,21 +104,21 @@ def _bulk_reject(
         print(f"{len(unknown)} name(s) not found in state (ignored): {', '.join(unknown)}")
 
 
-def _reviewable_bots(state: dict[str, Any], thumb_dir: Path) -> list[str]:
+def _reviewable_bots(state: nc.GenerationState, thumb_dir: Path) -> list[str]:
     """Clean names with a thumbnail on disk (or archived), sorted deterministically."""
     names: list[str] = []
     for clean_name, entry in state.items():
-        if entry.get("status") == nc.STATUS_SKIPPED_NO_THUMBNAIL:
+        if entry.status == nc.STATUS_SKIPPED_NO_THUMBNAIL:
             continue
         src = _thumbnail_path(thumb_dir, entry, clean_name)
         archived = thumb_dir.parent / _REJECTED_DIRNAME / src.name
         if src.exists() or archived.exists():
             names.append(clean_name)
-    names.sort(key=lambda n: (-int(state[n].get("total_fights", 0)), n))
+    names.sort(key=lambda n: (-(state[n].total_fights or 0), n))
     return names
 
 
-def _load_thumb(path: Path, min_width: int = 480) -> Any:
+def _load_thumb(path: Path, min_width: int = 480) -> np.ndarray | None:
     import cv2
 
     img = cv2.imread(str(path))
@@ -128,18 +131,19 @@ def _load_thumb(path: Path, min_width: int = 480) -> Any:
     return img
 
 
-def _status_label(entry: dict[str, Any]) -> str:
+def _status_label(entry: nc.BotEntry) -> str:
     if nc.is_rejected(entry):
         return "REJECTED"
-    return "accepted" if entry.get(_THUMB_REVIEWED_KEY) else "unreviewed"
+    return "accepted" if entry.thumbnail_reviewed else "unreviewed"
 
 
-def _compose_frame(img: Any, entry: dict[str, Any], clean_name: str, index: int, total: int) -> Any:
+def _compose_frame(
+    img: np.ndarray, entry: nc.BotEntry, clean_name: str, index: int, total: int
+) -> np.ndarray:
     """Stack an info HUD above the thumbnail, padded to a minimum width."""
     import cv2
-    import numpy as np
 
-    def _text(dst: Any, text: str, x: int, y: int, scale: float = 0.6) -> None:
+    def _text(dst: np.ndarray, text: str, x: int, y: int, scale: float = 0.6) -> None:
         font = cv2.FONT_HERSHEY_SIMPLEX
         cv2.putText(dst, text, (x, y), font, scale, (0, 0, 0), 3, cv2.LINE_AA)
         cv2.putText(dst, text, (x, y), font, scale, (255, 255, 255), 1, cv2.LINE_AA)
@@ -147,9 +151,9 @@ def _compose_frame(img: Any, entry: dict[str, Any], clean_name: str, index: int,
     h, w = img.shape[:2]
     panel_w = max(w, 360)
     hud = np.full((88, panel_w, 3), 18, dtype=np.uint8)
-    wc = "/".join(str(c) for c in (entry.get("weight_classes") or [])) or "?"
-    fights = int(entry.get("total_fights", 0))
-    _text(hud, f"[{index + 1}/{total}] {entry.get('name') or clean_name}", 10, 26)
+    wc = "/".join(str(c) for c in entry.weight_classes) or "?"
+    fights = entry.total_fights or 0
+    _text(hud, f"[{index + 1}/{total}] {entry.name or clean_name}", 10, 26)
     _text(hud, f"{wc}   {fights} fights   {_status_label(entry)}", 10, 52)
     _text(hud, "a accept  r reject  n/p nav  u clear  q quit", 10, 78, 0.52)
     if w < panel_w:
@@ -159,14 +163,14 @@ def _compose_frame(img: Any, entry: dict[str, Any], clean_name: str, index: int,
 
 def _apply_thumb_key(
     key: int,
-    entry: dict[str, Any],
+    entry: nc.BotEntry,
     clean_name: str,
     index: int,
     total: int,
     *,
     thumb_dir: Path,
     rejected_dir: Path,
-    state: dict[str, Any],
+    state: nc.GenerationState,
     state_path: Path,
 ) -> tuple[int, bool]:
     """Apply a keypress; persist any change. Returns (new_index, quit)."""
@@ -195,7 +199,7 @@ def _apply_thumb_key(
 
 
 def _run_interactive(
-    state: dict[str, Any], state_path: Path, thumb_dir: Path, rejected_dir: Path
+    state: nc.GenerationState, state_path: Path, thumb_dir: Path, rejected_dir: Path
 ) -> None:
     import cv2
 
@@ -203,7 +207,7 @@ def _run_interactive(
     if not names:
         raise SystemExit(f"No thumbnails found under {thumb_dir} (run download_nhrl_bots.py first)")
 
-    start = next((i for i, n in enumerate(names) if not state[n].get(_THUMB_REVIEWED_KEY)), 0)
+    start = next((i for i, n in enumerate(names) if not state[n].thumbnail_reviewed), 0)
     print(
         f"Reviewing {len(names)} thumbnails (starting at #{start + 1}). "
         "a=accept r=reject n/p=nav u=clear q=quit"
@@ -243,7 +247,7 @@ def _run_interactive(
             break
 
     cv2.destroyAllWindows()
-    reviewed = sum(1 for n in names if state[n].get(_THUMB_REVIEWED_KEY))
+    reviewed = sum(1 for n in names if state[n].thumbnail_reviewed)
     rejected = sum(1 for n in names if nc.is_rejected(state[n]))
     print(f"\n{reviewed}/{len(names)} thumbnails reviewed, {rejected} rejected.")
     print(f"State written to {state_path}.")

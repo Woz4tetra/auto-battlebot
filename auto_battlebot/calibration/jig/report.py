@@ -7,7 +7,7 @@ import html
 import io
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Sequence, Union
 
 import matplotlib
 
@@ -20,6 +20,7 @@ from auto_battlebot.calibration.jig.jig_fit import (
     PARAM_SOURCES,
     DelayProfile,
     FitWeights,
+    HorizonReport,
     Loaded,
     StageA,
     build_windows,
@@ -99,13 +100,16 @@ def figure_html(fig: Figure, caption: str = "", fmt: str = "png") -> str:
     return f'<figure><img src="{uri}" alt="{html.escape(caption)}">{cap}</figure>'
 
 
-def esc(value: Any) -> str:
+Cell = Union[str, int, float, None]
+
+
+def esc(value: Cell) -> str:
     return html.escape(str(value))
 
 
 def table_html(
     headers: Sequence[str],
-    rows: Sequence[Sequence[Any]],
+    rows: Sequence[Sequence[Cell]],
     *,
     row_cls: Sequence[str] | None = None,
     numeric: Sequence[int] = (),
@@ -311,7 +315,7 @@ def section_inventory(loaded: Loaded, window_counts: dict[str, int]) -> Section:
         '<p class="note">Commanded seconds, not run count, is what a fit actually consumes: '
         "a run that was mostly uncommanded contributes far less than its length suggests.</p>"
     )
-    rows = []
+    rows: list[list[Cell]] = []
     for name, runs in sorted(loaded.by_waveform().items()):
         first = runs[0]
         rows.append(
@@ -1146,7 +1150,7 @@ def render_report(
     params: PlantParams,
     structure: ModelStructure,
     profile: DelayProfile | None,
-    reports: dict[str, Any],
+    reports: dict[str, HorizonReport],
     fit_runs: Sequence[Run],
     test_runs: Sequence[Run],
     horizons: Sequence[float],

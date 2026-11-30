@@ -15,11 +15,12 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import NamedTuple, TextIO, TypedDict
 
 from flask import Flask, Response, abort, jsonify, request, send_from_directory
 
 import serial
+from auto_battlebot.json_types import ParsedValue, as_float, as_int, as_str
 from auto_battlebot.robot_link.esp32_serial import open_esp32_serial
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -64,6 +65,30 @@ class TelemetryLoss(NamedTuple):
 class Gap(NamedTuple):
     t_s: float
     gap_ms: float
+
+
+Decoded = dict[str, "int | float | str | None"]
+TelemetryValues = dict[str, "int | float | None"]
+Record = dict[str, ParsedValue]
+LinkStats = dict[str, int]
+
+
+class Metrics(TypedDict):
+    rx_bytes_per_s: int
+    sent_hz: float | None
+    acked_hz: float | None
+    failed_hz: float | None
+    ack_pct_1s: float | None
+    ack_pct_session: float | None
+    link_age_s: float | None
+    tlm_hz: int
+    delivery_pct_5s: float | None
+    delivery_pct_session: float | None
+    telemetry_age_s: float | None
+    host_gap_ms: dict[str, float | None]
+    robot_interval_ms: dict[str, float | None]
+    gap_histogram: list[dict[str, str | int]]
+    rtt_ms: dict[str, float | None]
 
 
 MESSAGE_TYPES: dict[int, MessageType] = {
@@ -147,7 +172,7 @@ def finite(value: float) -> float | None:
     return value if math.isfinite(value) else None
 
 
-def decode(msg_type: int, payload: bytes) -> dict[str, Any] | None:
+def decode(msg_type: int, payload: bytes) -> Decoded | None:
     """Decoded fields, or None when the type is unknown or the size is wrong."""
     expected = MESSAGE_TYPES.get(msg_type, (None, None, -1))[2]
     if expected is not None and len(payload) != expected:
@@ -209,17 +234,30 @@ def percentile(sorted_values: list[float], q: float) -> float | None:
     return sorted_values[index]
 
 
-def expand(record: dict[str, Any]) -> dict[str, Any]:
+def expand(record: Record) -> Record:
     """Frame records hold raw hex only, so the 2-minute ring stays small; decode on write."""
     if record.get("kind") != "frame":
         return record
-    payload = bytes.fromhex(record["hex"])
+    payload = bytes.fromhex(as_str(record["hex"], "hex"))
+    msg_type = as_int(record["type"], "type")
     return {
         **record,
-        "name": MESSAGE_TYPES.get(record["type"], (f"0x{record['type']:02X}",))[0],
+        "name": MESSAGE_TYPES.get(msg_type, (f"0x{msg_type:02X}",))[0],
         "len": len(payload),
-        "decoded": decode(record["type"], payload),
+        "decoded": decode(msg_type, payload),
     }
+
+
+def link_stats(decoded: Decoded) -> LinkStats:
+    return {key: as_int(value, key) for key, value in decoded.items()}
+
+
+def telemetry_values(decoded: Decoded) -> TelemetryValues:
+    values: TelemetryValues = {}
+    for key, value in decoded.items():
+        assert not isinstance(value, str)
+        values[key] = value
+    return values
 
 
 class FrameParser:
@@ -299,16 +337,16 @@ class Diagnostics:
 
         self._init_port_state()
 
-        self.events: deque[dict[str, Any]] = deque(maxlen=500)
-        self.text_lines: deque[dict[str, Any]] = deque(maxlen=200)
-        self.ring: deque[dict[str, Any]] = deque()
-        self.capture_file: Any = None
+        self.events: deque[Record] = deque(maxlen=500)
+        self.text_lines: deque[Record] = deque(maxlen=200)
+        self.ring: deque[Record] = deque()
+        self.capture_file: TextIO | None = None
         self.capture_path: Path | None = None
         self.capture_records = 0
 
     def _init_port_state(self) -> None:
         """Port state that survives a counter reset."""
-        self.banner: dict[str, Any] | None = None
+        self.banner: dict[str, str | int | float] | None = None
         self.port: serial.Serial | None = None
         self.port_state = "CLOSED"
         self.port_error = ""
@@ -331,14 +369,14 @@ class Diagnostics:
         self.types: dict[int, TypeStats] = {}
         self.foreign_frames = 0
 
-        self.link: dict[str, Any] | None = None
+        self.link: LinkStats | None = None
         self.link_s = 0.0
         self.link_history: deque[tuple[float, int, int, int]] = deque()
         self.link_session_start: LinkCounters | None = None
         self.link_gap_max_ms = 0.0
         self.dongle_reboots = 0
 
-        self.telemetry: dict[str, Any] | None = None
+        self.telemetry: TelemetryValues | None = None
         self.telemetry_s = 0.0
         self.tlm_received = 0
         self.tlm_dropped = 0
@@ -350,7 +388,7 @@ class Diagnostics:
         self.robot_clock_offset_ms: float | None = None
         self.robot_clock_drift_ms = 0.0
 
-        self.ota: dict[str, Any] | None = None
+        self.ota: Decoded | None = None
         self.ota_s = 0.0
 
         self.sending = False
@@ -374,15 +412,15 @@ class Diagnostics:
         self.interval_rtt_ms: float | None = None
 
     def event(self, level: str, text: str) -> None:
-        record = {"t": time.time(), "level": level, "text": text}
+        record: Record = {"t": time.time(), "level": level, "text": text}
         self.events.append(record)
         self.record({"kind": "event", **record})
 
-    def record(self, record: dict[str, Any]) -> None:
+    def record(self, record: Record) -> None:
         record.setdefault("t", time.time())
         self.ring.append(record)
-        cutoff = record["t"] - RING_SECONDS
-        while self.ring and self.ring[0]["t"] < cutoff:
+        cutoff = as_float(record["t"]) - RING_SECONDS
+        while self.ring and as_float(self.ring[0]["t"]) < cutoff:
             self.ring.popleft()
         if self.capture_file is not None:
             self.capture_file.write(json.dumps(expand(record)) + "\n")
@@ -415,7 +453,7 @@ class Diagnostics:
         self.event("info", f"saved last {RING_SECONDS:.0f} s: {path}")
         return path
 
-    def header_record(self) -> dict[str, Any]:
+    def header_record(self) -> Record:
         return {
             "kind": "header",
             "t": time.time(),
@@ -460,9 +498,9 @@ class Diagnostics:
                 )
             return
         if msg_type == MSG_LINK_STATS:
-            self.on_link_stats(decoded, now)
+            self.on_link_stats(link_stats(decoded), now)
         elif msg_type == MSG_TELEMETRY:
-            self.on_telemetry(decoded, now)
+            self.on_telemetry(telemetry_values(decoded), now)
         elif msg_type == MSG_OTA_STATUS:
             self.ota = decoded
             self.ota_s = now
@@ -476,7 +514,7 @@ class Diagnostics:
                     "dongle or host is on this channel",
                 )
 
-    def on_link_stats(self, s: dict[str, Any], now: float) -> None:
+    def on_link_stats(self, s: LinkStats, now: float) -> None:
         prev = self.link
         if prev is not None:
             gap_ms = (now - self.link_s) * 1000
@@ -508,7 +546,7 @@ class Diagnostics:
         while self.link_history and self.link_history[0][0] < now - 1.05:
             self.link_history.popleft()
 
-    def on_telemetry(self, t: dict[str, Any], now: float) -> None:
+    def on_telemetry(self, t: TelemetryValues, now: float) -> None:
         prev = self.telemetry
         lost = 0
         if prev is not None:
@@ -518,7 +556,7 @@ class Diagnostics:
             if gap_ms > GAP_EVENT_MS:
                 self.big_gaps += 1
                 self.event("warn", f"telemetry gap {gap_ms:.0f} ms")
-            delta = (t["telemetry_seq"] - prev["telemetry_seq"]) & UINT32_MAX
+            delta = (as_int(t["telemetry_seq"]) - as_int(prev["telemetry_seq"])) & UINT32_MAX
             if delta == 0 or delta > 0x7FFFFFFF:
                 self.robot_reboots += 1
                 self.robot_clock_offset_ms = None
@@ -530,7 +568,11 @@ class Diagnostics:
             else:
                 lost = delta - 1
                 self.robot_clock_gaps_ms.append(
-                    Gap(now, ((t["timestamp_ms"] - prev["timestamp_ms"]) & UINT32_MAX) / delta)
+                    Gap(
+                        now,
+                        ((as_int(t["timestamp_ms"]) - as_int(prev["timestamp_ms"])) & UINT32_MAX)
+                        / delta,
+                    )
                 )
             if prev["espnow_channel"] != t["espnow_channel"]:
                 ch = t["espnow_channel"] or "sweeping"
@@ -549,14 +591,14 @@ class Diagnostics:
         self.tlm_dropped += lost
         self.tlm_window.append(TelemetryLoss(now, lost))
 
-        self._update_robot_clock_drift(now * 1000 - t["timestamp_ms"])
+        self._update_robot_clock_drift(now * 1000 - as_int(t["timestamp_ms"]))
 
         self.on_command_echo(t, now)
         self.telemetry = t
         self.telemetry_s = now
 
-    def on_command_echo(self, t: dict[str, Any], now: float) -> None:
-        robot_seq = t["espnow_seq"]
+    def on_command_echo(self, t: TelemetryValues, now: float) -> None:
+        robot_seq = as_int(t["espnow_seq"])
         if t["espnow_age_ms"] == UINT32_MAX or robot_seq == 0:
             return
         if robot_seq == self.cmd_last_robot_seq:
@@ -638,12 +680,11 @@ class Diagnostics:
             for values in self.series.values():
                 values.popleft()
 
-    def metrics(self, now: float) -> dict[str, Any]:
-        m: dict[str, Any] = {}
-        m["rx_bytes_per_s"] = sum(n for _, n in self.rx_log)
-
-        sent_hz = acked_hz = failed_hz = None
-        ack_1s = None
+    def metrics(self, now: float) -> Metrics:
+        sent_hz: float | None = None
+        acked_hz: float | None = None
+        failed_hz: float | None = None
+        ack_1s: float | None = None
         if len(self.link_history) >= 2:
             (t0, s0, a0, f0), (t1, s1, a1, f1) = self.link_history[0], self.link_history[-1]
             span = t1 - t0
@@ -651,55 +692,60 @@ class Diagnostics:
                 sent_hz, acked_hz, failed_hz = (s1 - s0) / span, (a1 - a0) / span, (f1 - f0) / span
             if s1 > s0:
                 ack_1s = min(100.0, 100.0 * (a1 - a0) / (s1 - s0))
-        m.update(sent_hz=sent_hz, acked_hz=acked_hz, failed_hz=failed_hz, ack_pct_1s=ack_1s)
         ack_session = None
         if self.link and self.link_session_start:
             ds = self.link["sent"] - self.link_session_start.sent
             if ds > 0:
                 ack_session = 100.0 * (self.link["acked"] - self.link_session_start.acked) / ds
-        m["ack_pct_session"] = ack_session
-        m["link_age_s"] = now - self.link_s if self.link else None
-
-        m["tlm_hz"] = len(self.types[MSG_TELEMETRY].arrivals) if MSG_TELEMETRY in self.types else 0
         got = len(self.tlm_window)
         lost = sum(n for _, n in self.tlm_window)
-        m["delivery_pct_5s"] = 100.0 * got / (got + lost) if got else None
         total = self.tlm_received + self.tlm_dropped
-        m["delivery_pct_session"] = 100.0 * self.tlm_received / total if total else None
-        m["telemetry_age_s"] = now - self.telemetry_s if self.telemetry else None
-
         host = sorted(g for _, g in self.host_gaps)
         robot = sorted(g for _, g in self.robot_clock_gaps_ms)
-        m["host_gap_ms"] = {
-            "p50": percentile(host, 0.5),
-            "p90": percentile(host, 0.9),
-            "p99": percentile(host, 0.99),
-            "max": host[-1] if host else None,
-            "n": len(host),
-        }
-        m["robot_interval_ms"] = {
-            "p50": percentile(robot, 0.5),
-            "max": robot[-1] if robot else None,
-        }
         edges = [0, 5, 10, 15, 20, 30, 50, 100, 250, 1e9]
-        m["gap_histogram"] = [
-            {
-                "label": f"{lo:g}-{hi:g}" if hi < 1e9 else f">{lo:g}",
-                "count": sum(1 for g in host if lo <= g < hi),
-            }
-            for lo, hi in zip(edges, edges[1:])
-        ]
         rtts = sorted(r for _, r in self.rtt)
-        m["rtt_ms"] = {
-            "min": rtts[0] if rtts else None,
-            "p50": percentile(rtts, 0.5),
-            "p90": percentile(rtts, 0.9),
-            "max": rtts[-1] if rtts else None,
-            "n": len(rtts),
+        return {
+            "rx_bytes_per_s": sum(n for _, n in self.rx_log),
+            "sent_hz": sent_hz,
+            "acked_hz": acked_hz,
+            "failed_hz": failed_hz,
+            "ack_pct_1s": ack_1s,
+            "ack_pct_session": ack_session,
+            "link_age_s": now - self.link_s if self.link else None,
+            "tlm_hz": (
+                len(self.types[MSG_TELEMETRY].arrivals) if MSG_TELEMETRY in self.types else 0
+            ),
+            "delivery_pct_5s": 100.0 * got / (got + lost) if got else None,
+            "delivery_pct_session": 100.0 * self.tlm_received / total if total else None,
+            "telemetry_age_s": now - self.telemetry_s if self.telemetry else None,
+            "host_gap_ms": {
+                "p50": percentile(host, 0.5),
+                "p90": percentile(host, 0.9),
+                "p99": percentile(host, 0.99),
+                "max": host[-1] if host else None,
+                "n": len(host),
+            },
+            "robot_interval_ms": {
+                "p50": percentile(robot, 0.5),
+                "max": robot[-1] if robot else None,
+            },
+            "gap_histogram": [
+                {
+                    "label": f"{lo:g}-{hi:g}" if hi < 1e9 else f">{lo:g}",
+                    "count": sum(1 for g in host if lo <= g < hi),
+                }
+                for lo, hi in zip(edges, edges[1:])
+            ],
+            "rtt_ms": {
+                "min": rtts[0] if rtts else None,
+                "p50": percentile(rtts, 0.5),
+                "p90": percentile(rtts, 0.9),
+                "max": rtts[-1] if rtts else None,
+                "n": len(rtts),
+            },
         }
-        return m
 
-    def checks(self, now: float, m: dict[str, Any]) -> list[dict[str, str]]:
+    def checks(self, now: float, m: Metrics) -> list[dict[str, str]]:
         """Ordered link checklist that stops at the first failing check."""
         out: list[dict[str, str]] = []
         if self._check_reach(out, m):
@@ -708,7 +754,7 @@ class Diagnostics:
             self._check_hygiene(out, m)
         return out
 
-    def _check_reach(self, out: list[dict[str, str]], m: dict[str, Any]) -> bool:
+    def _check_reach(self, out: list[dict[str, str]], m: Metrics) -> bool:
         """Port, dongle, and robot reachable. False when a failure hides everything after it."""
         if self.port_state != "OPEN":
             hint = self.port_error or f"waiting for {self.port_path}"
@@ -718,7 +764,7 @@ class Diagnostics:
             return False
         out.append(check("Serial port", "ok", "OPEN"))
 
-        if self.link is None or m["link_age_s"] > DONGLE_SILENT_S:
+        if self.link is None or m["link_age_s"] is None or m["link_age_s"] > DONGLE_SILENT_S:
             hint = (
                 "No MSG_LINK_STATS in 0.5 s. Wrong device, dongle firmware not flashed, or "
                 "dongle hung (RESET DONGLE, or replug)."
@@ -739,8 +785,12 @@ class Diagnostics:
         out.append(check("Robot heard", "ok", "UNICAST"))
         return True
 
-    def _check_telemetry(self, out: list[dict[str, str]], m: dict[str, Any]) -> None:
-        if self.telemetry is None or m["telemetry_age_s"] > DONGLE_SILENT_S:
+    def _check_telemetry(self, out: list[dict[str, str]], m: Metrics) -> None:
+        if (
+            self.telemetry is None
+            or m["telemetry_age_s"] is None
+            or m["telemetry_age_s"] > DONGLE_SILENT_S
+        ):
             age = "never" if self.telemetry is None else f"{m['telemetry_age_s']:.1f} s ago"
             hint = (
                 f"Last telemetry {age}. Robot rebooted, browned out, out of range, or this "
@@ -765,7 +815,7 @@ class Diagnostics:
         else:
             out.append(check("Channel match", "ok", f"CH {robot_ch}"))
 
-    def _check_rates(self, out: list[dict[str, str]], m: dict[str, Any]) -> None:
+    def _check_rates(self, out: list[dict[str, str]], m: Metrics) -> None:
         ack = m["ack_pct_1s"]
         if ack is not None:
             hint = "MAC-layer ACK failures after retries: range, antenna, or a busy channel."
@@ -776,11 +826,11 @@ class Diagnostics:
             level = grade(delivery, 98, 90)
             out.append(check("Robot to dongle delivery", level, f"{delivery:.1f} %", hint))
         if self.telemetry:
-            lq = self.telemetry["espnow_lq"]
+            lq = as_int(self.telemetry["espnow_lq"], "espnow_lq")
             hint = "Robot's own ACK rate."
             out.append(check("Robot telemetry LQ", grade(lq, 95, 80), f"{lq} %", hint))
 
-    def _check_hygiene(self, out: list[dict[str, str]], m: dict[str, Any]) -> None:
+    def _check_hygiene(self, out: list[dict[str, str]], m: Metrics) -> None:
         if self.foreign_frames:
             hint = (
                 "Frames with our session magic that the robot did not send: a second dongle or "
@@ -811,10 +861,10 @@ class Diagnostics:
                 check(name, "info", "NOT TESTED", "SEND COMMANDS measures the command path.")
             )
 
-    def snapshot(self) -> dict[str, Any]:
+    def snapshot(self) -> dict[str, ParsedValue]:
         now = time.monotonic()
         m = self.metrics(now)
-        types = []
+        types: list[Record] = []
         for msg_type, stats in sorted(self.types.items()):
             name, sender, expected = MESSAGE_TYPES.get(msg_type, (f"0x{msg_type:02X}", "?", None))
             types.append(

@@ -49,7 +49,7 @@ class PlantType(str, Enum):
     MUJOCO = "mujoco"
 
     @classmethod
-    def _missing_(cls, value: object) -> PlantType:
+    def _missing_(cls, value: object) -> PlantType:  # noqa: OBJ001
         raise ValueError(f"unknown plant {value!r}; valid: {', '.join(m.value for m in cls)}")
 
 

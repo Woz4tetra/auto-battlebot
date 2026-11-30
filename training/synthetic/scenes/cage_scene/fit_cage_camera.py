@@ -7,11 +7,11 @@ import argparse
 import csv
 import json
 from pathlib import Path
-from typing import Any
 
 import cv2
 import numpy as np
 
+from auto_battlebot.json_types import JsonObject
 from auto_battlebot.perception.cage_calibration import (
     CageCalibration,
     camera_from_world,
@@ -194,13 +194,13 @@ def main() -> None:
     poses_dir = args.scene_dir / "poses"
     poses_dir.mkdir(parents=True, exist_ok=True)
 
-    priors: dict[str, dict[str, Any]] = {}
+    priors: dict[str, dict[str, float]] = {}
     for prior_file in (
         sorted(args.prior_dir.glob("nhrl_cage_*.toml")) if args.prior_dir.exists() else []
     ):
         priors[prior_file.stem] = pose_summary(load_prior_pose(prior_file))
 
-    rows: list[dict[str, Any]] = []
+    rows: list[JsonObject] = []
     per_event: dict[str, list[np.ndarray]] = {}
     event_cage: dict[str, str] = {}
     seed_prior: np.ndarray | None = None
@@ -214,7 +214,7 @@ def main() -> None:
         meta = json.loads((target_dir / "meta.json").read_text())
         clip, event = meta["clip"], str(meta.get("event_group") or meta.get("event", "unknown"))
         mask = largest_contour_mask(cv2.imread(str(mask_path), cv2.IMREAD_GRAYSCALE))
-        row: dict[str, Any] = {"clip": clip, "event": event, "cage": meta.get("cage")}
+        row: JsonObject = {"clip": clip, "event": event, "cage": meta.get("cage")}
         row["clipped"] = touches_border(mask)
         points = contour_points_off_border(mask, border_margin_px=BORDER_MARGIN_PX)
 
@@ -257,7 +257,8 @@ def main() -> None:
             row["landmark_residual_px"] = residual
 
         r3, t = tf_cam_from_hfield[:3, 2], tf_cam_from_hfield[:3, 3]
-        row["r3_dot_t"] = float(r3 @ t)
+        r3_dot_t = float(r3 @ t)
+        row["r3_dot_t"] = r3_dot_t
         tf_w_from_cam = world_from_camera(tf_cam_from_hfield)
         summary = pose_summary(tf_w_from_cam)
         row.update({k: round(v, 4) for k, v in summary.items()})
@@ -265,7 +266,7 @@ def main() -> None:
         far_px = k_rect @ far_point[:3]
         far_v = far_px[1] / far_px[2]
         checks = {
-            "normal_faces_camera": row["r3_dot_t"] < 0,
+            "normal_faces_camera": r3_dot_t < 0,
             "height_ok": HEIGHT_RANGE_M[0] <= summary["height_m"] <= HEIGHT_RANGE_M[1],
             "tilt_ok": TILT_RANGE_DEG[0] <= summary["tilt_from_down_deg"] <= TILT_RANGE_DEG[1],
             "far_edge_above_centre": far_v < k_rect[1, 2],

@@ -101,12 +101,10 @@ def test_sidecar_action_rewrites_unreviewed_only_with_overwrite() -> None:
 
 
 def test_rejected_bot_skipped_by_download_and_meshing() -> None:
-    rejected = {
-        nhrl_common.STATE_REJECTED_KEY: True,
-        "status": nhrl_common.STATUS_DONE,
-        "thumbnail_file": "bot.png",
-    }
-    accepted = {"status": nhrl_common.STATUS_DONE, "thumbnail_file": "bot.png"}
+    rejected = nhrl_common.BotEntry(
+        rejected=True, status=nhrl_common.STATUS_DONE, thumbnail_file="bot.png"
+    )
+    accepted = nhrl_common.BotEntry(status=nhrl_common.STATUS_DONE, thumbnail_file="bot.png")
     assert nhrl_common.is_rejected(rejected)
     assert not nhrl_common.is_rejected(accepted)
     assert not generate_nhrl_meshes._usable(rejected)
@@ -116,8 +114,10 @@ def test_rejected_bot_skipped_by_download_and_meshing() -> None:
 def test_rejected_thumbnail_is_sticky(tmp_path, monkeypatch) -> None:
     state_dir = tmp_path / "bots"
     state_dir.mkdir()
-    bot = {"cleanName": "clyde", "name": "Clyde", "totalFights": 9, "weightClasses": [12]}
-    entry = {nhrl_common.STATE_REJECTED_KEY: True, "status": "selected"}
+    bot = nhrl_common.BrettZoneBot(
+        clean_name="clyde", name="Clyde", total_fights=9, weight_classes=[12]
+    )
+    entry = nhrl_common.BotEntry(rejected=True, status="selected")
     nhrl_common.save_state(state_dir / nhrl_common.STATE_FILENAME, {"clyde": entry})
     (state_dir / nhrl_common.BOT_CACHE_FILENAME).write_text("[]")
     monkeypatch.setattr(download_nhrl_bots, "load_or_fetch_bots", lambda *a: [bot])
@@ -129,4 +129,4 @@ def test_rejected_thumbnail_is_sticky(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr("sys.argv", ["download_nhrl_bots.py", str(state_dir)])
     download_nhrl_bots.main()
     saved = nhrl_common.load_state(state_dir / nhrl_common.STATE_FILENAME)
-    assert saved["clyde"][nhrl_common.STATE_REJECTED_KEY] is True
+    assert saved["clyde"].rejected is True

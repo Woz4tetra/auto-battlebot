@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from typing import Any
 
 import numpy as np
 import pandas as pd
 
+from auto_battlebot.json_types import JsonObject, JsonValue
 from auto_battlebot.paths import REPO_ROOT
 from auto_battlebot.recording import diag_io
 from auto_battlebot.recording.mcap_io import DiagnosticStatus
@@ -15,7 +15,7 @@ REPO = REPO_ROOT
 TICK_SCHEMA_KEY = "angle_error_deg"
 
 
-def _status(hardware_id: str, name: str, **values: Any) -> DiagnosticStatus:
+def _status(hardware_id: str, name: str, **values: JsonValue) -> DiagnosticStatus:
     return {
         "level": 0,
         "name": name,
@@ -45,7 +45,7 @@ def test_frame_ids_match_frame_id_enum_header() -> None:
 
 
 def test_unrelated_status_adds_no_row() -> None:
-    rows: dict[int, dict[str, Any]] = defaultdict(dict)
+    rows: dict[int, JsonObject] = defaultdict(dict)
     diag_io._merge_status(rows, 10, _status("perception_node", "detector", loss=0.5))
     diag_io._merge_status(rows, 11, _status(diag_io.RUNNER_HW_ID, "unlisted", other=1))
     assert len(rows) == 0

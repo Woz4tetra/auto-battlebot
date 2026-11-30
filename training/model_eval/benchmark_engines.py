@@ -6,11 +6,14 @@ import statistics
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import TypeVar
 
 import cv2
 import numpy as np
 
-from auto_battlebot.perception.trt_yolo import TrtYoloModel, preprocess_frame
+from auto_battlebot.perception.trt_yolo import Preprocessed, TrtYoloModel, preprocess_frame
+
+_Result = TypeVar("_Result")
 
 
 def _percentile(values: list[float], q: float) -> float:
@@ -21,7 +24,7 @@ def _percentile(values: list[float], q: float) -> float:
 
 
 def _time_loop(
-    fn: Callable[[np.ndarray], object], frame: np.ndarray, iterations: int, warmup: int
+    fn: Callable[[np.ndarray], _Result], frame: np.ndarray, iterations: int, warmup: int
 ) -> list[float]:
     for _ in range(warmup):
         fn(frame)
@@ -87,7 +90,7 @@ def main() -> None:
     print(header)
     print("-" * len(header))
 
-    rows: list[dict[str, object]] = []
+    rows: list[dict[str, str | int | float]] = []
     layouts: list[str] = []
 
     for spec in args.candidate:
@@ -109,7 +112,7 @@ def main() -> None:
         blob = np.ascontiguousarray(np.zeros(blob_shape, dtype=np.float32))
         detections = model.infer(frame)
 
-        def _pre(f: np.ndarray, m: TrtYoloModel = model) -> object:
+        def _pre(f: np.ndarray, m: TrtYoloModel = model) -> Preprocessed:
             return preprocess_frame(f, m.input_h, m.input_w, m.letterbox_padding, m.preprocess)
 
         means: dict[str, float] = {}

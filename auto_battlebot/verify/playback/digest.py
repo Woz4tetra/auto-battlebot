@@ -9,8 +9,9 @@ from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Protocol
 
+from auto_battlebot.json_types import JsonObject, ParsedValue, as_dict, as_float, as_list, as_str
 from auto_battlebot.paths import REPO_ROOT
 from auto_battlebot.recording import mcap_io
 from auto_battlebot.verify.playback.clips import Clip, run_clip
@@ -73,9 +74,24 @@ def iter_messages(mcap_path: Path) -> Iterator[tuple[str, bytes]]:
         yield topic, data
 
 
+class Hasher(Protocol):
+    def update(self, data: bytes, /) -> None: ...
+
+    def hexdigest(self) -> str: ...
+
+
+def float_pair(value: ParsedValue, where: str) -> tuple[float, float]:
+    first, second = (as_float(item, where) for item in as_list(value, where))
+    return first, second
+
+
+def str_list(value: ParsedValue, where: str) -> list[str]:
+    return [as_str(item, where) for item in as_list(value, where)]
+
+
 def topic_hashes(messages: Iterable[tuple[str, bytes]]) -> dict[str, str]:
     """SHA-256 of each deterministic topic's payloads in log order."""
-    hashes: dict[str, Any] = defaultdict(hashlib.sha256)
+    hashes: defaultdict[str, Hasher] = defaultdict(hashlib.sha256)
     for topic, data in messages:
         if topic in WALL_TIME_TOPICS or topic.startswith(WALL_TIME_PREFIXES):
             continue
@@ -109,12 +125,13 @@ class RobotFrame:
     def rounded(self) -> RobotFrame:
         return RobotFrame({name: position.rounded() for name, position in self.robots.items()})
 
-    def to_json(self) -> dict[str, list[float]]:
+    def to_json(self) -> JsonObject:
         return {name: [position.x, position.y] for name, position in self.robots.items()}
 
     @classmethod
-    def from_json(cls, data: dict[str, list[float]]) -> RobotFrame:
-        return cls({name: Position(x, y) for name, (x, y) in data.items()})
+    def from_json(cls, value: ParsedValue) -> RobotFrame:
+        data = as_dict(value, "robot frame")
+        return cls({name: Position(*float_pair(xy, name)) for name, xy in data.items()})
 
 
 @dataclass(frozen=True)
@@ -186,17 +203,21 @@ class Series:
     robots: list[RobotFrame] = field(default_factory=list)
     commands: list[Command] = field(default_factory=list)
 
-    def to_json(self) -> dict[str, Any]:
+    def to_json(self) -> JsonObject:
         return {
             "robots": [frame.to_json() for frame in self.robots],
             "commands": [[command.linear, command.angular] for command in self.commands],
         }
 
     @classmethod
-    def from_json(cls, data: dict[str, Any]) -> Series:
+    def from_json(cls, value: ParsedValue) -> Series:
+        data = as_dict(value, "series")
         return cls(
-            robots=[RobotFrame.from_json(frame) for frame in data["robots"]],
-            commands=[Command(linear, angular) for linear, angular in data["commands"]],
+            robots=[RobotFrame.from_json(frame) for frame in as_list(data["robots"], "robots")],
+            commands=[
+                Command(*float_pair(command, "command"))
+                for command in as_list(data["commands"], "commands")
+            ],
         )
 
 
@@ -209,12 +230,21 @@ class LockstepReference:
     red_checks: list[str]
     series: Series | None = None
 
-    def to_json(self) -> dict[str, Any]:
-        return {"hashes": self.hashes, "metrics": self.metrics, "red_checks": self.red_checks}
+    def to_json(self) -> JsonObject:
+        return {
+            "hashes": dict(self.hashes),
+            "metrics": dict(self.metrics),
+            "red_checks": list(self.red_checks),
+        }
 
     @classmethod
-    def from_json(cls, data: dict[str, Any], series: Series | None) -> LockstepReference:
-        return cls(data["hashes"], data["metrics"], data["red_checks"], series)
+    def from_json(cls, value: ParsedValue, series: Series | None) -> LockstepReference:
+        data = as_dict(value, "lockstep reference")
+        hashes = {topic: as_str(h, topic) for topic, h in as_dict(data["hashes"], "hashes").items()}
+        metrics = {
+            name: as_float(m, name) for name, m in as_dict(data["metrics"], "metrics").items()
+        }
+        return cls(hashes, metrics, str_list(data["red_checks"], "red_checks"), series)
 
 
 @dataclass
@@ -229,7 +259,7 @@ class Digest:
     def lockstep_reference(self) -> LockstepReference:
         return LockstepReference(self.hashes, self.metrics, self.red_checks, self.series)
 
-    def to_json(self) -> dict[str, Any]:
+    def to_json(self) -> JsonObject:
         return {**self.lockstep_reference().to_json(), "series": self.series.to_json()}
 
 

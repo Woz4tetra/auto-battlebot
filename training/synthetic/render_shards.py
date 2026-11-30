@@ -10,9 +10,9 @@ import subprocess
 import sys
 import threading
 import time
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from types import FrameType
 
 from synthgen.constants import VIEWS, View
 from synthgen.shards import (
@@ -104,13 +104,24 @@ def render_command(
     ]
 
 
+@dataclass(frozen=True)
+class RunTiming:
+    """One finished render run's timing for the summary record."""
+
+    gpu: int
+    frames: int
+    seconds: float
+    seconds_per_frame: float
+    exit: int
+
+
 def render_shard(
     runs: list[ShardRun],
     gpu: int,
     args: argparse.Namespace,
     passthrough: list[str],
     parts_dir: Path,
-    timings: dict[str, dict[str, Any]],
+    timings: dict[str, RunTiming],
     failures: list[str],
 ) -> None:
     """Render one shard's runs back to back on one GPU."""
@@ -139,13 +150,13 @@ def render_shard(
         seconds = time.monotonic() - began
         written = len(existing_frames(part / "images", run)) - (start - run.start_index)
         per_frame = seconds / written if written > 0 else float("nan")
-        timings[run.name] = {
-            "gpu": gpu,
-            "frames": written,
-            "seconds": round(seconds, 1),
-            "seconds_per_frame": round(per_frame, 3),
-            "exit": code,
-        }
+        timings[run.name] = RunTiming(
+            gpu=gpu,
+            frames=written,
+            seconds=round(seconds, 1),
+            seconds_per_frame=round(per_frame, 3),
+            exit=code,
+        )
         log(
             f"{run.name}: exit {code}, {written} frames in {seconds:.0f} s"
             f" ({per_frame:.2f} s/frame)"
@@ -153,6 +164,10 @@ def render_shard(
         if code != 0:
             failures.append(f"{run.name} exited {code}; see {part / 'render.log'}")
             return
+
+
+def _timing_json(timing: RunTiming | None) -> dict[str, int | float]:
+    return {} if timing is None else asdict(timing)
 
 
 def report_progress(runs: list[ShardRun], parts_dir: Path, done: threading.Event) -> None:
@@ -185,7 +200,7 @@ def record_source(parts_dir: Path) -> Path:
     return patch
 
 
-def stop_children(signum: int, _frame: object) -> None:
+def stop_children(signum: int, _frame: FrameType | None) -> None:
     """Pass a queue cancel on to the containers instead of orphaning them."""
     _stopping.set()
     log(f"signal {signum}: stopping {len(_children)} render(s)")
@@ -196,9 +211,9 @@ def stop_children(signum: int, _frame: object) -> None:
 
 def render_all(
     runs: list[ShardRun], args: argparse.Namespace, passthrough: list[str], parts_dir: Path
-) -> tuple[dict[str, dict[str, Any]], list[str], float]:
+) -> tuple[dict[str, RunTiming], list[str], float]:
     """Every shard at once, one worker thread per GPU: (timings, failures, wall seconds)."""
-    timings: dict[str, dict[str, Any]] = {}
+    timings: dict[str, RunTiming] = {}
     failures: list[str] = []
     done = threading.Event()
     progress = threading.Thread(target=report_progress, args=(runs, parts_dir, done), daemon=True)
@@ -278,7 +293,7 @@ def main() -> int:
         "command": sys.argv,
         "gpus": args.gpus,
         "wall_seconds": round(wall, 1),
-        "runs": [asdict(run) | timings.get(run.name, {}) for run in runs],
+        "runs": [asdict(run) | _timing_json(timings.get(run.name)) for run in runs],
         "merged": asdict(summary),
     }
     (out / SUMMARY_NAME).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")

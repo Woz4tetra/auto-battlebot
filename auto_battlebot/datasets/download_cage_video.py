@@ -11,11 +11,20 @@ import subprocess
 import sys
 import tarfile
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Any
 
 import requests
+
+from auto_battlebot.json_types import (
+    JsonValue,
+    ParsedTable,
+    ParsedValue,
+    as_dict,
+    as_list,
+    to_float,
+    to_int,
+)
 
 API_BASE = "https://brettzone.nhrl.io/brettZone/api.php"
 REQUEST_TIMEOUT = 30
@@ -53,63 +62,146 @@ class Clip:
     bytes_written: int = 0
 
 
-def api_get(path: str, api_key: str | None) -> dict[str, Any]:
+def _text(table: ParsedTable, key: str) -> str:
+    value = table.get(key)
+    return str(value) if value else ""
+
+
+def _count(table: ParsedTable, key: str) -> int:
+    value = table.get(key)
+    return to_int(value, key) if value else 0
+
+
+@dataclass(frozen=True)
+class Tournament:
+    """One BrettZone tournament listing entry."""
+
+    tournament_id: str
+    name: str
+    date: str
+    privacy: str
+    is_test: bool
+
+    @classmethod
+    def from_json(cls, value: ParsedValue) -> Tournament:
+        table = as_dict(value, "tournament")
+        return cls(
+            tournament_id=str(table["tournamentID"]),
+            name=str(table["tournamentName"]),
+            date=tournament_date(table),
+            privacy=_text(table, "privacy"),
+            is_test=bool(table.get("isTest")),
+        )
+
+
+@dataclass(frozen=True)
+class Fight:
+    """One BrettZone fight listing entry, with the tournament name it came under."""
+
+    tournament_id: str
+    game_id: str
+    match_length_s: int
+    cams: int
+    player1: str
+    player2: str
+    player1_clean: str
+    player2_clean: str
+    weight_class: int
+    tournament_name: str
+
+    @classmethod
+    def from_json(cls, value: ParsedValue, tournament_name: str) -> Fight:
+        table = as_dict(value, "fight")
+        return cls(
+            tournament_id=_text(table, "tournamentID"),
+            game_id=_text(table, "id"),
+            match_length_s=_count(table, "matchLength"),
+            cams=_count(table, "cams"),
+            player1=_text(table, "player1"),
+            player2=_text(table, "player2"),
+            player1_clean=_text(table, "player1clean"),
+            player2_clean=_text(table, "player2clean"),
+            weight_class=_count(table, "weightClass") or _count(table, "WeightClass"),
+            tournament_name=tournament_name,
+        )
+
+
+@dataclass(frozen=True)
+class Recording:
+    """One camera recording of a fight."""
+
+    camera: str
+    s3http: str
+    cage: str
+    s3path: str
+
+    @classmethod
+    def from_json(cls, value: ParsedValue) -> Recording:
+        table = as_dict(value, "recording")
+        return cls(
+            camera=_text(table, "camera"),
+            s3http=_text(table, "s3http"),
+            cage=_text(table, "cage"),
+            s3path=_text(table, "s3path"),
+        )
+
+
+def api_get(path: str, api_key: str | None) -> JsonValue:
     headers = {"Accept": "application/json"}
     if api_key:
         headers["X-API-Key"] = api_key
     response = requests.get(f"{API_BASE}{path}", headers=headers, timeout=REQUEST_TIMEOUT)
     response.raise_for_status()
     time.sleep(REQUEST_GAP_S)
-    body: dict[str, Any] = response.json()
+    body: JsonValue = response.json()
     return body
 
 
-def tournament_date(tournament: dict[str, Any]) -> str:
+def tournament_date(tournament: ParsedTable) -> str:
     """Best available date string, since most fields are '0000-00-00 00:00:00'."""
     for field in DATE_FIELDS:
-        value = tournament.get(field) or ""
+        value = _text(tournament, field)
         if value and not value.startswith(NULL_DATE_PREFIX):
             return value
     return ""
 
 
-def select_tournaments(api_key: str | None, since: str) -> list[dict[str, Any]]:
-    payload = api_get("/tournaments", api_key)
+def select_tournaments(api_key: str | None, since: str) -> list[Tournament]:
+    payload = as_dict(api_get("/tournaments", api_key), "/tournaments")
+    tournaments = [Tournament.from_json(entry) for entry in as_list(payload["tournaments"])]
     chosen = [
         tournament
-        for tournament in payload["tournaments"]
-        if tournament_date(tournament) >= since
-        and tournament.get("privacy") == "public"
-        and not tournament.get("isTest")
+        for tournament in tournaments
+        if tournament.date >= since and tournament.privacy == "public" and not tournament.is_test
     ]
-    chosen.sort(key=tournament_date)
+    chosen.sort(key=lambda tournament: tournament.date)
     return chosen
 
 
 def select_fights(
-    tournaments: list[dict[str, Any]],
+    tournaments: list[Tournament],
     api_key: str | None,
     min_length_s: int,
     min_cams: int,
-) -> list[dict[str, Any]]:
+) -> list[Fight]:
     """Every fight long enough and filmed by enough cameras to carry the overhead feed."""
-    fights: list[dict[str, Any]] = []
+    fights: list[Fight] = []
     for tournament in tournaments:
-        tournament_id = tournament["tournamentID"]
+        tournament_id = tournament.tournament_id
         try:
-            payload = api_get(f"/tournaments/{tournament_id}/fights", api_key)
+            payload = as_dict(api_get(f"/tournaments/{tournament_id}/fights", api_key), "fights")
         except requests.HTTPError as error:
             print(f"  {tournament_id}: fight list failed ({error}), skipping")
             continue
+        listed = [
+            Fight.from_json(entry, tournament.name)
+            for entry in as_list(payload.get("fights", []), "fights")
+        ]
         kept = [
             fight
-            for fight in payload.get("fights", [])
-            if (fight.get("matchLength") or 0) >= min_length_s
-            and (fight.get("cams") or 0) >= min_cams
-            and fight.get("id")
+            for fight in listed
+            if fight.match_length_s >= min_length_s and fight.cams >= min_cams and fight.game_id
         ]
-        for fight in kept:
-            fight["_tournamentName"] = tournament["tournamentName"]
         print(f"  {tournament_id}: {len(kept)} eligible fights")
         fights.extend(kept)
     return fights
@@ -120,34 +212,31 @@ def bot_fights(
     api_key: str | None,
     tournament_prefix: str | None,
     min_length_s: int,
-) -> list[dict[str, Any]]:
+) -> list[Fight]:
     """Every public fight for one bot, newest first, optionally one event."""
     payload = api_get(f"/bots/{bot}/fights", api_key)
-    fights = payload.get("fights", []) if isinstance(payload, dict) else payload
+    entries = payload.get("fights", []) if isinstance(payload, dict) else payload
     kept = []
-    for fight in fights:
-        tournament_id = fight.get("tournamentID") or ""
-        if tournament_prefix and not tournament_id.startswith(tournament_prefix):
+    for entry in as_list(entries, "fights"):
+        table = as_dict(entry, "fight")
+        fight = Fight.from_json(table, _text(table, "tournamentName"))
+        if tournament_prefix and not fight.tournament_id.startswith(tournament_prefix):
             continue
-        if (fight.get("matchLength") or 0) < min_length_s:
+        if fight.match_length_s < min_length_s:
             continue
-        fight["id"] = fight.get("id") or fight.get("gameID")
-        fight["_tournamentName"] = fight.get("tournamentName", "")
-        kept.append(fight)
+        kept.append(replace(fight, game_id=fight.game_id or _text(table, "gameID")))
     return kept
 
 
-def sample_fights(
-    fights: list[dict[str, Any]], limit: int, per_tournament: int, seed: int
-) -> list[dict[str, Any]]:
+def sample_fights(fights: list[Fight], limit: int, per_tournament: int, seed: int) -> list[Fight]:
     """Seeded draw, capped per tournament so one event cannot dominate the set."""
     rng = random.Random(seed)
     shuffled = fights[:]
     rng.shuffle(shuffled)
-    picked: list[dict[str, Any]] = []
+    picked: list[Fight] = []
     counts: dict[str, int] = {}
     for fight in shuffled:
-        tournament_id = fight["tournamentID"]
+        tournament_id = fight.tournament_id
         if counts.get(tournament_id, 0) >= per_tournament:
             continue
         picked.append(fight)
@@ -157,9 +246,9 @@ def sample_fights(
     return picked
 
 
-def find_overhead(recordings: list[dict[str, Any]]) -> dict[str, Any] | None:
+def find_overhead(recordings: list[Recording]) -> Recording | None:
     for recording in recordings:
-        if OVERHEAD_RE.match(recording.get("camera") or "") and recording.get("s3http") == "200":
+        if OVERHEAD_RE.match(recording.camera) and recording.s3http == "200":
             return recording
     return None
 
@@ -213,45 +302,48 @@ def download_clip(clip: Clip, destination: Path, encoder: list[str]) -> bool:
     return True
 
 
-def build_clip(fight: dict[str, Any], api_key: str | None) -> Clip | None:
+def build_clip(fight: Fight, api_key: str | None) -> Clip | None:
     """Resolve one fight to an overhead recording and a fight-window clip spec."""
-    tournament_id = fight["tournamentID"]
-    game_id = fight["id"]
+    tournament_id = fight.tournament_id
+    game_id = fight.game_id
     try:
-        detail = api_get(f"/tournaments/{tournament_id}/fights/{game_id}", api_key)["fight"]
+        response = api_get(f"/tournaments/{tournament_id}/fights/{game_id}", api_key)
+        detail = as_dict(as_dict(response, "fight detail")["fight"], "fight")
     except (requests.HTTPError, KeyError) as error:
         print(f"  {tournament_id}/{game_id}: detail failed ({error})")
         return None
 
-    recording = find_overhead(detail.get("recordings", []))
+    recordings = [Recording.from_json(entry) for entry in as_list(detail.get("recordings", []))]
+    recording = find_overhead(recordings)
     if recording is None:
         print(f"  {tournament_id}/{game_id}: no reachable Cage-N-Overhead-High")
         return None
 
-    offset = float(detail.get("fightStartOffset") or 0.0)
-    match_length = int(fight.get("matchLength") or 0)
+    start_offset = detail.get("fightStartOffset")
+    offset = to_float(start_offset, "fightStartOffset") if start_offset else 0.0
+    match_length = fight.match_length_s
     start = max(0.0, offset - PRE_ROLL_S)
     duration = match_length + POST_ROLL_S + (offset - start)
 
-    camera = recording["camera"]
-    player1 = clean_name(fight.get("player1clean") or fight.get("player1") or "")
-    player2 = clean_name(fight.get("player2clean") or fight.get("player2") or "")
+    camera = recording.camera
+    player1 = clean_name(fight.player1_clean or fight.player1)
+    player2 = clean_name(fight.player2_clean or fight.player2)
     filename = f"BZ-{tournament_id}-{player1}-{player2}-{game_id}-{camera}.mp4"
 
     return Clip(
         tournament_id=tournament_id,
-        tournament_name=fight.get("_tournamentName", ""),
+        tournament_name=fight.tournament_name,
         game_id=game_id,
-        player1=fight.get("player1") or "",
-        player2=fight.get("player2") or "",
-        weight_class=int(fight.get("weightClass") or fight.get("WeightClass") or 0),
+        player1=fight.player1,
+        player2=fight.player2,
+        weight_class=fight.weight_class,
         camera=camera,
-        cage=recording.get("cage") or "",
+        cage=recording.cage,
         match_length_s=match_length,
         fight_start_offset_s=offset,
         clip_start_s=start,
         clip_duration_s=duration,
-        source_url=recording["s3path"],
+        source_url=recording.s3path,
         filename=filename,
     )
 
@@ -373,7 +465,7 @@ def fetch_one(clip: Clip, output_dir: Path, encoder: list[str], index: int, dry_
 
 
 def gather_clips(
-    candidates: list[dict[str, Any]],
+    candidates: list[Fight],
     output_dir: Path,
     encoder: list[str],
     args: argparse.Namespace,
@@ -384,7 +476,7 @@ def gather_clips(
     for fight in candidates:
         if len(clips) == args.limit:
             break
-        tournament_id = fight["tournamentID"]
+        tournament_id = fight.tournament_id
         if counts.get(tournament_id, 0) >= args.per_tournament:
             continue
         clip = build_clip(fight, args.brettzone_api_key)

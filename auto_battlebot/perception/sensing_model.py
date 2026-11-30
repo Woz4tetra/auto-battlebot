@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import NamedTuple
 
 import numpy as np
 import torch
 
 from auto_battlebot.compat import tomllib
+from auto_battlebot.json_types import ParsedTable, ParsedValue, as_dict, as_float, as_list
 
 SPEC_VERSION = 1
 EKF_COMPONENTS = ("along", "cross", "theta", "v", "omega")
@@ -20,7 +21,7 @@ GAP_MIN_FRAMES = 2.5
 CLOCK_EPS_S = 1e-6
 
 
-def _require_shape(owner: str, name: str, value: Any, *expected: int) -> None:
+def _require_shape(owner: str, name: str, value: np.ndarray | torch.Tensor, *expected: int) -> None:
     if tuple(value.shape) != expected:
         raise ValueError(f"{owner}.{name} must have shape {expected}, got {tuple(value.shape)}")
 
@@ -35,7 +36,7 @@ class FlipModel(Enum):
     BURSTY = "bursty"
 
 
-def _enum(cls: type[FlipModel], value: Any, where: str) -> FlipModel:
+def _enum(cls: type[FlipModel], value: ParsedValue, where: str) -> FlipModel:
     try:
         return cls(value)
     except ValueError:
@@ -43,13 +44,13 @@ def _enum(cls: type[FlipModel], value: Any, where: str) -> FlipModel:
         raise ValueError(f"{where}: {value!r} is not one of {valid}") from None
 
 
-def _bool(value: Any, where: str) -> bool:
+def _bool(value: ParsedValue, where: str) -> bool:
     if not isinstance(value, bool):
         raise ValueError(f"{where}: {value!r} is not true or false")
     return value
 
 
-def _array(value: Any, where: str, size: int | None = None) -> np.ndarray:
+def _array(value: ParsedValue, where: str, size: int | None = None) -> np.ndarray:
     arr = np.asarray(value, dtype=float)
     if arr.ndim != 1 or (size is not None and arr.size != size):
         want = f"{size} values" if size is not None else "a list"
@@ -59,7 +60,7 @@ def _array(value: Any, where: str, size: int | None = None) -> np.ndarray:
     return arr
 
 
-def _edges(value: Any, where: str) -> np.ndarray:
+def _edges(value: ParsedValue, where: str) -> np.ndarray:
     """Bin left edges: first edge 0, strictly increasing, last bin open-ended."""
     arr = _array(value, where)
     if arr.size == 0 or arr[0] != 0.0 or np.any(np.diff(arr) <= 0.0):
@@ -67,7 +68,7 @@ def _edges(value: Any, where: str) -> np.ndarray:
     return arr
 
 
-def _range(value: Any, where: str) -> tuple[float, float]:
+def _range(value: ParsedValue, where: str) -> tuple[float, float]:
     arr = _array(value, where, 2)
     if arr[0] > arr[1]:
         raise ValueError(f"{where}: range low exceeds high, got {value!r}")
@@ -82,7 +83,9 @@ class DurationTable:
     values_s: np.ndarray
 
     @classmethod
-    def parse(cls, quantiles: Any, rows: Any, cells: int, where: str) -> DurationTable:
+    def parse(
+        cls, quantiles: ParsedValue, rows: ParsedValue, cells: int, where: str
+    ) -> DurationTable:
         q = _array(quantiles, f"{where}.quantiles")
         if q.size < 2 or q[0] != 0.0 or q[-1] != 1.0 or np.any(np.diff(q) <= 0.0):
             raise ValueError(f"{where}.quantiles must run from 0 to 1 and increase")
@@ -187,23 +190,23 @@ class SensingModelFile:
             return cls.from_dict(tomllib.load(f), str(path))
 
     @classmethod
-    def from_dict(cls, d: Mapping[str, Any], where: str = "sensing model") -> SensingModelFile:
+    def from_dict(cls, d: ParsedTable, where: str = "sensing model") -> SensingModelFile:
         version = d.get("spec_version")
         if version != SPEC_VERSION:
             raise ValueError(f"{where}: spec_version {version!r}, this code reads {SPEC_VERSION}")
         robots = {
-            name: _parse_robot(body, f"{where}.robots.{name}")
-            for name, body in d.get("robots", {}).items()
+            name: _parse_robot(as_dict(body, f"{where}.robots.{name}"), f"{where}.robots.{name}")
+            for name, body in as_dict(d.get("robots", {}), f"{where}.robots").items()
         }
         if not robots:
             raise ValueError(f"{where}: no [robots.<role>] tables")
-        r = d["randomization"]
+        r = as_dict(d["randomization"], f"{where}.randomization")
         rnd = Randomization(
             frame_rate_hz=_range(r["frame_rate_hz"], f"{where}.randomization.frame_rate_hz"),
             latency_s=_range(r["latency_s"], f"{where}.randomization.latency_s"),
             frame_drop_scale=_range(r["frame_drop_scale"], "randomization.frame_drop_scale"),
             error_scale=_range(r["error_scale"], f"{where}.randomization.error_scale"),
-            offset_sigma_m=float(r["offset_sigma_m"]),
+            offset_sigma_m=as_float(r["offset_sigma_m"], f"{where}.randomization.offset_sigma_m"),
             flip_scale=_range(r["flip_scale"], f"{where}.randomization.flip_scale"),
             dropout_stretch=_range(r["dropout_stretch"], "randomization.dropout_stretch"),
             ekf_sigma_scale=_range(r["ekf_sigma_scale"], "randomization.ekf_sigma_scale"),
@@ -213,19 +216,19 @@ class SensingModelFile:
             raise ValueError(f"{where}: frame rate must be positive and latency non-negative")
         return cls(
             venue=str(d.get("venue", "")),
-            frame_rate_hz=float(d["frame_rate_hz"]),
-            latency_s=float(d["latency_s"]),
-            frame_drop_prob=float(d["frame_drop_prob"]),
+            frame_rate_hz=as_float(d["frame_rate_hz"], f"{where}.frame_rate_hz"),
+            latency_s=as_float(d["latency_s"], f"{where}.latency_s"),
+            frame_drop_prob=as_float(d["frame_drop_prob"], f"{where}.frame_drop_prob"),
             robots=robots,
             randomization=rnd,
         )
 
 
-def _parse_robot(d: Mapping[str, Any], where: str) -> RobotSpec:
+def _parse_robot(d: ParsedTable, where: str) -> RobotSpec:
     speed = _edges(d["speed_bins_mps"], f"{where}.speed_bins_mps")
     n = speed.size
-    pos = d["position"]
-    head = d["heading"]
+    pos = as_dict(d["position"], f"{where}.position")
+    head = as_dict(d["heading"], f"{where}.heading")
     flip_model = _enum(FlipModel, head["flip_model"], f"{where}.heading.flip_model")
     flip_rate = None
     flip_runs = None
@@ -234,7 +237,7 @@ def _parse_robot(d: Mapping[str, Any], where: str) -> RobotSpec:
         if np.any(flip_rate < 0.0) or np.any(flip_rate > 1.0):
             raise ValueError(f"{where}.heading.flip_rate: probabilities must lie in [0, 1]")
     else:
-        runs = head["flip_runs"]
+        runs = as_dict(head["flip_runs"], f"{where}.heading.flip_runs")
         flip_runs = FlipRuns(
             normal=DurationTable.parse(
                 runs["quantiles"], runs["normal_s"], 1, f"{where}.flip_runs"
@@ -243,7 +246,7 @@ def _parse_robot(d: Mapping[str, Any], where: str) -> RobotSpec:
                 runs["quantiles"], runs["flipped_s"], 1, f"{where}.flip_runs"
             ),
         )
-    drop = d["dropout"]
+    drop = as_dict(d["dropout"], f"{where}.dropout")
     robot_bins = _edges(drop["robot_distance_bins_m"], f"{where}.dropout.robot_distance_bins_m")
     wall_bins = _edges(drop["wall_distance_bins_m"], f"{where}.dropout.wall_distance_bins_m")
     cells = robot_bins.size * wall_bins.size
@@ -256,16 +259,20 @@ def _parse_robot(d: Mapping[str, Any], where: str) -> RobotSpec:
         dropped=DurationTable.parse(
             drop["quantiles"], drop["dropped_s"], cells, f"{where}.dropout.dropped_s"
         ),
-        borrowed=tuple(drop.get("borrowed", [])),
+        borrowed=tuple(
+            str(b) for b in as_list(drop.get("borrowed", []), f"{where}.dropout.borrowed")
+        ),
         enabled=_bool(drop.get("enabled", True), f"{where}.dropout.enabled"),
     )
     ekf = None
     if "ekf_error" in d:
-        e = d["ekf_error"]
+        e = as_dict(d["ekf_error"], f"{where}.ekf_error")
+        e_sigma = as_dict(e["sigma"], f"{where}.ekf_error.sigma")
+        e_tau = as_dict(e["tau_s"], f"{where}.ekf_error.tau_s")
         sigma = np.stack(
-            [_array(e["sigma"][c], f"{where}.ekf_error.sigma.{c}", n) for c in EKF_COMPONENTS]
+            [_array(e_sigma[c], f"{where}.ekf_error.sigma.{c}", n) for c in EKF_COMPONENTS]
         )
-        tau = np.array([float(e["tau_s"][c]) for c in EKF_COMPONENTS])
+        tau = np.array([as_float(e_tau[c], f"{where}.ekf_error.tau_s.{c}") for c in EKF_COMPONENTS])
         if np.any(tau <= 0.0) or np.any(sigma < 0.0):
             raise ValueError(f"{where}.ekf_error: tau must be positive and sigma non-negative")
         ekf = EkfErrorSpec(sigma=sigma, tau_s=tau)
@@ -294,7 +301,10 @@ def _parse_robot(d: Mapping[str, Any], where: str) -> RobotSpec:
         flip_rate=flip_rate,
         flip_runs=flip_runs,
         flip_scale_by_label={
-            str(k): float(v) for k, v in head.get("flip_scale_by_label", {}).items()
+            str(k): as_float(v, f"{where}.heading.flip_scale_by_label.{k}")
+            for k, v in as_dict(
+                head.get("flip_scale_by_label", {}), f"{where}.heading.flip_scale_by_label"
+            ).items()
         },
         dropout=dropout,
         ekf_error=ekf,

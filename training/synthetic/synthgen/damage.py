@@ -50,9 +50,9 @@ class InstanceDamage:
         """Whether this instance carries any damage at all."""
         return self.mechanism != MECHANISM_NONE and self.damage > 0.0
 
-    def as_row(self) -> dict[str, object]:
+    def as_row(self) -> dict[str, str | float | dict[str, list[int]]]:
         """The manifest form: compact, and stable across mechanisms."""
-        row: dict[str, object] = {
+        row: dict[str, str | float | dict[str, list[int]]] = {
             "class": self.class_name,
             "damage": round(float(self.damage), 4),
             "mechanism": self.mechanism,

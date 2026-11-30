@@ -8,13 +8,13 @@ import math
 import multiprocessing
 import os
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 
+from auto_battlebot.calibration.fit_mujoco_plant import FitDoc
 from auto_battlebot.calibration.jig.jig_fit import FitWeights, joint_fit, score
 from auto_battlebot.control import plant
 from auto_battlebot.control.plant import (
@@ -25,6 +25,7 @@ from auto_battlebot.control.plant import (
     make_windows,
     predict_windows,
 )
+from auto_battlebot.json_types import JsonObject, JsonValue
 from auto_battlebot.mujoco_sim import greybox, mass_properties
 from auto_battlebot.mujoco_sim.actuator import NOMINAL_PACK_V, MotorConstants, shape_command
 from auto_battlebot.mujoco_sim.actuator import PlantParams as MujocoParams
@@ -242,23 +243,58 @@ def fit_table(
     return STRUCTURE.apply(params.replace(delay_s=best[1])), profile
 
 
-def score_sim(traces: list[Trace], table: plant.PlantParams) -> dict[str, Any]:
+@dataclass(frozen=True)
+class SimScore:
+    windows: int
+    horizons_s: list[float] = field(default_factory=list)
+    pos_rmse_mm: list[float] = field(default_factory=list)
+    pos_p95_mm: list[float] = field(default_factory=list)
+    head_rmse_deg: list[float] = field(default_factory=list)
+    c1_pos_100ms_mm: float = math.nan
+    c2_pos_400ms_mm: float = math.nan
+    c3_head_400ms_deg: float = math.nan
+
+    def criteria(self) -> dict[str, float]:
+        """The ACCEPT numbers by name, empty when no window scored."""
+        if not self.windows:
+            return {}
+        return {
+            "C1_pos_100ms_mm": self.c1_pos_100ms_mm,
+            "C2_pos_400ms_mm": self.c2_pos_400ms_mm,
+            "C3_head_400ms_deg": self.c3_head_400ms_deg,
+        }
+
+    def to_json(self) -> JsonObject:
+        if not self.windows:
+            return {"windows": 0}
+        out: JsonObject = {
+            "windows": self.windows,
+            "horizons_s": list(self.horizons_s),
+            "pos_rmse_mm": list(self.pos_rmse_mm),
+            "pos_p95_mm": list(self.pos_p95_mm),
+            "head_rmse_deg": list(self.head_rmse_deg),
+        }
+        out.update(self.criteria())
+        return out
+
+
+def score_sim(traces: list[Trace], table: plant.PlantParams) -> SimScore:
     ws = build_windows(traces, table.delay_s, 100_000)
     if ws is None:
-        return {"windows": 0}
+        return SimScore(windows=0)
     rows = score(predict_windows(ws, table, STRUCTURE)).rows
     h = np.asarray(HORIZONS)
     i100, i400 = int(np.argmin(np.abs(h - 0.1))), int(np.argmin(np.abs(h - 0.4)))
-    return {
-        "windows": ws.count(),
-        "horizons_s": list(HORIZONS),
-        "pos_rmse_mm": rows["pos_rmse_mm"].tolist(),
-        "pos_p95_mm": rows["pos_p95_mm"].tolist(),
-        "head_rmse_deg": rows["head_rmse_deg"].tolist(),
-        "C1_pos_100ms_mm": float(rows["pos_rmse_mm"][i100]),
-        "C2_pos_400ms_mm": float(rows["pos_rmse_mm"][i400]),
-        "C3_head_400ms_deg": float(rows["head_rmse_deg"][i400]),
-    }
+    return SimScore(
+        windows=ws.count(),
+        horizons_s=list(HORIZONS),
+        pos_rmse_mm=rows["pos_rmse_mm"].tolist(),
+        pos_p95_mm=rows["pos_p95_mm"].tolist(),
+        head_rmse_deg=rows["head_rmse_deg"].tolist(),
+        c1_pos_100ms_mm=float(rows["pos_rmse_mm"][i100]),
+        c2_pos_400ms_mm=float(rows["pos_rmse_mm"][i400]),
+        c3_head_400ms_deg=float(rows["head_rmse_deg"][i400]),
+    )
 
 
 def analytic(params: MujocoParams, pack_voltage: float) -> dict[str, float]:
@@ -278,53 +314,116 @@ def analytic(params: MujocoParams, pack_voltage: float) -> dict[str, float]:
     }
 
 
-def distill_run(job: dict[str, Any]) -> dict[str, Any]:
+@dataclass(frozen=True)
+class DistillJob:
+    label: str
+    loss: float
+    params: dict[str, float | bool]
+    pack_voltage: float
+    flip_switch: str
+    pitch_gate: float
+    holdout: int
+    delay_windows: int
+    max_windows: int
+
+
+@dataclass(frozen=True)
+class DistillResult:
+    label: str
+    mujoco_loss: float
+    table: dict[str, float]
+    delay_profile: dict[str, list[float]]
+    analytic: dict[str, float]
+    masked: dict[str, float]
+    sim_train: SimScore
+    sim_holdout: SimScore
+    sim_holdout_current: SimScore
+
+    def to_json(self) -> JsonObject:
+        return {
+            "label": self.label,
+            "mujoco_loss": self.mujoco_loss,
+            "table": dict(self.table),
+            "delay_profile": {k: list(v) for k, v in self.delay_profile.items()},
+            "analytic": dict(self.analytic),
+            "masked": dict(self.masked),
+            "sim_train": self.sim_train.to_json(),
+            "sim_holdout": self.sim_holdout.to_json(),
+            "sim_holdout_current": self.sim_holdout_current.to_json(),
+        }
+
+
+def distill_run(job: DistillJob) -> DistillResult:
     """One MuJoCo parameter set in, one grey-box table and its scores out. Runs in a worker."""
-    params = MujocoParams(**job["params"])
-    sim_args = (params, job["pack_voltage"], FlipSwitch(job["flip_switch"]), job["pitch_gate"])
+    params = MujocoParams().replace(**job.params)
+    sim_args = (params, job.pack_voltage, FlipSwitch(job.flip_switch), job.pitch_gate)
     train = [simulate_tape(params, t, *sim_args[1:]) for t in train_tapes()]
-    holdout = [simulate_tape(params, t, *sim_args[1:]) for t in random_tapes(job["holdout"], 1)]
-    start = seed_table(params, job["pack_voltage"])
-    table, profile = fit_table(train, start, job["delay_windows"], job["max_windows"])
+    holdout = [simulate_tape(params, t, *sim_args[1:]) for t in random_tapes(job.holdout, 1)]
+    start = seed_table(params, job.pack_voltage)
+    table, profile = fit_table(train, start, job.delay_windows, job.max_windows)
     current = plant.PlantParams.from_toml(CURRENT_TABLE)
-    return {
-        "label": job["label"],
-        "mujoco_loss": job["loss"],
-        "table": table.to_dict(),
-        "delay_profile": profile,
-        "analytic": analytic(params, job["pack_voltage"]),
-        "masked": {tr.name: tr.masked for tr in train + holdout if tr.masked > 0.0},
-        "sim_train": score_sim(train, table),
-        "sim_holdout": score_sim(holdout, table),
-        "sim_holdout_current": score_sim(holdout, current),
-    }
+    return DistillResult(
+        label=job.label,
+        mujoco_loss=job.loss,
+        table=table.to_dict(),
+        delay_profile=profile,
+        analytic=analytic(params, job.pack_voltage),
+        masked={tr.name: tr.masked for tr in train + holdout if tr.masked > 0.0},
+        sim_train=score_sim(train, table),
+        sim_holdout=score_sim(holdout, table),
+        sim_holdout_current=score_sim(holdout, current),
+    )
+
+
+@dataclass(frozen=True)
+class TableScore:
+    pos_rms_x_noise: list[float]
+    head_rms_x_noise: list[float]
+    pos_rmse_mm: list[float]
+
+
+@dataclass(frozen=True)
+class SessionScores:
+    windows: int
+    horizons_s: list[float]
+    tables: dict[str, TableScore]
+
+    def to_json(self) -> JsonObject:
+        out: JsonObject = {"windows": self.windows, "horizons_s": list(self.horizons_s)}
+        for name, row in self.tables.items():
+            out[name] = {
+                "pos_rms_x_noise": list(row.pos_rms_x_noise),
+                "head_rms_x_noise": list(row.head_rms_x_noise),
+                "pos_rmse_mm": list(row.pos_rmse_mm),
+            }
+        return out
 
 
 def score_sessions(
-    paths: list[Path], doc: dict[str, Any], tables: dict[str, plant.PlantParams]
-) -> dict[str, Any]:
+    paths: list[Path], doc: FitDoc, tables: dict[str, plant.PlantParams]
+) -> SessionScores:
     """Score every table on the held-out flat windows."""
     mp, _ = _model()
     batch = build_batch(
         [load_session(p) for p in paths],
-        horizon_s=doc["horizon_s"],
-        dt=doc["dt"],
+        horizon_s=doc.horizon_s,
+        dt=doc.dt,
         track_half_width=mp.track_half_width,
         wheel_radius=mp.wheel_radius,
     )
     flat = batch.take(np.nonzero(batch.kind == "flat")[0])
-    out: dict[str, Any] = {"windows": len(flat), "horizons_s": list(flat.horizons)}
+    scores: dict[str, TableScore] = {}
     for name, table in tables.items():
         qpos, record_dt = greybox.predict(flat, table)
         err = window_errors(flat, qpos, record_dt)
         pos = err.position_err_m / err.position_sigma_m
         yaw = err.heading_err_rad / err.heading_sigma_rad
-        out[name] = {
-            "pos_rms_x_noise": np.sqrt(np.nanmean(pos**2, axis=0)).tolist(),
-            "head_rms_x_noise": np.sqrt(np.nanmean(yaw**2, axis=0)).tolist(),
-            "pos_rmse_mm": (1e3 * np.sqrt(np.nanmean(err.position_err_m**2, axis=0))).tolist(),
-        }
-    return out
+        scores[name] = TableScore(
+            pos_rms_x_noise=np.sqrt(np.nanmean(pos**2, axis=0)).tolist(),
+            head_rms_x_noise=np.sqrt(np.nanmean(yaw**2, axis=0)).tolist(),
+            pos_rmse_mm=(1e3 * np.sqrt(np.nanmean(err.position_err_m**2, axis=0))).tolist(),
+        )
+    return SessionScores(len(flat), list(flat.horizons), scores)
 
 
 def session_stat(paths: list[Path], what: str) -> float | None:
@@ -342,24 +441,24 @@ def session_stat(paths: list[Path], what: str) -> float | None:
     return float(np.median(values)) if values else None
 
 
-def _print_table(results: list[dict[str, Any]]) -> None:
-    names = list(results[0]["table"])
-    print(f"\n{'':14}" + "".join(f"{r['label']:>11}" for r in results))
+def _print_table(results: list[DistillResult]) -> None:
+    names = list(results[0].table)
+    print(f"\n{'':14}" + "".join(f"{r.label:>11}" for r in results))
     for n in names:
-        print(f"  {n:12}" + "".join(f"{r['table'][n]:11.4g}" for r in results))
+        print(f"  {n:12}" + "".join(f"{r.table[n]:11.4g}" for r in results))
 
 
-def _print_scores(title: str, rows: dict[str, dict[str, Any]]) -> None:
+def _print_scores(title: str, rows: dict[str, SimScore]) -> None:
     print(f"\n{title}")
     print(f"  {'':22}{'C1 pos@100':>11}{'C2 pos@400':>11}{'C3 head@400':>12}")
     print(f"  {'target':22}{'<15 mm':>11}{'<80 mm':>11}{'<8 deg':>12}")
     for name, s in rows.items():
-        if not s.get("windows"):
+        if not s.windows:
             print(f"  {name:22} no windows")
             continue
         print(
-            f"  {name:22}{s['C1_pos_100ms_mm']:9.1f}mm{s['C2_pos_400ms_mm']:9.1f}mm"
-            f"{s['C3_head_400ms_deg']:9.2f}deg"
+            f"  {name:22}{s.c1_pos_100ms_mm:9.1f}mm{s.c2_pos_400ms_mm:9.1f}mm"
+            f"{s.c3_head_400ms_deg:9.2f}deg"
         )
 
 
@@ -448,8 +547,9 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=None, help="default: <fit_dir>/distilled")
     args = ap.parse_args()
 
-    doc = json.loads((args.fit_dir / "fit.json").read_text())
-    sessions = [Path(p) for p in doc["sessions"]] + list(args.holdout)
+    raw: JsonValue = json.loads((args.fit_dir / "fit.json").read_text())
+    doc = FitDoc.from_json(raw)
+    sessions = [Path(p) for p in doc.sessions] + list(args.holdout)
 
     radio = args.radio_delay_ms / 1000.0 if args.radio_delay_ms is not None else None
     if radio is None:
@@ -465,25 +565,23 @@ def main() -> None:
     pack = args.pack_voltage or session_stat(sessions, "vbat") or NOMINAL_PACK_V
     print(f"radio delay {radio * 1e3:.1f} ms, pack {pack:.2f} V")
 
-    runs = sorted(
-        (r for r in doc["runs"] if math.isfinite(r["loss"])), key=lambda r: float(r["loss"])
-    )
+    runs = sorted((r for r in doc.runs if math.isfinite(r.loss)), key=lambda r: float(r.loss))
     if not runs:
         raise SystemExit(f"{args.fit_dir}: no MuJoCo run with a finite loss")
-    keep = [r for r in runs if r["loss"] <= args.loss_ratio * runs[0]["loss"]][: args.max_runs]
+    keep = [r for r in runs if r.loss <= args.loss_ratio * runs[0].loss][: args.max_runs]
     print(f"distilling {len(keep)} of {len(runs)} restarts (loss within {args.loss_ratio}x)")
     jobs = [
-        {
-            "label": "best" if i == 0 else f"{r['zero_mode']}_s{r['seed']}",
-            "loss": float(r["loss"]),
-            "params": r["best"],
-            "pack_voltage": pack,
-            "flip_switch": args.flip_switch,
-            "pitch_gate": math.radians(args.pitch_gate_deg),
-            "holdout": args.holdout_tapes,
-            "delay_windows": args.delay_windows,
-            "max_windows": args.max_windows,
-        }
+        DistillJob(
+            label="best" if i == 0 else f"{r.zero_mode}_s{r.seed}",
+            loss=float(r.loss),
+            params=r.best,
+            pack_voltage=pack,
+            flip_switch=args.flip_switch,
+            pitch_gate=math.radians(args.pitch_gate_deg),
+            holdout=args.holdout_tapes,
+            delay_windows=args.delay_windows,
+            max_windows=args.max_windows,
+        )
         for i, r in enumerate(keep)
     ]
     pin_one_blas_thread_per_worker()
@@ -494,63 +592,66 @@ def main() -> None:
         results = list(pool.map(distill_run, jobs))
 
     best = results[0]
-    table = plant.PlantParams.from_dict(best["table"])
+    table = plant.PlantParams.from_dict(best.table)
     final = table.replace(delay_s=table.delay_s + radio)
 
     _print_table(results)
-    a = best["analytic"]
+    a = best.analytic
     print(
         f"\nanalytic (best run, no friction): free speed {a['free_speed_m_s']:.2f} m/s,"
         f" brake tau {a['brake_tau_s'] * 1e3:.0f} ms,"
         f" current-limited accel {a['current_limited_accel_m_s2']:.1f} m/s^2"
     )
-    if best["masked"]:
+    if best.masked:
         print("\npitch-gated tapes (fraction of samples dropped), best run:")
-        for name, frac in best["masked"].items():
+        for name, frac in best.masked.items():
             print(f"  {name:22} {frac:.0%}")
     _print_scores(
         "sim holdout (random stick tapes through MuJoCo), best run:",
         {
-            "distilled": best["sim_holdout"],
-            "current config": best["sim_holdout_current"],
-            "distilled (train)": best["sim_train"],
+            "distilled": best.sim_holdout,
+            "current config": best.sim_holdout_current,
+            "distilled (train)": best.sim_train,
         },
     )
 
-    spread = {
+    spread: JsonObject = {
         n: {
-            "min": float(min(r["table"][n] for r in results)),
-            "max": float(max(r["table"][n] for r in results)),
+            "min": float(min(r.table[n] for r in results)),
+            "max": float(max(r.table[n] for r in results)),
         }
-        for n in best["table"]
+        for n in best.table
     }
-    report: dict[str, Any] = {
+    report: JsonObject = {
         "fit_dir": str(args.fit_dir),
         "radio_delay_s": radio,
         "pack_voltage": pack,
         "flip_switch": args.flip_switch,
         "pitch_gate_deg": args.pitch_gate_deg,
-        "plant": final.to_dict(),
-        "runs": results,
+        "plant": dict(final.to_dict()),
+        "runs": [r.to_json() for r in results],
         "spread": spread,
     }
 
     if args.holdout:
         tables = {"distilled": table, "current_config": plant.PlantParams.from_toml(CURRENT_TABLE)}
-        if "greybox" in doc:
-            tables["direct_greybox"] = plant.PlantParams.from_dict(doc["greybox"]["params"])
+        if doc.greybox is not None:
+            tables["direct_greybox"] = plant.PlantParams.from_dict(doc.greybox.params)
         real = score_sessions(list(args.holdout), doc, tables)
-        report["sessions"] = real
-        print(f"\nheld-out sessions, {real['windows']} flat windows, position RMS (mm) at", end="")
-        print("".join(f" {h:.1f}s" for h in real["horizons_s"]))
+        report["sessions"] = real.to_json()
+        print(f"\nheld-out sessions, {real.windows} flat windows, position RMS (mm) at", end="")
+        print("".join(f" {h:.1f}s" for h in real.horizons_s))
         for name in tables:
-            row = real[name]
-            mm = " ".join(f"{v:6.1f}" for v in row["pos_rmse_mm"])
-            nx = " ".join(f"{v:5.1f}x" for v in row["pos_rms_x_noise"])
+            row = real.tables[name]
+            mm = " ".join(f"{v:6.1f}" for v in row.pos_rmse_mm)
+            nx = " ".join(f"{v:5.1f}x" for v in row.pos_rms_x_noise)
             print(f"  {name:16} {mm}   ({nx} noise)")
         validation = args.fit_dir / "validation.json"
         if validation.exists():
-            report["mujoco_validation"] = json.loads(validation.read_text()).get("check1_2_errors")
+            checks: JsonValue = json.loads(validation.read_text())
+            if not isinstance(checks, dict):
+                raise TypeError(f"{validation}: expected a JSON object")
+            report["mujoco_validation"] = checks.get("check1_2_errors")
 
     out = args.out or args.fit_dir / "distilled"
     out.mkdir(parents=True, exist_ok=True)
@@ -569,7 +670,7 @@ def main() -> None:
     print(f"\nwrote {out / 'plant.toml'}")
     print(f"wrote {out / 'distill.json'}")
     print(f"wrote {out / 'plant_steps.png'}")
-    bad = [k for k, lim in ACCEPT.items() if best["sim_holdout"].get(k, math.inf) > lim]
+    bad = [k for k, lim in ACCEPT.items() if best.sim_holdout.criteria().get(k, math.inf) > lim]
     if bad:
         print(f"sim holdout misses {', '.join(bad)}: the M4 form is not absorbing the MuJoCo model")
 

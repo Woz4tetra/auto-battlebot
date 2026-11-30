@@ -6,12 +6,21 @@ import math
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any
 
 import mujoco
 import numpy as np
 import torch
 
+from auto_battlebot.json_types import (
+    JsonObject,
+    ParsedValue,
+    as_bool,
+    as_dict,
+    as_float,
+    as_int,
+    as_list,
+    as_str,
+)
 from auto_battlebot.mujoco_sim import mass_properties
 from auto_battlebot.mujoco_sim.actuator import MotorConstants
 from auto_battlebot.mujoco_sim.actuator import PlantParams as MjPlantParams
@@ -270,8 +279,132 @@ def _scaled(rng: tuple[float, float], s: float) -> tuple[float, float]:
     return 1.0 - s * (1.0 - rng[0]), 1.0 + s * (rng[1] - 1.0)
 
 
+def _floats(value: ParsedValue, where: str) -> list[float]:
+    return [as_float(v, where) for v in as_list(value, where)]
+
+
+def _number(value: ParsedValue, where: str) -> float:
+    return as_int(value, where) if isinstance(value, int) else as_float(value, where)
+
+
+@dataclass(frozen=True)
+class ScenarioSlot:
+    present: bool
+    kind: int
+    x: float
+    y: float
+    r: float
+
+    @classmethod
+    def from_json(cls, value: ParsedValue) -> ScenarioSlot:
+        d = as_dict(value, "slot")
+        return cls(
+            present=as_bool(d["present"], "present"),
+            kind=as_int(d["kind"], "kind"),
+            x=as_float(d["x"], "x"),
+            y=as_float(d["y"], "y"),
+            r=as_float(d["r"], "r"),
+        )
+
+
+@dataclass(frozen=True)
+class ScenarioHouse:
+    present: bool
+    x: float
+    y: float
+
+    @classmethod
+    def from_json(cls, value: ParsedValue) -> ScenarioHouse:
+        d = as_dict(value, "house")
+        return cls(
+            present=as_bool(d["present"], "present"),
+            x=as_float(d["x"], "x"),
+            y=as_float(d["y"], "y"),
+        )
+
+
+@dataclass(frozen=True)
+class Scenario:
+    """One world's episode, exported for `LockstepWorld` to replay."""
+
+    arena_half: list[float]
+    our_pose: list[float]
+    opp_pose: list[float]
+    opp_size: list[float]
+    opp_params: dict[str, float]
+    slots: list[ScenarioSlot]
+    house: ScenarioHouse
+    episode_s: float
+    seed: int = 0
+    robot: str = "mr_stabs_mk2"
+    opp_model: str | None = None
+    driver: int = 0
+    holdout: bool = True
+    replay_index: int = 0
+    replay_t: float = 0.0
+    run_away: float = 0.0
+    latency: float = 0.06
+    slew_per_s: float = 0.0
+    guard_scale: float = 1.0
+    trace: bool = False
+
+    @classmethod
+    def from_json(cls, value: ParsedValue) -> Scenario:
+        d = as_dict(value, "scenario")
+        opp_model = d.get("opp_model")
+        return cls(
+            arena_half=_floats(d["arena_half"], "arena_half"),
+            our_pose=_floats(d["our_pose"], "our_pose"),
+            opp_pose=_floats(d["opp_pose"], "opp_pose"),
+            opp_size=_floats(d["opp_size"], "opp_size"),
+            opp_params={
+                k: _number(v, k) for k, v in as_dict(d["opp_params"], "opp_params").items()
+            },
+            slots=[ScenarioSlot.from_json(v) for v in as_list(d["slots"], "slots")],
+            house=ScenarioHouse.from_json(d["house"]),
+            episode_s=as_float(d["episode_s"], "episode_s"),
+            seed=as_int(d.get("seed", 0), "seed"),
+            robot=as_str(d.get("robot", "mr_stabs_mk2"), "robot"),
+            opp_model=as_str(opp_model, "opp_model") if opp_model is not None else None,
+            driver=as_int(d.get("driver", 0), "driver"),
+            holdout=as_bool(d.get("holdout", True), "holdout"),
+            replay_index=as_int(d.get("replay_index", 0), "replay_index"),
+            replay_t=as_float(d.get("replay_t", 0.0), "replay_t"),
+            run_away=as_float(d.get("run_away", 0.0), "run_away"),
+            latency=as_float(d.get("latency", 0.06), "latency"),
+            slew_per_s=as_float(d.get("slew_per_s", 0.0), "slew_per_s"),
+            guard_scale=as_float(d.get("guard_scale", 1.0), "guard_scale"),
+            trace=as_bool(d.get("trace", False), "trace"),
+        )
+
+    def to_json(self) -> JsonObject:
+        out: JsonObject = {
+            "seed": self.seed,
+            "robot": self.robot,
+            "opp_model": self.opp_model,
+            "driver": self.driver,
+            "holdout": self.holdout,
+            "arena_half": list(self.arena_half),
+            "our_pose": list(self.our_pose),
+            "opp_pose": list(self.opp_pose),
+            "opp_size": list(self.opp_size),
+            "opp_params": dict(self.opp_params),
+            "replay_index": self.replay_index,
+            "replay_t": self.replay_t,
+            "slots": [
+                {"present": s.present, "kind": s.kind, "x": s.x, "y": s.y, "r": s.r}
+                for s in self.slots
+            ],
+            "house": {"present": self.house.present, "x": self.house.x, "y": self.house.y},
+            "run_away": self.run_away,
+            "latency": self.latency,
+            "episode_s": self.episode_s,
+        }
+        return out
+
+
 def build_model(
-    mp: Any,
+    mp: mass_properties.MassProperties,
     params: MjPlantParams,
     collision: CollisionSet,
     timestep: float,
@@ -446,7 +579,7 @@ class WarpNavEnv:
                 role[i] = 4
             elif n == "house_bot":
                 role[i] = 5
-        self.geom_role: Any = wp.array(role, dtype=int)
+        self.geom_role: wp.array = wp.array(role, dtype=int)
         self.wall_geoms = [names.index(f"arena_wall_{i}") for i in range(WALL_MOCAPS)]
         self.block_geoms = [names.index(f"wall_block_{i}") for i in range(BLOCK_MOCAPS)]
         self.opp_geom = names.index("opponent")
@@ -483,10 +616,12 @@ class WarpNavEnv:
         self.fw = wp.zeros((w, warp_kernels.FW_COLUMNS), dtype=float)
         self.shaping = wp.zeros((w, 9), dtype=float)
         self.upside_wp = wp.zeros(w, dtype=int)
-        self.moving: Any = wp.array(np.array([OPP_MOCAP, HOUSE_MOCAP], dtype=np.int32), dtype=int)
+        self.moving: wp.array = wp.array(
+            np.array([OPP_MOCAP, HOUSE_MOCAP], dtype=np.int32), dtype=int
+        )
         self.mover_vel = wp.zeros((w, 2, 3), dtype=float)
         self.flags_wp = wp.zeros((w, 7), dtype=float)
-        self.wheel_dofs: Any = wp.array(self.index.wheel_dofs.astype(np.int32), dtype=int)
+        self.wheel_dofs: wp.array = wp.array(self.index.wheel_dofs.astype(np.int32), dtype=int)
         self.emf = float(self.mp.gear_ratio * self.mp.motor_kt)
         self.direct = 1 if self.profile.command == CommandPath.OPEN_LOOP_ESC else 0
         self.arc_rule = (
@@ -518,7 +653,7 @@ class WarpNavEnv:
         self.upside = t(self.upside_wp)
         self.transport_ring_t = t(self.transport_ring)
         self.drive_ring_t = t(self.drive_ring)
-        self._graph: Any = None
+        self._graph: wp.Graph | None = None
 
         dev, dt = self.device, self.dtype
         z = torch.zeros(w, device=dev, dtype=dt)
@@ -993,7 +1128,7 @@ class WarpNavEnv:
         f.stamp = torch.where(mask, now, f.stamp)
         f.last_measured = torch.where(mask, now - 1.0, f.last_measured)
 
-    def export_scenarios(self) -> list[dict[str, Any]]:
+    def export_scenarios(self) -> list[Scenario]:
         """Each world's current episode as a plain dict `LockstepWorld` can replay."""
         if bool((self.steps != 0).any()):
             raise RuntimeError("export_scenarios needs the state straight after reset(seed)")
@@ -1028,38 +1163,38 @@ class WarpNavEnv:
         }
         for i in range(self.num_worlds):
             out.append(
-                {
-                    "seed": i,
-                    "robot": self.cfg.robot,
-                    "opp_model": self.profile.opponent_footprints[int(self.opp_model[i])],
-                    "driver": int(self.policy_opp.driver[i]),
-                    "holdout": self.cfg.holdout,
-                    "arena_half": to(self.arena_half[i]),
-                    "our_pose": [float(q[i, 0]), float(q[i, 1]), float(yaw[i])],
-                    "opp_pose": [float(opp[i, 0]), float(opp[i, 1]), float(oyaw[i])],
-                    "opp_size": to(osize[i]),
-                    "opp_params": {k: v[i] for k, v in cols.items()},
-                    "replay_index": int(self.opponents.replay_index[i]),
-                    "replay_t": float(self.opponents.replay_t[i]),
-                    "slots": [
-                        {
-                            "present": bool(self.slot_present[i, k]),
-                            "kind": int(self.slot_kind[i, k]),
-                            "x": float(self.slot_xy[i, k, 0]),
-                            "y": float(self.slot_xy[i, k, 1]),
-                            "r": float(self.slot_r[i, k]),
-                        }
+                Scenario(
+                    seed=i,
+                    robot=self.cfg.robot,
+                    opp_model=self.profile.opponent_footprints[int(self.opp_model[i])],
+                    driver=int(self.policy_opp.driver[i]),
+                    holdout=self.cfg.holdout,
+                    arena_half=to(self.arena_half[i]),
+                    our_pose=[float(q[i, 0]), float(q[i, 1]), float(yaw[i])],
+                    opp_pose=[float(opp[i, 0]), float(opp[i, 1]), float(oyaw[i])],
+                    opp_size=to(osize[i]),
+                    opp_params={k: v[i] for k, v in cols.items()},
+                    replay_index=int(self.opponents.replay_index[i]),
+                    replay_t=float(self.opponents.replay_t[i]),
+                    slots=[
+                        ScenarioSlot(
+                            present=bool(self.slot_present[i, k]),
+                            kind=int(self.slot_kind[i, k]),
+                            x=float(self.slot_xy[i, k, 0]),
+                            y=float(self.slot_xy[i, k, 1]),
+                            r=float(self.slot_r[i, k]),
+                        )
                         for k in range(N_HAZARD_SLOTS)
                     ],
-                    "house": {
-                        "present": bool(self.house_present[i]),
-                        "x": float(house[i, 0]),
-                        "y": float(house[i, 1]),
-                    },
-                    "run_away": float(self.run_away[i]),
-                    "latency": float(self.latency[i]),
-                    "episode_s": self.cfg.episode_s,
-                }
+                    house=ScenarioHouse(
+                        present=bool(self.house_present[i]),
+                        x=float(house[i, 0]),
+                        y=float(house[i, 1]),
+                    ),
+                    run_away=float(self.run_away[i]),
+                    latency=float(self.latency[i]),
+                    episode_s=self.cfg.episode_s,
+                )
             )
         return out
 

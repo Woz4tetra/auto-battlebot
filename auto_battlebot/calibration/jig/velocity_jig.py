@@ -6,11 +6,12 @@ import re
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Iterable, Sequence
 
 import numpy as np
 
 from auto_battlebot.compat import tomllib
+from auto_battlebot.json_types import ParsedTable, as_dict, to_float, to_int
 
 G_MPS2 = 9.80665
 DEG_TO_RAD = np.pi / 180.0
@@ -379,19 +380,19 @@ class ClockProbe:
     total: int = 0
 
     @classmethod
-    def from_toml(cls, data: dict[str, Any] | None) -> ClockProbe | None:
+    def from_toml(cls, data: ParsedTable | None) -> ClockProbe | None:
         if not data:
             return None
         return cls(
-            offset_ms=float(data["offset_ms"]),
-            residual_ms=float(data.get("residual_ms", 0.0)),
-            at_host_ms=float(data.get("at_host_ms", 0.0)),
-            at_jig_ms=float(data.get("at_jig_ms", 0.0)),
-            kept=int(data.get("kept", 0)),
-            total=int(data.get("total", 0)),
+            offset_ms=to_float(data["offset_ms"]),
+            residual_ms=to_float(data.get("residual_ms", 0.0)),
+            at_host_ms=to_float(data.get("at_host_ms", 0.0)),
+            at_jig_ms=to_float(data.get("at_jig_ms", 0.0)),
+            kept=to_int(data.get("kept", 0)),
+            total=to_int(data.get("total", 0)),
         )
 
-    def to_toml_table(self) -> dict[str, Any]:
+    def to_toml_table(self) -> dict[str, float | int]:
         return {
             "offset_ms": self.offset_ms,
             "residual_ms": self.residual_ms,
@@ -463,12 +464,12 @@ class ProtocolSegment:
     label: str
 
     @classmethod
-    def from_toml(cls, data: dict[str, Any]) -> ProtocolSegment:
+    def from_toml(cls, data: ParsedTable) -> ProtocolSegment:
         return cls(
-            t0=float(data["t0"]),
-            t1=float(data["t1"]),
-            linear=float(data.get("linear", 0.0)),
-            angular=float(data.get("angular", 0.0)),
+            t0=to_float(data["t0"]),
+            t1=to_float(data["t1"]),
+            linear=to_float(data.get("linear", 0.0)),
+            angular=to_float(data.get("angular", 0.0)),
             label=str(data.get("label", "")),
         )
 
@@ -486,14 +487,14 @@ class PauseWindow:
         return self.t_end - self.t_start
 
     @classmethod
-    def from_toml(cls, data: dict[str, Any]) -> PauseWindow | None:
+    def from_toml(cls, data: ParsedTable) -> PauseWindow | None:
         """None for a sidecar written before host windows were recorded."""
         if "t_start" not in data or "t_end" not in data:
             return None
         return cls(
-            t_start=float(data["t_start"]),
-            t_end=float(data["t_end"]),
-            program_t=float(data.get("program_t", 0.0)),
+            t_start=to_float(data["t_start"]),
+            t_end=to_float(data["t_end"]),
+            program_t=to_float(data.get("program_t", 0.0)),
         )
 
 
@@ -535,10 +536,10 @@ class WaveformSpec:
     channel: str
     role: str = "fit"
     label: str = ""
-    params: dict[str, Any] = field(default_factory=dict)
+    params: ParsedTable = field(default_factory=dict)
 
     @classmethod
-    def from_toml_table(cls, data: dict[str, Any]) -> WaveformSpec:
+    def from_toml_table(cls, data: ParsedTable) -> WaveformSpec:
         kind = str(data.get("kind", "")).strip()
         channel = str(data.get("channel", "")).strip()
         role = str(data.get("role", "fit")).strip()
@@ -554,7 +555,7 @@ class WaveformSpec:
             channel=channel,
             role=role,
             label=str(data.get("label", "")),
-            params=dict(data.get("params", {})),
+            params=dict(as_dict(data.get("params", {}), "params")),
         )
 
     def matches(
@@ -579,7 +580,7 @@ class WaveformSpec:
         for key in ("amplitudes", "linear", "angular"):
             value = self.params.get(key)
             if isinstance(value, (list, tuple)) and value:
-                return tuple(float(v) for v in value)
+                return tuple(to_float(v) for v in value)
         value = self.params.get("amplitude")
         return (float(value),) if isinstance(value, (int, float)) else ()
 
@@ -588,16 +589,16 @@ class WaveformSpec:
         """Excitation band, for comparing command energy against the plant corner."""
         p = self.params
         if self.kind == "chirp":
-            return float(p.get("f0_hz", 0.2)), float(p.get("f1_hz", 8.0))
+            return to_float(p.get("f0_hz", 0.2)), to_float(p.get("f1_hz", 8.0))
         if self.kind in ("sine", "triangle"):
-            f = float(p.get("freq_hz", 1.0))
+            f = to_float(p.get("freq_hz", 1.0))
             return f, f
         if self.kind == "prbs":
-            bit_s = max(float(p.get("bit_ms", 60.0)) * 1e-3, 1e-6)
-            duration = max(float(p.get("duration_s", 30.0)), bit_s)
+            bit_s = max(to_float(p.get("bit_ms", 60.0)) * 1e-3, 1e-6)
+            duration = max(to_float(p.get("duration_s", 30.0)), bit_s)
             return 1.0 / duration, 1.0 / (2.0 * bit_s)
         if self.kind in ("step", "staircase", "coast", "grid"):
-            hold = max(float(p.get("hold_s", 2.0)), 1e-6)
+            hold = max(to_float(p.get("hold_s", 2.0)), 1e-6)
             return 0.0, 1.0 / (2.0 * hold)
         return None
 
@@ -645,7 +646,7 @@ class RunRecord:
     cmd_ang_requested: np.ndarray | None = None
     meas_ch_a: np.ndarray | None = None
     meas_ch_b: np.ndarray | None = None
-    provenance: dict[str, Any] = field(default_factory=dict)
+    provenance: ParsedTable = field(default_factory=dict)
     waive_still_holds: bool = False
 
     @property
@@ -687,7 +688,7 @@ class Session:
     guard_plates_on: bool = False
     weapon_disabled: bool = False
     encoder_rate_limit: float | None = None
-    provenance: dict[str, Any] = field(default_factory=dict)
+    provenance: ParsedTable = field(default_factory=dict)
     runs: list[RunRecord] = field(default_factory=list)
     orphans: list[str] = field(default_factory=list)
 
@@ -748,20 +749,20 @@ def read_command_log(path: Path | str) -> dict[str, np.ndarray]:
     return out
 
 
-def _hold_window(data: dict[str, Any] | None) -> tuple[float, float] | None:
+def _hold_window(data: ParsedTable | None) -> tuple[float, float] | None:
     if not data or "start" not in data or "end" not in data:
         return None
-    return float(data["start"]), float(data["end"])
+    return to_float(data["start"]), to_float(data["end"])
 
 
-def _pause_windows(entries: list[dict[str, Any]], cmd_t: np.ndarray) -> list[PauseWindow]:
+def _pause_windows(entries: Sequence[ParsedTable], cmd_t: np.ndarray) -> list[PauseWindow]:
     """Pause windows from the sidecar, or reconstructed from the command stream."""
     if not entries:
         return []
     parsed = [PauseWindow.from_toml(entry) for entry in entries]
     if all(p is not None for p in parsed):
         return [p for p in parsed if p is not None]
-    return pause_windows_from_commands(cmd_t, [float(e.get("program_t", 0.0)) for e in entries])
+    return pause_windows_from_commands(cmd_t, [to_float(e.get("program_t", 0.0)) for e in entries])
 
 
 def _log_index(name: str) -> tuple[int, str]:
@@ -862,16 +863,16 @@ def load_session_dir(path: Path | str, *, commands: str = "measured") -> Session
     if not path.is_dir():
         raise ValueError(f"{path}: not a session directory")
 
-    meta: dict[str, Any] = {}
+    meta: ParsedTable = {}
     session_toml = path / "session.toml"
     if session_toml.exists():
         with open(session_toml, "rb") as handle:
             meta = tomllib.load(handle)
-        schema = int(meta.get("schema", 0))
+        schema = to_int(meta.get("schema", 0))
         if schema != SIDECAR_SCHEMA:
             raise ValueError(f"{session_toml}: schema {schema}, this build reads {SIDECAR_SCHEMA}")
 
-    info = meta.get("session", {})
+    info = as_dict(meta.get("session", {}), "session")
     session = Session(
         path=path,
         session_id=str(info.get("id", path.name)),
@@ -883,9 +884,9 @@ def load_session_dir(path: Path | str, *, commands: str = "measured") -> Session
         guard_plates_on=bool(info.get("guard_plates_on", False)),
         weapon_disabled=bool(info.get("weapon_disabled", False)),
         encoder_rate_limit=(
-            None if info.get("encoder_rate_limit") is None else float(info["encoder_rate_limit"])
+            None if info.get("encoder_rate_limit") is None else to_float(info["encoder_rate_limit"])
         ),
-        provenance=dict(meta.get("provenance", {})),
+        provenance=dict(as_dict(meta.get("provenance", {}), "provenance")),
     )
 
     sidecars = sorted(

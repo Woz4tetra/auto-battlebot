@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import NamedTuple
 
 import numpy as np
 import pandas as pd
 
+from auto_battlebot.json_types import JsonValue, as_dict, as_float
 from auto_battlebot.mujoco_sim.actuator import (
     NOMINAL_PACK_V,
     PlantParams,
@@ -38,6 +39,27 @@ class Tapes(NamedTuple):
     zero: np.ndarray
 
 
+@dataclass(frozen=True)
+class SessionMeta:
+    noise_xy: float
+    noise_yaw: float
+    noise_pitch: float
+    radio_delay_s: float | None
+
+    @classmethod
+    def from_json(cls, value: JsonValue) -> SessionMeta:
+        meta = as_dict(value, "session.json")
+        floor = as_dict(meta.get("noise_floor", {}), "noise_floor")
+        radio = as_dict(meta.get("radio_delay") or {}, "radio_delay")
+        lag = as_dict(radio.get("linear") or {}, "radio_delay.linear").get("lag_s")
+        return cls(
+            noise_xy=as_float(floor.get("sigma_xy", floor.get("sigma_x", 0.002)), "sigma_xy"),
+            noise_yaw=as_float(floor.get("sigma_yaw", 0.01), "sigma_yaw"),
+            noise_pitch=as_float(floor.get("sigma_pitch", 0.01), "sigma_pitch"),
+            radio_delay_s=as_float(lag, "lag_s") if lag is not None else None,
+        )
+
+
 @dataclass
 class Session:
     name: str
@@ -46,32 +68,29 @@ class Session:
     measurements: pd.DataFrame
     commands: pd.DataFrame
     windows: pd.DataFrame
-    meta: dict[str, Any]
+    meta: SessionMeta
 
     @property
     def noise_xy(self) -> float:
-        floor = self.meta.get("noise_floor", {})
-        return float(floor.get("sigma_xy", floor.get("sigma_x", 0.002)))
+        return self.meta.noise_xy
 
     @property
     def noise_yaw(self) -> float:
-        return float(self.meta.get("noise_floor", {}).get("sigma_yaw", 0.01))
+        return self.meta.noise_yaw
 
     @property
     def radio_delay_s(self) -> float | None:
         """Stick-to-ESP32 delay from the throttle channel, which a punch or hold moves most."""
-        radio = self.meta.get("radio_delay") or {}
-        lag = (radio.get("linear") or {}).get("lag_s")
-        return float(lag) if lag is not None else None
+        return self.meta.radio_delay_s
 
     @property
     def noise_pitch(self) -> float:
-        return float(self.meta.get("noise_floor", {}).get("sigma_pitch", 0.01))
+        return self.meta.noise_pitch
 
 
 def load_session(path: Path) -> Session:
     path = Path(path)
-    meta = json.loads((path / "session.json").read_text())
+    meta = SessionMeta.from_json(json.loads((path / "session.json").read_text()))
     return Session(
         name=path.name,
         path=path,
@@ -233,7 +252,7 @@ def build_batch(
 ) -> WindowBatch:
     steps = int(round(horizon_s / dt))
     pad = int(round(TAPE_PAD_S / dt))
-    rows: dict[str, list[Any]] = {
+    rows: dict[str, list[int | float | str | np.ndarray]] = {
         k: [] for k in ("session", "wid", "kind", "start", "u", "vbat", "firmware", "polarity")
     }
     state_cols: dict[str, list[float]] = {k: [] for k in InitialState.__dataclass_fields__}

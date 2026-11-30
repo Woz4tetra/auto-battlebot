@@ -98,7 +98,7 @@ def _full_inertia(t: np.ndarray) -> list[float]:
     return [float(v) for v in (t[0, 0], t[1, 1], t[2, 2], t[0, 1], t[0, 2], t[1, 2])]
 
 
-def _table(body: MassBody) -> dict[str, object]:
+def _table(body: MassBody) -> dict[str, float | list[float]]:
     return {
         "mass_kg": round(float(body.mass), 7),
         "com_m": [round(float(v), 7) for v in body.com],

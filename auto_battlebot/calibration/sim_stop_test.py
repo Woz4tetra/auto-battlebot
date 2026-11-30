@@ -12,7 +12,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import NamedTuple, Union
 
 import numpy as np
 import tomli_w
@@ -20,6 +20,7 @@ import tomli_w
 from auto_battlebot.compat import tomllib
 from auto_battlebot.config_profile import load_profile_toml
 from auto_battlebot.control.plant import PlantParams
+from auto_battlebot.json_types import TomlTable, get_path, to_float, to_int
 from auto_battlebot.paths import REPO_ROOT
 
 SERVER = REPO_ROOT / "simulation" / "kinematic_sim_server.py"
@@ -72,34 +73,47 @@ def _wait_for_port(port: int, timeout_s: float) -> bool:
 
 def sim_port() -> int:
     """The port the C++ profile's sim camera connects to."""
-    return int(load_profile_toml(CPP_BASE)["rgbd_camera"]["sim_port"])
+    return to_int(get_path(load_profile_toml(CPP_BASE), "rgbd_camera", "sim_port"))
+
+
+def _section(table: TomlTable, key: str) -> TomlTable:
+    value = table[key]
+    if not isinstance(value, dict):
+        raise TypeError(f"[{key}] is not a table")
+    return value
 
 
 def write_sim_config(
     case: Case, fit_file: Path, radio_ms: float, seconds: float, trace: Path, path: Path
 ) -> None:
-    cfg: dict[str, Any] = tomllib.loads(SIM_CONFIG.read_text())
-    cfg["sim"].update(
-        max_ticks=int(round(seconds / cfg["sim"]["dt"])), stop_on_outcome=True, trace_csv=str(trace)
+    cfg: TomlTable = tomllib.loads(SIM_CONFIG.read_text())
+    sim = _section(cfg, "sim")
+    sim.update(
+        max_ticks=int(round(seconds / to_float(sim["dt"]))),
+        stop_on_outcome=True,
+        trace_csv=str(trace),
     )
-    cfg["server"]["port"] = sim_port()
-    cfg["viewer"] = {**cfg.get("viewer", {}), "enable": False}
-    cfg["latency"]["command_ms"] = radio_ms
-    robot = cfg["our_robot"]
+    _section(cfg, "server")["port"] = sim_port()
+    cfg["viewer"] = {**(_section(cfg, "viewer") if "viewer" in cfg else {}), "enable": False}
+    _section(cfg, "latency")["command_ms"] = radio_ms
+    robot = _section(cfg, "our_robot")
     robot["plant"] = "mujoco"
     robot["start_pos"] = [case.start.x_m, case.start.y_m]
     robot["start_yaw_deg"] = case.start.yaw_deg
-    robot["mujoco"]["fit_file"] = str(fit_file.resolve())
-    robot["mujoco"]["timestep"] = 1e-3
-    opp = cfg["opponents"][0]
-    opp.update(behavior="static", start_pos=list(case.goal), hazard_radius=0.0)
+    _section(robot, "mujoco")["fit_file"] = str(fit_file.resolve())
+    _section(robot, "mujoco")["timestep"] = 1e-3
+    opponents = cfg["opponents"]
+    if not isinstance(opponents, list) or not isinstance(opponents[0], dict):
+        raise TypeError(f"{SIM_CONFIG}: [[opponents]] is not an array of tables")
+    opp = opponents[0]
+    opp.update(behavior="static", start_pos=[case.goal[0], case.goal[1]], hazard_radius=0.0)
     cfg["opponents"] = [opp]
     with open(path, "wb") as handle:
         tomli_w.dump(cfg, handle)
 
 
 def write_cpp_overlay(table: PlantParams, max_linear_mps: float | None, path: Path) -> None:
-    nav: dict[str, Any] = {
+    nav: dict[str, str | float] = {
         "type": "MotionProfileNavigation",
         "attack_terminal_speed_mps": 0.0,
     }
@@ -153,6 +167,9 @@ def approach_direction(
     ux, uy = gx - x[k0], gy - y[k0]
     norm = math.hypot(ux, uy) or 1.0
     return k0, ux / norm, uy / norm
+
+
+ResultCell = Union[str, bool, float]
 
 
 def score_trace(path: Path, stop_distance: float) -> dict[str, float]:
@@ -226,7 +243,7 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
     print(f"radio delay {radio_ms:.1f} ms, {len(arms)} arms x {len(CASES)} goals -> {out}")
 
-    results = []
+    results: list[dict[str, ResultCell]] = []
     for arm, table in arms.items():
         for case in CASES:
             tag = f"{arm}__{case.name}"
@@ -237,7 +254,7 @@ def main() -> None:
             write_cpp_overlay(table, args.max_linear_speed_mps, cpp_cfg)
             start = time.monotonic()
             clean = run_once(sim_cfg, cpp_cfg, log, args.timeout)
-            row: dict[str, Any] = {"arm": arm, "case": case.name, "clean_exit": clean}
+            row: dict[str, ResultCell] = {"arm": arm, "case": case.name, "clean_exit": clean}
             if trace.exists():
                 row.update(score_trace(trace, args.stop_distance))
             results.append(row)

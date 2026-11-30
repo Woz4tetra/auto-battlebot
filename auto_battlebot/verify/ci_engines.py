@@ -11,9 +11,9 @@ import sys
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 from auto_battlebot.config_profile import load_profile_toml
+from auto_battlebot.json_types import TomlTable, as_str
 from auto_battlebot.paths import REPO_ROOT
 from auto_battlebot.verify.playback.clips import TIERS, gpu_tag, load_clips, tensorrt_tag
 
@@ -40,13 +40,14 @@ def platform_tag() -> str:
     return f"{platform.machine()}_{gpu_tag()}"
 
 
-def engine_candidates(profile: dict[str, Any]) -> Iterator[str]:
+def engine_candidates(profile: TomlTable) -> Iterator[str]:
     """Every `engine.candidates` entry anywhere in a resolved profile."""
     for key, value in profile.items():
         if not isinstance(value, dict):
             continue
-        if key == "engine" and isinstance(value.get("candidates"), list):
-            yield from value["candidates"]
+        candidates = value.get("candidates")
+        if key == "engine" and isinstance(candidates, list):
+            yield from (as_str(c, "engine.candidates") for c in candidates)
         else:
             yield from engine_candidates(value)
 

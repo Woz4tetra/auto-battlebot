@@ -4,7 +4,7 @@ import argparse
 import math
 import os
 import sys
-import tomllib
+import tomllib  # noqa: TID251
 from pathlib import Path
 from typing import NamedTuple
 

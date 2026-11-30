@@ -6,7 +6,7 @@ import warnings
 from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
-from typing import Any, ContextManager, Generator
+from typing import ContextManager, Generator, Sequence, TextIO
 
 import cv2
 import matplotlib
@@ -43,6 +43,7 @@ LogitsBCHW = torch.Tensor
 OneHotBCHW = torch.Tensor
 FIELD_INDEX_NAME = "field_index.json"
 AMP_DTYPES = {"off": None, "bf16": torch.bfloat16}
+Batch = list[torch.Tensor]
 
 
 def get_default_device() -> torch.device:
@@ -256,7 +257,7 @@ class Loss(nn.Module):
         self.smooth = smooth
         self.use_dice = use_dice
 
-    def forward(self, predictions: LogitsBCHW, targets: OneHotBCHW) -> Any:
+    def forward(self, predictions: LogitsBCHW, targets: OneHotBCHW) -> torch.Tensor:
         pixel_loss = functional.binary_cross_entropy_with_logits(
             predictions, targets, reduction="mean"
         )
@@ -346,21 +347,19 @@ class FieldIoU:
         }
 
 
-def to_device(data: Any, device: torch.device) -> Any:
+def to_device(data: Sequence[torch.Tensor], device: torch.device) -> Batch:
     """Move tensor(s) to chosen device"""
-    if isinstance(data, (list, tuple)):
-        return [to_device(x, device) for x in data]
-    return data.to(device, non_blocking=True)
+    return [x.to(device, non_blocking=True) for x in data]
 
 
 class DeviceDataLoader:
     """Wrap a dataloader to move data to a device"""
 
-    def __init__(self, dl: Any, device: torch.device) -> None:
+    def __init__(self, dl: DataLoader, device: torch.device) -> None:
         self.dl = dl
         self.device = device
 
-    def __iter__(self) -> Generator[Any, None, None]:
+    def __iter__(self) -> Generator[Batch, None, None]:
         """Yield a batch of data after moving it to device"""
         for b in self.dl:
             yield to_device(b, self.device)
@@ -375,13 +374,13 @@ class TrainingStepInterface:
         self.model = model
         self.amp_dtype = amp_dtype
 
-    def autocast(self) -> ContextManager[Any]:
+    def autocast(self) -> ContextManager[None]:
         """bf16 autocast is ~1.67x on an A6000 at this resolution and needs no GradScaler."""
         if self.amp_dtype is None:
             return nullcontext()
         return torch.autocast(device_type="cuda", dtype=self.amp_dtype)
 
-    def step(self, data: Any) -> tuple[torch.Tensor, torch.Tensor]:
+    def step(self, data: Batch) -> tuple[torch.Tensor, torch.Tensor]:
         raise NotImplementedError
 
 
@@ -397,7 +396,7 @@ class TrainStep(TrainingStepInterface):
         self.optimizer_fn = optimizer_fn
         self.loss_fn = loss_fn
 
-    def step(self, data: Any) -> tuple[torch.Tensor, torch.Tensor]:
+    def step(self, data: Batch) -> tuple[torch.Tensor, torch.Tensor]:
         with self.autocast():
             preds = self.model(data[0])
             loss = self.loss_fn(preds, data[1])
@@ -414,7 +413,7 @@ class ValidationStep(TrainingStepInterface):
         super().__init__(model, amp_dtype)
         self.loss_fn = loss_fn
 
-    def step(self, data: Any) -> tuple[torch.Tensor, torch.Tensor]:
+    def step(self, data: Batch) -> tuple[torch.Tensor, torch.Tensor]:
         with torch.no_grad(), self.autocast():
             preds = self.model(data[0]).detach()
             loss = self.loss_fn(preds, data[1])
@@ -461,10 +460,10 @@ def step(
 
 
 def log_epoch(
-    metrics_file: Any,
+    metrics_file: TextIO,
     writer: "csv.DictWriter | None",
     epoch: int,
-    losses: tuple[Any, Any, Any, Any],
+    losses: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor],
     field_summary: dict[str, float],
 ) -> "csv.DictWriter":
     """Append one row to metrics.csv, writing the header on the first call."""

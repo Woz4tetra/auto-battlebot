@@ -5,13 +5,18 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
 
 import torch
 from torch import nn
 
 from auto_battlebot.rl.env import VecEnv
-from auto_battlebot.rl.learners.base import LEARNERS, EpisodeLog
+from auto_battlebot.rl.learners.base import (
+    LEARNERS,
+    EpisodeLog,
+    LearnerState,
+    state_number,
+    state_table,
+)
 from auto_battlebot.rl.policies.mlp import MlpGaussianPolicy, RunningNorm, mlp
 
 WorldMask = Callable[[], torch.Tensor]
@@ -207,7 +212,7 @@ class Ppo:
         for group in self.opt.param_groups:
             group["lr"] = self.lr
 
-    def state_dict(self) -> dict[str, Any]:
+    def state_dict(self) -> LearnerState:
         return {
             "policy": self.policy.state_dict(),
             "critic": self.critic.state_dict(),
@@ -217,10 +222,10 @@ class Ppo:
             "env_steps": self.env_steps,
         }
 
-    def load_state_dict(self, state: dict[str, Any]) -> None:
-        self.policy.load_state_dict(state["policy"])
-        self.critic.load_state_dict(state["critic"])
-        self.priv_norm.load_state_dict(state["priv_norm"])
-        self.opt.load_state_dict(state["opt"])
-        self.lr = float(state["lr"])
-        self.env_steps = int(state["env_steps"])
+    def load_state_dict(self, state: LearnerState) -> None:
+        self.policy.load_state_dict(state_table(state, "policy"))
+        self.critic.load_state_dict(state_table(state, "critic"))
+        self.priv_norm.load_state_dict(state_table(state, "priv_norm"))
+        self.opt.load_state_dict(state_table(state, "opt"))
+        self.lr = float(state_number(state, "lr"))
+        self.env_steps = int(state_number(state, "env_steps"))

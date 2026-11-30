@@ -51,7 +51,7 @@ def export(
     env.reset(seed)
     scenarios = env.export_scenarios()
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(scenarios, indent=1))
+    out.write_text(json.dumps([s.to_json() for s in scenarios], indent=1))
     print(f"wrote {len(scenarios)} scenarios to {out}")
 
 

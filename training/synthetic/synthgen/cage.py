@@ -7,7 +7,7 @@ import blenderproc as bproc
 import json
 import math
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import NamedTuple, TypeAlias
 
 import bpy
 import cv2
@@ -48,6 +48,9 @@ LED_SATURATION_THRESHOLD = 0.35
 LED_SATURATION_BOOST = 1.6
 LED_STRENGTH_NODE = "led_strength"
 
+CageLight: TypeAlias = "bproc.types.MeshObject | bproc.types.Light"
+ExposureNote: TypeAlias = "dict[str, float | list[float]]"
+
 
 def _srgb_to_linear(c: float) -> float:
     return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
@@ -58,7 +61,7 @@ def _linear_rgba(color: tuple[float, float, float]) -> list[float]:
     return [_srgb_to_linear(float(v)) for v in color] + [1.0]
 
 
-def _principled(mat: bproc.types.Material) -> Any:
+def _principled(mat: bproc.types.Material) -> bpy.types.ShaderNodeBsdfPrincipled:
     return mat.get_the_one_node_with_type("BsdfPrincipled")
 
 
@@ -561,9 +564,9 @@ def house_bot_keypoints(parent: bpy.types.Object) -> tuple[np.ndarray, np.ndarra
 
 def add_lights(
     spec: CageSceneSpec, color_gain: tuple[float, float, float] = (1.0, 1.0, 1.0)
-) -> list[Any]:
+) -> list[CageLight]:
     """Emissive LED tubes plus coloured area wash lights."""
-    lights: list[Any] = []
+    lights: list[CageLight] = []
     for i, tube in enumerate(all_tubes(spec)):
         color = tuple(float(c) * g for c, g in zip(tube.color, color_gain))
         material = make_emission_material(f"tube_{i}", color, tube.strength)  # type: ignore[arg-type]
@@ -733,14 +736,14 @@ def mat_linear_mean(image_rgb: np.ndarray, mask: np.ndarray) -> np.ndarray:
 def solve_exposure(
     spec: CageSceneSpec,
     poses: list[Path],
-    lights: list[Any],
+    lights: list[CageLight],
     color_gain: tuple[float, ...],
     k_rect: np.ndarray,
     width: int,
     height: int,
     samples: int,
     targets_dir: Path,
-) -> dict[str, Any]:
+) -> ExposureNote:
     """One quick pass, then scale exposure and light colour so the mat's mean matches footage."""
     bproc.renderer.set_max_amount_of_samples(min(32, samples))
     colors, masks = render_poses(poses, k_rect, width, height)

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import pytest
@@ -16,7 +15,7 @@ COLS, ROWS, MARKER_M, SEP_M, FIRST_ID = 3, 5, 0.065, 0.015, 160
 
 
 def _printed_image(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> np.ndarray:
-    saved: dict[str, Any] = {}
+    saved: dict[str, np.ndarray] = {}
     monkeypatch.setattr(
         make_print_tags, "save_pdf", lambda img, px_per_mm, out: saved.update(img=img)
     )
@@ -35,7 +34,7 @@ def test_floor_ids_match_board(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
 
 
 def test_robot_tag_id_is_outside_floor_range(monkeypatch: pytest.MonkeyPatch) -> None:
-    captured: dict[str, Any] = {}
+    captured: dict[str, tuple[int | float | Path, ...]] = {}
     monkeypatch.setattr(make_print_tags, "floor_grid_pdf", lambda *a, **k: captured.update(floor=a))
     monkeypatch.setattr(make_print_tags, "robot_tag_pdf", lambda *a, **k: captured.update(tag=a))
     monkeypatch.setattr(sys, "argv", ["make_print_tags.py"])

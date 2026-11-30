@@ -11,7 +11,7 @@ import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING
 
 import bpy
 import cv2
@@ -26,6 +26,9 @@ from synthgen.constants import ALPHAS
 from synthgen.lens import LensView, build_lens_view, warp_image
 from synthgen.logsetup import get_logger
 from synthgen.preview_server import mat_sample_points
+
+if TYPE_CHECKING:
+    from synthgen.robots import RobotInstance
 
 logger = get_logger(__name__)
 
@@ -272,7 +275,7 @@ class PreviewRenderer:
 class RobotField:
     """One imported robot, standing at every mat sample point via linked duplicates."""
 
-    def __init__(self, robot: Any, mat_size_m: float, ground_roll_deg: float) -> None:
+    def __init__(self, robot: RobotInstance, mat_size_m: float, ground_roll_deg: float) -> None:
         import math
 
         from synthgen.robots import compute_ground_z

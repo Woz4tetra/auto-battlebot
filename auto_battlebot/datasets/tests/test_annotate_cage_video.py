@@ -46,9 +46,9 @@ def test_keypoint_order_matches_scoring() -> None:
 
 def test_heading_points_from_back_to_front() -> None:
     pose = annotate.parse_poses(_result(front_xy=(8.0, 5.0), back_xy=(2.0, 5.0)), None)[0]
-    assert pose["heading_deg"] == 0.0
+    assert pose.heading_deg == 0.0
     pose = annotate.parse_poses(_result(front_xy=(5.0, 2.0), back_xy=(5.0, 8.0)), None)[0]
-    assert pose["heading_deg"] == 90.0
+    assert pose.heading_deg == 90.0
 
 
 def test_fighter_class_index_2class() -> None:

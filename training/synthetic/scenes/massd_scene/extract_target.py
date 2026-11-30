@@ -87,7 +87,7 @@ def main() -> None:
     args = parser.parse_args()
 
     hull = load_hull(args.video.with_suffix(".hull.json"))
-    polygon = np.array(hull["polygon"], dtype=np.float64)
+    polygon = np.array(hull.polygon, dtype=np.float64)
 
     if args.scan:
         ranked = scan_for_empty(args.video, polygon, args.scan_stride, args.scan)
@@ -125,7 +125,7 @@ def main() -> None:
         "banner_crop": [top, bottom],
         "full_size": [frame.shape[1], frame.shape[0]],
         "size": [cropped.shape[1], cropped.shape[0]],
-        "hull_fraction": hull.get("hull_fraction"),
+        "hull_fraction": hull.hull_fraction,
         "hull_polygon_cropped": np.round(shifted, 2).tolist(),
     }
     (target_dir / "meta.json").write_text(json.dumps(meta, indent=2) + "\n")

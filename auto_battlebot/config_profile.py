@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
 from auto_battlebot.compat import tomllib
+from auto_battlebot.json_types import TomlTable, TomlValue, as_str
 
 CONFIG_ROOT = Path(__file__).resolve().parents[1] / "config"
 FROM_KEY = "from"
 
 
-def _merge(base: dict[str, Any], overlay: dict[str, Any]) -> None:
+def _merge(base: TomlTable, overlay: TomlTable) -> None:
     for key, value in overlay.items():
         current = base.get(key)
         if isinstance(value, dict) and isinstance(current, dict):
@@ -23,7 +23,7 @@ def _merge(base: dict[str, Any], overlay: dict[str, Any]) -> None:
             base[key] = value
 
 
-def load_profile_toml(name: str, config_root: Path = CONFIG_ROOT) -> dict[str, Any]:
+def load_profile_toml(name: str, config_root: Path = CONFIG_ROOT) -> TomlTable:
     """The merged TOML of a profile, by name (``mr_stabs_mk2_sysid_zed_box``) or path."""
     path = Path(name)
     if path.suffix != ".toml":
@@ -39,15 +39,15 @@ def _resolve(config_root: Path, value: str) -> Path:
     return path
 
 
-def _contains_from_key(table: dict[str, Any]) -> bool:
+def _contains_from_key(table: TomlTable) -> bool:
     return any(
         key == FROM_KEY or (isinstance(value, dict) and _contains_from_key(value))
         for key, value in table.items()
     )
 
 
-def _find_table(root: dict[str, Any], section: tuple[str, ...]) -> dict[str, Any] | None:
-    table: Any = root
+def _find_table(root: TomlTable, section: tuple[str, ...]) -> TomlTable | None:
+    table: TomlValue | None = root
     for part in section:
         table = table.get(part) if isinstance(table, dict) else None
     return table if isinstance(table, dict) else None
@@ -55,14 +55,14 @@ def _find_table(root: dict[str, Any], section: tuple[str, ...]) -> dict[str, Any
 
 def _load_section_file(
     referrer: Path, section: tuple[str, ...], value: str, config_root: Path
-) -> dict[str, Any]:
+) -> TomlTable:
     name = ".".join(section)
     where = f"config {referrer} [{name}] from = {value!r}"
     path = _resolve(config_root, value)
     if not path.exists():
         raise ValueError(f"{where}: no file at {path}")
     with open(path, "rb") as handle:
-        data: dict[str, Any] = tomllib.load(handle)
+        data: TomlTable = tomllib.load(handle)
     if "extends" in data:
         raise ValueError(f"{where}: {path} sets `extends`, which a section file may not")
     if _contains_from_key(data):
@@ -74,7 +74,7 @@ def _load_section_file(
 
 
 def _expand_section_files(
-    table: dict[str, Any],
+    table: TomlTable,
     section: tuple[str, ...],
     referrer: Path,
     config_root: Path,
@@ -98,7 +98,7 @@ def _expand_section_files(
 
 
 def expand_section_files(
-    data: dict[str, Any], referrer: Path, config_root: Path = CONFIG_ROOT
+    data: TomlTable, referrer: Path, config_root: Path = CONFIG_ROOT
 ) -> list[tuple[str, ...]]:
     """Replace each ``from = "<file>"`` table in ``data`` with the file's table at that path."""
     if FROM_KEY in data:
@@ -109,7 +109,7 @@ def expand_section_files(
 
 
 def _replace_expanded_sections(
-    merged: dict[str, Any], overlay: dict[str, Any], expanded: list[tuple[str, ...]]
+    merged: TomlTable, overlay: TomlTable, expanded: list[tuple[str, ...]]
 ) -> None:
     for section in expanded:
         parent = _find_table(merged, section[:-1])
@@ -118,18 +118,18 @@ def _replace_expanded_sections(
             parent[section[-1]] = table
 
 
-def _load(path: Path, config_root: Path, chain: list[Path]) -> dict[str, Any]:
+def _load(path: Path, config_root: Path, chain: list[Path]) -> TomlTable:
     canonical = path.resolve()
     if canonical in chain:
         raise ValueError(f"circular config inheritance: {[p.name for p in chain]} -> {path.name}")
     chain.append(canonical)
     with open(path, "rb") as handle:
-        data: dict[str, Any] = tomllib.load(handle)
+        data: TomlTable = tomllib.load(handle)
     expanded = expand_section_files(data, path, config_root)
     extends = data.pop("extends", None)
     if extends is None:
         return data
-    merged = _load(_resolve(config_root, extends), config_root, chain)
+    merged = _load(_resolve(config_root, as_str(extends, f"{path}: extends")), config_root, chain)
     _merge(merged, data)
     _replace_expanded_sections(merged, data, expanded)
     return merged

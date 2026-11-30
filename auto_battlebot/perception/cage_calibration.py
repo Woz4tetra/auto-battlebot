@@ -5,7 +5,6 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 
@@ -115,7 +114,7 @@ def load_prior_pose(path: Path) -> np.ndarray:
     )
 
 
-def pose_summary(tf_world_from_camera: np.ndarray) -> dict[str, Any]:
+def pose_summary(tf_world_from_camera: np.ndarray) -> dict[str, float]:
     """Human-readable numbers for a camera pose in W."""
     tf = np.asarray(tf_world_from_camera)
     forward = tf[:3, :3] @ np.array([0.0, 0.0, 1.0])

@@ -129,7 +129,7 @@ def test_cache_hit_links_without_building(tmp_path: Path, monkeypatch: pytest.Mo
     cached.parent.mkdir(parents=True)
     cached.write_bytes(b"engine")
 
-    def no_build(*args: object, **kwargs: object) -> None:
+    def no_build(command: list[str], cwd: Path) -> None:
         raise AssertionError("built on a cache hit")
 
     monkeypatch.setattr(ci_engines.subprocess, "run", no_build)

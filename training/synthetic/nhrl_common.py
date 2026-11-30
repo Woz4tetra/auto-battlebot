@@ -6,8 +6,9 @@ import json
 import os
 import re
 import tempfile
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal, TypedDict
+from typing import Literal, TypeAlias, TypedDict
 
 import numpy as np
 
@@ -35,6 +36,11 @@ WEIGHT_CLASS_LABELS = {3: "3lb", 12: "12lb", 30: "30lb"}
 
 _PLACEHOLDER_NAME_RE = re.compile(r"^\s*(bracket seed \d+|\(bye\))\s*$", re.IGNORECASE)
 _SANITIZE_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+JsonScalar: TypeAlias = "str | int | float | bool | None"
+JsonValue: TypeAlias = "JsonScalar | list[JsonValue] | dict[str, JsonValue]"
+JsonObject: TypeAlias = "dict[str, JsonValue]"
 
 
 _SCRIPT_DIR = Path(__file__).resolve().parent
@@ -78,30 +84,172 @@ def is_placeholder_bot(name: str) -> bool:
     return bool(_PLACEHOLDER_NAME_RE.match(name or ""))
 
 
+def _opt_str(value: JsonValue) -> str | None:
+    return None if value is None else str(value)
+
+
+def _opt_float(value: JsonValue) -> float | None:
+    return float(value) if isinstance(value, (int, float)) else None
+
+
+def _int_or(value: JsonValue, default: int) -> int:
+    return int(value) if isinstance(value, (int, float, str)) else default
+
+
+@dataclass(frozen=True)
+class BrettZoneBot:
+    """One bot record from the BrettZone ``/bots`` endpoint."""
+
+    clean_name: str
+    name: str
+    total_fights: int
+    weight_classes: list[int]
+
+    @classmethod
+    def from_json(cls, raw: JsonValue) -> BrettZoneBot:
+        record = raw if isinstance(raw, dict) else {}
+        classes = record.get("weightClasses")
+        return cls(
+            clean_name=str(record.get("cleanName", "")),
+            name=str(record.get("name", record.get("cleanName", ""))),
+            total_fights=_int_or(record.get("totalFights", 0), 0),
+            weight_classes=[_int_or(c, 0) for c in classes] if isinstance(classes, list) else [],
+        )
+
+
+@dataclass(frozen=True)
+class MeshyParams:
+    """Meshy image-to-3D request parameters."""
+
+    ai_model: str
+    target_polycount: int
+    should_texture: bool
+    enable_pbr: bool
+    target_formats: list[str]
+
+    @classmethod
+    def from_json(cls, raw: JsonValue) -> MeshyParams | None:
+        if not isinstance(raw, dict):
+            return None
+        formats = raw.get("target_formats")
+        return cls(
+            ai_model=str(raw.get("ai_model", "")),
+            target_polycount=_int_or(raw.get("target_polycount", 0), 0),
+            should_texture=bool(raw.get("should_texture", True)),
+            enable_pbr=bool(raw.get("enable_pbr", False)),
+            target_formats=[str(f) for f in formats] if isinstance(formats, list) else [],
+        )
+
+    def to_json(self) -> JsonObject:
+        return {
+            "ai_model": self.ai_model,
+            "target_polycount": self.target_polycount,
+            "should_texture": self.should_texture,
+            "enable_pbr": self.enable_pbr,
+            "target_formats": list(self.target_formats),
+        }
+
+
+@dataclass
+class BotEntry:
+    """One bot's record in the generation state file."""
+
+    name: str | None = None
+    clean_name: str | None = None
+    weight_classes: list[str] = field(default_factory=list)
+    total_fights: int | None = None
+    thumbnail_url: str | None = None
+    thumbnail_file: str | None = None
+    status: str | None = None
+    thumbnail_reviewed: bool = False
+    rejected: bool = False
+    task_id: str | None = None
+    meshy: MeshyParams | None = None
+    submitted_at: float | None = None
+    glb_file: str | None = None
+    sidecar_file: str | None = None
+    downloaded_at: float | None = None
+    retries: int = 0
+    error: str | None = None
+    extra: JsonObject = field(default_factory=dict)
+
+    @classmethod
+    def from_json(cls, raw: JsonObject) -> BotEntry:
+        known = {f for f in cls.__dataclass_fields__ if f != "extra"}
+        classes = raw.get("weight_classes")
+        fights = raw.get("total_fights")
+        return cls(
+            name=_opt_str(raw.get("name")),
+            clean_name=_opt_str(raw.get("clean_name")),
+            weight_classes=[str(c) for c in classes] if isinstance(classes, list) else [],
+            total_fights=None if fights is None else _int_or(fights, 0),
+            thumbnail_url=_opt_str(raw.get("thumbnail_url")),
+            thumbnail_file=_opt_str(raw.get("thumbnail_file")),
+            status=_opt_str(raw.get("status")),
+            thumbnail_reviewed=bool(raw.get("thumbnail_reviewed")),
+            rejected=bool(raw.get(STATE_REJECTED_KEY)),
+            task_id=_opt_str(raw.get("task_id")),
+            meshy=MeshyParams.from_json(raw.get("meshy")),
+            submitted_at=_opt_float(raw.get("submitted_at")),
+            glb_file=_opt_str(raw.get("glb_file")),
+            sidecar_file=_opt_str(raw.get("sidecar_file")),
+            downloaded_at=_opt_float(raw.get("downloaded_at")),
+            retries=_int_or(raw.get("retries", 0), 0),
+            error=_opt_str(raw.get("error")),
+            extra={k: v for k, v in raw.items() if k not in known},
+        )
+
+    def to_json(self) -> JsonObject:
+        out: JsonObject = dict(self.extra)
+        fields: JsonObject = {
+            "name": self.name,
+            "clean_name": self.clean_name,
+            "weight_classes": list(self.weight_classes),
+            "total_fights": self.total_fights,
+            "thumbnail_url": self.thumbnail_url,
+            "thumbnail_file": self.thumbnail_file,
+            "status": self.status,
+            "thumbnail_reviewed": self.thumbnail_reviewed,
+            STATE_REJECTED_KEY: self.rejected,
+            "task_id": self.task_id,
+            "meshy": None if self.meshy is None else self.meshy.to_json(),
+            "submitted_at": self.submitted_at,
+            "glb_file": self.glb_file,
+            "sidecar_file": self.sidecar_file,
+            "downloaded_at": self.downloaded_at,
+            "retries": self.retries,
+            "error": self.error,
+        }
+        out.update({k: v for k, v in fields.items() if v is not None})
+        return out
+
+
+GenerationState: TypeAlias = "dict[str, BotEntry]"
+
+
 def select_bots(
-    bots: list[dict[str, Any]],
+    bots: list[BrettZoneBot],
     limit: int,
     min_fights: int,
     oversample: float = 0.2,
-) -> list[dict[str, Any]]:
+) -> list[BrettZoneBot]:
     """Filter, rank, and truncate the BrettZone bot list."""
-    keep: list[dict[str, Any]] = []
+    keep: list[BrettZoneBot] = []
     for bot in bots:
-        clean_name = str(bot.get("cleanName", "")).strip()
-        if not clean_name:
+        if not bot.clean_name.strip():
             continue
-        if is_placeholder_bot(str(bot.get("name", ""))):
+        if is_placeholder_bot(bot.name):
             continue
-        if int(bot.get("totalFights", 0)) < min_fights:
+        if bot.total_fights < min_fights:
             continue
         keep.append(bot)
 
-    keep.sort(key=lambda b: (-int(b.get("totalFights", 0)), str(b.get("cleanName", ""))))
+    keep.sort(key=lambda b: (-b.total_fights, b.clean_name))
     take = max(0, int(np.ceil(limit * (1.0 + oversample))))
     return keep[:take]
 
 
-def atomic_write_json(path: Path, obj: Any) -> None:
+def atomic_write_json(path: Path, obj: JsonValue) -> None:
     """Write JSON to *path* atomically (temp file + os.replace)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
@@ -115,7 +263,7 @@ def atomic_write_json(path: Path, obj: Any) -> None:
         raise
 
 
-def load_json(path: Path) -> dict[str, Any] | None:
+def load_json(path: Path) -> JsonObject | None:
     """Load a JSON object from *path*, or ``None`` if missing/unreadable."""
     if not path.exists():
         return None
@@ -127,19 +275,20 @@ def load_json(path: Path) -> dict[str, Any] | None:
         return None
 
 
-def load_state(state_path: Path) -> dict[str, Any]:
+def load_state(state_path: Path) -> GenerationState:
     """Load the generation state map (empty dict if absent)."""
-    return load_json(state_path) or {}
+    raw = load_json(state_path) or {}
+    return {k: BotEntry.from_json(v) for k, v in raw.items() if isinstance(v, dict)}
 
 
-def save_state(state_path: Path, state: dict[str, Any]) -> None:
+def save_state(state_path: Path, state: GenerationState) -> None:
     """Persist the generation state map atomically."""
-    atomic_write_json(state_path, state)
+    atomic_write_json(state_path, {k: v.to_json() for k, v in state.items()})
 
 
-def is_rejected(entry: dict[str, Any]) -> bool:
+def is_rejected(entry: BotEntry) -> bool:
     """True if a state entry was human-rejected (skip download + meshing)."""
-    return bool(entry.get(STATE_REJECTED_KEY))
+    return entry.rejected
 
 
 class TopdownSidecar(TypedDict):
@@ -152,6 +301,18 @@ class TopdownSidecar(TypedDict):
     default_axis: list[float]
 
 
+def _topdown_json(topdown: TopdownSidecar) -> JsonObject:
+    return {
+        "image": topdown["image"],
+        "image_w": topdown["image_w"],
+        "image_h": topdown["image_h"],
+        "affine": [[float(v) for v in row] for row in topdown["affine"]],
+        "hull": [[float(v) for v in row] for row in topdown["hull"]],
+        "y_ground": topdown["y_ground"],
+        "default_axis": [float(v) for v in topdown["default_axis"]],
+    }
+
+
 def build_sidecar(
     *,
     name: str,
@@ -159,15 +320,15 @@ def build_sidecar(
     weight_classes: list[str],
     total_fights: int,
     thumbnail_url: str,
-    meshy_params: dict[str, Any] | None,
+    meshy_params: MeshyParams | None,
     keypoints: tuple[np.ndarray, np.ndarray] | None,
     generated_at: str,
     source: str,
     reviewed: bool = False,
     topdown: TopdownSidecar | None = None,
-) -> dict[str, Any]:
+) -> JsonObject:
     """Assemble the sidecar JSON payload."""
-    kp_obj: dict[str, Any] | None
+    kp_obj: JsonObject | None
     if keypoints is None:
         kp_obj = None
     else:
@@ -182,14 +343,14 @@ def build_sidecar(
         "schema_version": SIDECAR_SCHEMA_VERSION,
         "name": name,
         "clean_name": clean_name,
-        "weight_classes": weight_classes,
+        "weight_classes": list(weight_classes),
         "total_fights": total_fights,
         "thumbnail_url": thumbnail_url,
         "source": source,
-        "meshy": meshy_params,
+        "meshy": None if meshy_params is None else meshy_params.to_json(),
         "generated_at": generated_at,
         "reviewed": bool(reviewed),
-        "topdown": topdown,
+        "topdown": None if topdown is None else _topdown_json(topdown),
         "keypoints": kp_obj,
     }
 
@@ -304,7 +465,7 @@ def convex_hull_2d(points_xz: np.ndarray) -> np.ndarray:
 SidecarAction = Literal["write", "skip", "keep_reviewed"]
 
 
-def sidecar_action(existing: dict[str, Any] | None, overwrite: bool) -> SidecarAction:
+def sidecar_action(existing: JsonObject | None, overwrite: bool) -> SidecarAction:
     if existing is None:
         return "write"
     if existing.get("reviewed"):

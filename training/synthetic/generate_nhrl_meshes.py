@@ -6,8 +6,8 @@ import argparse
 import base64
 import os
 import time
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import nhrl_common as nc
 import requests
@@ -21,6 +21,27 @@ class OutOfCreditsError(RuntimeError):
     """Raised when the Meshy account has insufficient credits (HTTP 402)."""
 
 
+@dataclass(frozen=True)
+class MeshyTask:
+    """The fields of a Meshy task status reply that the generator reads."""
+
+    status: str
+    glb_url: str | None
+    task_error: str | None
+
+    @classmethod
+    def from_json(cls, raw: nc.JsonValue) -> MeshyTask:
+        record = raw if isinstance(raw, dict) else {}
+        urls = record.get("model_urls")
+        glb = urls.get("glb") if isinstance(urls, dict) else None
+        error = record.get("task_error")
+        return cls(
+            status=str(record.get("status", "")),
+            glb_url=str(glb) if glb else None,
+            task_error=None if error is None else str(error),
+        )
+
+
 class MeshyClient:
     """Thin wrapper over the Meshy image-to-3D REST endpoints."""
 
@@ -28,9 +49,9 @@ class MeshyClient:
         self._session = requests.Session()
         self._session.headers.update({"Authorization": f"Bearer {api_key}"})
 
-    def submit(self, image_data_uri: str, params: dict[str, Any]) -> str:
+    def submit(self, image_data_uri: str, params: nc.MeshyParams) -> str:
         """Create an image-to-3D task and return its id (retries on 429)."""
-        body = {"image_url": image_data_uri, **params}
+        body = {"image_url": image_data_uri, **params.to_json()}
         for attempt in range(5):
             resp = self._session.post(
                 f"{nc.MESHY_API_BASE}/image-to-3d", json=body, timeout=_REQUEST_TIMEOUT
@@ -46,7 +67,7 @@ class MeshyClient:
             return str(resp.json()["result"])
         raise RuntimeError("Meshy submit failed after repeated rate limiting")
 
-    def get_task(self, task_id: str) -> dict[str, Any]:
+    def get_task(self, task_id: str) -> MeshyTask:
         """Fetch task status (retries on 429). Returns the task JSON."""
         for attempt in range(5):
             resp = self._session.get(
@@ -57,8 +78,7 @@ class MeshyClient:
                 time.sleep(backoff)
                 continue
             resp.raise_for_status()
-            result: dict[str, Any] = resp.json()
-            return result
+            return MeshyTask.from_json(resp.json())
         raise RuntimeError("Meshy get_task failed after repeated rate limiting")
 
 
@@ -79,23 +99,23 @@ def download_glb(url: str, dest: Path) -> None:
                     f.write(chunk)
 
 
-def _usable(entry: dict[str, Any]) -> bool:
+def _usable(entry: nc.BotEntry) -> bool:
     """True if the bot has a downloaded thumbnail and is eligible for meshing."""
     return (
         not nc.is_rejected(entry)
-        and entry.get("status") != nc.STATUS_SKIPPED_NO_THUMBNAIL
-        and bool(entry.get("thumbnail_file"))
+        and entry.status != nc.STATUS_SKIPPED_NO_THUMBNAIL
+        and bool(entry.thumbnail_file)
     )
 
 
-def _meshy_params(args: argparse.Namespace) -> dict[str, Any]:
-    return {
-        "ai_model": args.ai_model,
-        "target_polycount": args.target_polycount,
-        "should_texture": True,
-        "enable_pbr": bool(args.enable_pbr),
-        "target_formats": ["glb"],
-    }
+def _meshy_params(args: argparse.Namespace) -> nc.MeshyParams:
+    return nc.MeshyParams(
+        ai_model=args.ai_model,
+        target_polycount=args.target_polycount,
+        should_texture=True,
+        enable_pbr=bool(args.enable_pbr),
+        target_formats=["glb"],
+    )
 
 
 def _update_audit(dest: Path, audit_csv: Path) -> None:
@@ -113,8 +133,8 @@ class _Generator:
     def __init__(
         self,
         client: MeshyClient,
-        params: dict[str, Any],
-        state: dict[str, Any],
+        params: nc.MeshyParams,
+        state: nc.GenerationState,
         state_path: Path,
         thumb_dir: Path,
         output_dir: Path,
@@ -136,69 +156,69 @@ class _Generator:
 
     def _submit_one(self, clean_name: str) -> None:
         entry = self.state[clean_name]
-        exhausted = int(entry.get("retries", 0)) >= self.args.max_retries
-        if entry.get("status") == nc.STATUS_FAILED and exhausted:
+        exhausted = entry.retries >= self.args.max_retries
+        if entry.status == nc.STATUS_FAILED and exhausted:
             return
-        thumb = self.thumb_dir / str(entry["thumbnail_file"])
+        thumb = self.thumb_dir / str(entry.thumbnail_file)
         if not thumb.exists():
-            entry["status"] = nc.STATUS_SKIPPED_NO_THUMBNAIL
+            entry.status = nc.STATUS_SKIPPED_NO_THUMBNAIL
             self._save()
             return
         task_id = self.client.submit(thumbnail_data_uri(thumb), self.params)
-        entry["task_id"] = task_id
-        entry["status"] = nc.STATUS_SUBMITTED
-        entry["meshy"] = self.params
-        entry["submitted_at"] = time.time()
+        entry.task_id = task_id
+        entry.status = nc.STATUS_SUBMITTED
+        entry.meshy = self.params
+        entry.submitted_at = time.time()
         self.inflight[clean_name] = task_id
         self._save()
-        print(f"  Submitted {entry.get('name', clean_name)} -> {task_id}")
+        print(f"  Submitted {entry.name or clean_name} -> {task_id}")
 
-    def _on_succeeded(self, clean_name: str, info: dict[str, Any]) -> bool:
+    def _on_succeeded(self, clean_name: str, info: MeshyTask) -> bool:
         """Download the GLB. Returns True when a mesh was completed."""
-        glb_url = info.get("model_urls", {}).get("glb")
+        glb_url = info.glb_url
         if not glb_url:
             print(f"  {clean_name}: SUCCEEDED but no GLB url; will re-poll")
             return False
         entry = self.state[clean_name]
         dest = self.output_dir / f"{nc.model_stem(clean_name)}.glb"
         download_glb(glb_url, dest)
-        entry["glb_file"] = dest.name
-        entry["sidecar_file"] = nc.sidecar_path_for(dest).name
-        entry["status"] = nc.STATUS_DONE
-        entry["downloaded_at"] = time.time()
+        entry.glb_file = dest.name
+        entry.sidecar_file = nc.sidecar_path_for(dest).name
+        entry.status = nc.STATUS_DONE
+        entry.downloaded_at = time.time()
         del self.inflight[clean_name]
         self._save()
         if not self.args.skip_audit_update:
             _update_audit(dest, self.audit_csv)
         return True
 
-    def _on_failed(self, clean_name: str, info: dict[str, Any], pending: list[str]) -> None:
+    def _on_failed(self, clean_name: str, info: MeshyTask, pending: list[str]) -> None:
         entry = self.state[clean_name]
-        retries = int(entry.get("retries", 0)) + 1
-        status = str(info.get("status", ""))
-        entry["retries"] = retries
-        entry["error"] = str(info.get("task_error", status))
+        retries = entry.retries + 1
+        status = info.status
+        entry.retries = retries
+        entry.error = info.task_error if info.task_error is not None else status
         del self.inflight[clean_name]
         if retries <= self.args.max_retries:
             print(f"  {clean_name}: {status}, retry {retries}/{self.args.max_retries}")
             pending.append(clean_name)
-            entry["status"] = "selected"
+            entry.status = "selected"
         else:
-            entry["status"] = nc.STATUS_FAILED
+            entry.status = nc.STATUS_FAILED
             print(f"  {clean_name}: {status}, giving up after {retries} tries")
         self._save()
 
     def run(self, worklist: list[str], completed: int) -> int:
         """Run to completion (or out of credits). Returns the completed count."""
         self.inflight = {
-            cn: str(self.state[cn]["task_id"])
+            cn: str(self.state[cn].task_id)
             for cn in worklist
-            if self.state[cn].get("status") == nc.STATUS_SUBMITTED and self.state[cn].get("task_id")
+            if self.state[cn].status == nc.STATUS_SUBMITTED and self.state[cn].task_id
         }
         pending = [
             cn
             for cn in worklist
-            if self.state[cn].get("status") not in (nc.STATUS_DONE, nc.STATUS_SUBMITTED)
+            if self.state[cn].status not in (nc.STATUS_DONE, nc.STATUS_SUBMITTED)
         ]
         limit = self.args.limit
         try:
@@ -212,7 +232,7 @@ class _Generator:
 
                 for clean_name, task_id in list(self.inflight.items()):
                     info = self.client.get_task(task_id)
-                    status = str(info.get("status", ""))
+                    status = info.status
                     if status == "SUCCEEDED":
                         if self._on_succeeded(clean_name, info):
                             completed += 1
@@ -269,16 +289,16 @@ def main() -> None:
         if missing:
             print(f"WARNING: --only names not usable/in-state, skipped: {sorted(missing)}")
         worklist = found
-    done = [cn for cn in worklist if state[cn].get("status") == nc.STATUS_DONE]
+    done = [cn for cn in worklist if state[cn].status == nc.STATUS_DONE]
     print(f"State: {len(worklist)} usable bots, {len(done)} already done, target {args.limit}")
 
     if args.dry_run:
-        todo = [cn for cn in worklist if state[cn].get("status") != nc.STATUS_DONE][
+        todo = [cn for cn in worklist if state[cn].status != nc.STATUS_DONE][
             : max(0, args.limit - len(done))
         ]
-        print(f"Would submit {len(todo)} tasks (params: {_meshy_params(args)}):")
+        print(f"Would submit {len(todo)} tasks (params: {_meshy_params(args).to_json()}):")
         for cn in todo:
-            print(f"  {state[cn].get('name', cn)}  ({cn})")
+            print(f"  {state[cn].name or cn}  ({cn})")
         return
 
     api_key = os.environ.get("MESHY_API_KEY")

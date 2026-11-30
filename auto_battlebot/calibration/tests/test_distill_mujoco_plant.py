@@ -13,7 +13,16 @@ class _Collision:
 
 
 class _EchoSim:
-    def __init__(self, *args: object, **kwargs: object) -> None:
+    def __init__(
+        self,
+        mp: None,
+        collision: _Collision,
+        params: distill.MujocoParams,
+        *,
+        start: tuple[float, float, float],
+        pack_voltage: float,
+        flip_switch: distill.FlipSwitch,
+    ) -> None:
         self.last_lin = 0.0
         self.forward_speed = 0.0
         self.yaw_rate = 0.0

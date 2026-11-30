@@ -7,7 +7,7 @@ import json
 import os
 import re
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import NamedTuple
@@ -206,9 +206,20 @@ def link_group(scenes: list[Scene], out_dir: Path) -> int:
     return linked
 
 
+@dataclass(frozen=True)
+class GroupSummary:
+    """One group's composition as written to the split manifest."""
+
+    scenes: list[str]
+    n_scenes: int
+    frames: int
+    classes: dict[str, int]
+    periods: list[str]
+
+
 def write_group_yaml(out: Path, name: str, names: list[str], colors: list[str] | None) -> None:
     """Write a data.yml that trains on one group and validates on the two holdouts."""
-    data: dict[str, object] = {
+    data: dict[str, str | int | list[str]] = {
         "path": str(out.resolve()),
         "train": [f"{g}/images" for g in name.split("+")],
         "val": ["hold_old/images", "hold_new/images"],
@@ -220,7 +231,9 @@ def write_group_yaml(out: Path, name: str, names: list[str], colors: list[str] |
     (out / f"{name}.yml").write_text(yaml.safe_dump(data, sort_keys=False))
 
 
-def report(groups: dict[str, list[Scene]], names: list[str], stratify: list[int]) -> dict:
+def report(
+    groups: dict[str, list[Scene]], names: list[str], stratify: list[int]
+) -> dict[str, GroupSummary]:
     """Print per-group composition and return it as a manifest-ready dict."""
     total_frames = sum(s.n_frames for g in groups.values() for s in g)
     total_classes: Counter = Counter()
@@ -228,7 +241,7 @@ def report(groups: dict[str, list[Scene]], names: list[str], stratify: list[int]
         for scene in scenes:
             total_classes.update(scene.classes)
 
-    manifest: dict[str, object] = {}
+    manifest: dict[str, GroupSummary] = {}
     header = f"{'group':10s} {'scenes':>7s} {'frames':>8s} {'share':>7s}  " + "  ".join(
         f"{names[c][:12]:>12s}" for c in range(len(names))
     )
@@ -244,13 +257,13 @@ def report(groups: dict[str, list[Scene]], names: list[str], stratify: list[int]
             f"{group:10s} {len(scenes):7d} {frames:8d} {share:6.1%}  "
             + "  ".join(f"{classes[c]:12d}" for c in range(len(names)))
         )
-        manifest[group] = {
-            "scenes": sorted(s.key for s in scenes),
-            "n_scenes": len(scenes),
-            "frames": frames,
-            "classes": {names[c]: classes[c] for c in range(len(names))},
-            "periods": sorted({s.period or "UNKNOWN" for s in scenes}),
-        }
+        manifest[group] = GroupSummary(
+            scenes=sorted(s.key for s in scenes),
+            n_scenes=len(scenes),
+            frames=frames,
+            classes={names[c]: classes[c] for c in range(len(names))},
+            periods=sorted({s.period or "UNKNOWN" for s in scenes}),
+        )
 
     print("\nclass share per group (a class concentrated in one group cannot be stratified away):")
     for c in range(len(names)):
@@ -372,7 +385,7 @@ def main() -> None:
                 "cutoff": args.cutoff if args.mode == "temporal" else None,
                 "holdout_frac": args.holdout_frac,
                 "stratify_class": wanted,
-                "groups": manifest,
+                "groups": {group: asdict(summary) for group, summary in manifest.items()},
             },
             indent=2,
         )

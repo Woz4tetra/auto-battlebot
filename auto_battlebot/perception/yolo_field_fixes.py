@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
 
 import numpy as np
 import pandas as pd
 from scipy.optimize import least_squares
+
+from auto_battlebot.json_types import JsonObject
 
 FIX_COLUMNS = ["stamp_ns", "x", "y", "yaw", "conf"]
 HALF_FRAME_NS = 8_400_000
@@ -43,7 +44,7 @@ class YoloCalibration:
     yaw_error_deg: dict[str, float]
     plot_samples: dict[str, np.ndarray] = field(default_factory=dict, repr=False)
 
-    def as_dict(self) -> dict[str, Any]:
+    def as_dict(self) -> JsonObject:
         return {
             "offset_ms": self.offset_ns / 1e6,
             "plane_height_m": self.plane_height_m,
@@ -54,8 +55,8 @@ class YoloCalibration:
             "box_diag_px": list(self.box_diag_px),
             "keypoint_sep_m": list(self.keypoint_sep_m),
             "pairs": self.pairs,
-            "position_error_mm": self.position_error_mm,
-            "yaw_error_deg": self.yaw_error_deg,
+            "position_error_mm": {k: v for k, v in self.position_error_mm.items()},
+            "yaw_error_deg": {k: v for k, v in self.yaw_error_deg.items()},
         }
 
 

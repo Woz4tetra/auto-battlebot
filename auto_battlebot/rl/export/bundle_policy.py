@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import IntEnum
 from pathlib import Path
@@ -15,6 +16,8 @@ from auto_battlebot.compat import tomllib
 from auto_battlebot.rl import obs_spec
 from auto_battlebot.rl.export.bundle import read_selftest
 from auto_battlebot.rl.export.rtneural import run_json
+
+TensorData = float | Sequence[float] | Sequence[tuple[float, float]] | np.ndarray
 
 
 class Pose(NamedTuple):
@@ -99,7 +102,7 @@ class BundlePolicy:
     def observe(self, view: PolicyView) -> np.ndarray:
         """The [1, 138] observation for `view` and the current history."""
 
-        def t(x: object, dtype: torch.dtype = torch.float64) -> torch.Tensor:
+        def t(x: TensorData, dtype: torch.dtype = torch.float64) -> torch.Tensor:
             return torch.tensor(x, dtype=dtype)[None]
 
         zero = t(0.0)

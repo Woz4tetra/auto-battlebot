@@ -5,7 +5,6 @@ from __future__ import annotations
 import math
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any
 
 import mujoco
 import numpy as np
@@ -47,6 +46,7 @@ from auto_battlebot.rl.envs.warp_nav import (
     WALL_T_M,
     ArcRule,
     CommandPath,
+    Scenario,
     WarpNavConfig,
     Weapon,
     build_model,
@@ -97,16 +97,16 @@ class EpisodeScore:
     seconds: float = 0.0
     episode_s: float = 20.0
     outcome: str = "TIMEOUT"
-    extra: dict[str, Any] = field(default_factory=dict)
+    extra: dict[str, list[tuple[float, float, float]]] = field(default_factory=dict)
 
 
 class LockstepWorld:
     def __init__(
-        self, scenario: dict[str, Any], cfg: WarpNavConfig | None = None, timestep: float = 1e-3
+        self, scenario: Scenario, cfg: WarpNavConfig | None = None, timestep: float = 1e-3
     ) -> None:
         self.cfg = cfg or WarpNavConfig(
-            episode_s=float(scenario["episode_s"]),
-            robot=str(scenario.get("robot", "mr_stabs_mk2")),
+            episode_s=scenario.episode_s,
+            robot=scenario.robot,
         )
         self.sc = scenario
         self.timestep = timestep
@@ -134,9 +134,9 @@ class LockstepWorld:
         self._place_robot(scenario, mp, collision)
         self._init_command_chain(scenario)
         self._init_opponent(scenario)
-        p = scenario["opp_params"]
+        p = scenario.opp_params
         self.score = EpisodeScore(
-            run_away=float(scenario.get("run_away", 0.0)),
+            run_away=scenario.run_away,
             behaviour=float(p["behaviour"]),
             episode_s=self.cfg.episode_s,
         )
@@ -148,8 +148,8 @@ class LockstepWorld:
         self.done = False
         self.arc = math.radians(self.cfg.arc_half_angle_deg)
 
-    def _build_scene(self, scenario: dict[str, Any], names: list[str]) -> None:
-        half = np.asarray(scenario["arena_half"], dtype=float)
+    def _build_scene(self, scenario: Scenario, names: list[str]) -> None:
+        half = np.asarray(scenario.arena_half, dtype=float)
         self.half = half
         t = WALL_T_M / 2
         walls = (
@@ -163,28 +163,30 @@ class LockstepWorld:
             size = [t, length, WALL_HEIGHT_M / 2] if axis == 0 else [length, t, WALL_HEIGHT_M / 2]
             self.model.geom_size[g] = size
             self.data.mocap_pos[i] = [x, y, WALL_HEIGHT_M / 2]
-        self.slots = scenario["slots"]
+        self.slots = scenario.slots
         for i in range(BLOCK_MOCAPS):
             s = self.slots[i]
             g = names.index(f"wall_block_{i}")
-            if s["present"] and s["kind"] == obs_spec.WALL_BLOCK:
-                self.model.geom_size[g] = [s["r"], WALL_HEIGHT_M / 2, 0.0]
-                self.data.mocap_pos[WALL_MOCAPS + i] = [s["x"], s["y"], WALL_HEIGHT_M / 2]
-        osize = np.asarray(scenario["opp_size"], dtype=float)
+            if s.present and s.kind == obs_spec.WALL_BLOCK:
+                self.model.geom_size[g] = [s.r, WALL_HEIGHT_M / 2, 0.0]
+                self.data.mocap_pos[WALL_MOCAPS + i] = [s.x, s.y, WALL_HEIGHT_M / 2]
+        osize = np.asarray(scenario.opp_size, dtype=float)
         self.opp_geom = names.index("opponent")
         self.model.geom_size[self.opp_geom] = osize / 2
         self.opp_half = osize[:2] / 2
-        ox, oy, oyaw = scenario["opp_pose"]
+        ox, oy, oyaw = scenario.opp_pose
         self.data.mocap_pos[OPP_MOCAP] = [ox, oy, osize[2] / 2]
         self.data.mocap_quat[OPP_MOCAP] = [math.cos(oyaw / 2), 0, 0, math.sin(oyaw / 2)]
-        self.house = scenario["house"]
-        if self.house["present"]:
-            self.data.mocap_pos[HOUSE_MOCAP] = [self.house["x"], self.house["y"], 0.12]
+        self.house = scenario.house
+        if self.house.present:
+            self.data.mocap_pos[HOUSE_MOCAP] = [self.house.x, self.house.y, 0.12]
         self.house_v = np.zeros(2)
-        self.rng = np.random.default_rng(int(scenario.get("seed", 0)))
+        self.rng = np.random.default_rng(scenario.seed)
 
-    def _place_robot(self, scenario: dict[str, Any], mp: Any, collision: CollisionSet) -> None:
-        x, y, yaw = scenario["our_pose"]
+    def _place_robot(
+        self, scenario: Scenario, mp: mass_properties.MassProperties, collision: CollisionSet
+    ) -> None:
+        x, y, yaw = scenario.our_pose
         pitch = collision.rest_pitch_rad
         q = self.data.qpos
         q[0], q[1], q[2] = x, y, rest_height(mp, collision, self.timestep)
@@ -194,29 +196,27 @@ class LockstepWorld:
         q[6] = math.sin(yaw / 2) * math.cos(pitch / 2)
         mujoco.mj_forward(self.model, self.data)
 
-    def _init_command_chain(self, scenario: dict[str, Any]) -> None:
+    def _init_command_chain(self, scenario: Scenario) -> None:
         fit, timestep = self.fit, self.timestep
         gain_l, gain_r = side_gains(fit.lr_gain_ratio)
         self.side_gain = np.array([float(gain_l), float(gain_r)])
         self.deadzone = np.array([fit.deadzone_left, fit.deadzone_right])
         self.mixer = FirmwareMixer(auto_steer=True)
         self.direct = self.profile.command == CommandPath.OPEN_LOOP_ESC
-        latency = float(scenario.get("latency", 0.06))
+        latency = scenario.latency
         transport = max(0, round((latency - fit.delay_s) / timestep))
         drive = max(0, round(fit.delay_s / timestep))
         self.transport: deque[tuple[float, float]] = deque([(0.0, 0.0)] * transport)
         self.drive: deque[tuple[float, float]] = deque([(0.0, 0.0)] * drive)
         self.upside = False
-        self.slew_per_s = float(scenario.get("slew_per_s", 0.0))
-        self.guard_scale = float(scenario.get("guard_scale", 1.0))
+        self.slew_per_s = scenario.slew_per_s
+        self.guard_scale = scenario.guard_scale
         if self.direct and self.guard_scale != 1.0:
             raise ValueError(
                 "guard_scale models the Mr Stabs Mk2 firmware guard; this robot has none"
             )
         self.slew_last_linear: float | None = None
-        self.trace: list[tuple[float, float, float]] | None = (
-            [] if scenario.get("trace", False) else None
-        )
+        self.trace: list[tuple[float, float, float]] | None = [] if scenario.trace else None
 
     def _limit_slew(self, linear: float, dt: float) -> float:
         """`EspNowTransmitter::limit_linear_acceleration`: the first command passes through."""
@@ -228,15 +228,15 @@ class LockstepWorld:
         self.slew_last_linear = linear
         return linear
 
-    def _init_opponent(self, scenario: dict[str, Any]) -> None:
+    def _init_opponent(self, scenario: Scenario) -> None:
         self.opponents = Opponents(
             1,
             torch.device("cpu"),
             torch.float64,
-            torch.Generator().manual_seed(int(scenario.get("seed", 0))),
+            torch.Generator().manual_seed(scenario.seed),
             our_half=self.our_half,
         )
-        self.driver = int(scenario.get("driver", 0))
+        self.driver = scenario.driver
         self.policy_opp: PolicyOpponents | None = None
         if self.driver > 0:
             spec = EnvSpec(
@@ -248,9 +248,7 @@ class LockstepWorld:
             )
             driver = self.profile.drivers[self.driver - 1]
             if not driver.checkpoint:
-                raise ValueError(
-                    f"scenario {scenario.get('seed')}: {driver.name} has no fixed policy"
-                )
+                raise ValueError(f"scenario {scenario.seed}: {driver.name} has no fixed policy")
             self.policy_opp = PolicyOpponents(
                 self.profile.drivers,
                 spec,
@@ -260,7 +258,7 @@ class LockstepWorld:
                 torch.float32,
             )
             self.policy_opp.driver[:] = self.driver
-        p = scenario["opp_params"]
+        p = scenario.opp_params
         self.opponents.p = OpponentParams(
             **{
                 k: torch.tensor(
@@ -274,14 +272,14 @@ class LockstepWorld:
         )
         if p["behaviour"] == 6:
             self.opponents.replay = ReplayTracks(
-                bool(scenario.get("holdout", True)),
+                scenario.holdout,
                 torch.device("cpu"),
                 torch.float64,
                 episode_s=self.cfg.episode_s,
             )
-            self.opponents.replay_index = torch.tensor([int(scenario["replay_index"])])
-            self.opponents.replay_t = torch.tensor([float(scenario["replay_t"])])
-        x, y, _ = scenario["our_pose"]
+            self.opponents.replay_index = torch.tensor([scenario.replay_index])
+            self.opponents.replay_t = torch.tensor([scenario.replay_t])
+        x, y, _ = scenario.our_pose
         self.opponents.history[:, :, HIST_X] = x
         self.opponents.history[:, :, HIST_Y] = y
         self.opp_vel = np.zeros(3)
@@ -318,7 +316,7 @@ class LockstepWorld:
         return float(p[0]), float(p[1]), yaw
 
     def house_pose(self) -> tuple[float, float, float] | None:
-        if not self.house["present"]:
+        if not self.house.present:
             return None
         p = self.data.mocap_pos[HOUSE_MOCAP]
         return float(p[0]), float(p[1]), 0.0
@@ -498,18 +496,16 @@ class LockstepWorld:
             return None
         f = torch.float32
 
-        def t(values: list[Any]) -> torch.Tensor:
+        def t(values: list[float] | list[list[float]]) -> torch.Tensor:
             return torch.tensor([values], dtype=f)
 
         slots = self.slots
         house = self.house_pose()
-        hz_xy = t([[sl["x"], sl["y"]] for sl in slots] + [list(house[:2]) if house else [0.0, 0.0]])
-        hz_r = t([sl["r"] for sl in slots] + [HOUSE_RADIUS_M])
-        hz_kind = torch.tensor([[sl["kind"] for sl in slots] + [obs_spec.TRACKED]])
+        hz_xy = t([[sl.x, sl.y] for sl in slots] + [list(house[:2]) if house else [0.0, 0.0]])
+        hz_r = t([sl.r for sl in slots] + [HOUSE_RADIUS_M])
+        hz_kind = torch.tensor([[sl.kind for sl in slots] + [obs_spec.TRACKED]])
         hz_vel = t([[0.0, 0.0]] * len(slots) + [list(self.house_v)])
-        hz_present = torch.tensor(
-            [[bool(sl["present"]) for sl in slots] + [bool(self.house["present"])]]
-        )
+        hz_present = torch.tensor([[sl.present for sl in slots] + [bool(self.house.present)]])
         zero = torch.zeros(1, dtype=f)
         false = torch.zeros(1, dtype=torch.bool)
         inp = obs_spec.ObsInputs(
@@ -554,13 +550,13 @@ class LockstepWorld:
         p[0] += self.opp_vel[0] * dt
         p[1] += self.opp_vel[1] * dt
         self.data.mocap_quat[OPP_MOCAP] = [math.cos(yaw / 2), 0, 0, math.sin(yaw / 2)]
-        if self.house["present"]:
+        if self.house.present:
             h = self.data.mocap_pos[HOUSE_MOCAP]
             h[0] += self.house_v[0] * dt
             h[1] += self.house_v[1] * dt
 
     def _house_command(self) -> None:
-        if not self.house["present"]:
+        if not self.house.present:
             return
         self.house_v = 0.95 * self.house_v + 0.05 * self.rng.standard_normal(2) * 0.4
         hp = self.data.mocap_pos[HOUSE_MOCAP, :2]
@@ -658,9 +654,7 @@ class LockstepWorld:
         cfg, rw, s = self.cfg, self.cfg.reward, self.score
         r = 0.0
         in_hole = any(
-            sl["present"]
-            and sl["kind"] == obs_spec.HOLE
-            and math.hypot(x - sl["x"], y - sl["y"]) < sl["r"]
+            sl.present and sl.kind == obs_spec.HOLE and math.hypot(x - sl.x, y - sl.y) < sl.r
             for sl in self.slots
         )
         pitch = self.pitch

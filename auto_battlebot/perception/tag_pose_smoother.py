@@ -6,13 +6,14 @@ import math
 from dataclasses import dataclass, field, replace
 from enum import IntEnum
 from pathlib import Path
-from typing import Any, NamedTuple, Sequence
+from typing import NamedTuple, Sequence
 
 import numpy as np
 import pandas as pd
 from scipy.stats import chi2
 
 from auto_battlebot.compat import tomllib
+from auto_battlebot.json_types import JsonObject, ParsedTable, as_dict, as_float
 from auto_battlebot.perception import yolo_field_fixes
 from auto_battlebot.recording.esp32_clock import cross_correlation_delay, resample_linear
 from auto_battlebot.recording.sysid_io import FieldFromCamera, RobotTagsFrame, rotation_angle
@@ -63,7 +64,7 @@ def invert_pose(t: np.ndarray) -> np.ndarray:
     return out
 
 
-def tag_mount_from_table(tag_id: int, table: dict[str, Any]) -> TagMount:
+def tag_mount_from_table(tag_id: int, table: ParsedTable) -> TagMount:
     """One ``[tags.N]`` table as a TagMount; ``upside_down`` defaults from the normal's body z."""
     if "t_body_tag" in table:
         t = np.asarray(table["t_body_tag"], dtype=np.float64).reshape(4, 4)
@@ -77,7 +78,7 @@ def tag_mount_from_table(tag_id: int, table: dict[str, Any]) -> TagMount:
         tag_id=tag_id,
         t_body_tag=t,
         tag_faces_floor_when_upright=upside_down,
-        size_m=None if size is None else float(size),
+        size_m=None if size is None else as_float(size, f"tags.{tag_id}.size_m"),
     )
 
 
@@ -133,12 +134,14 @@ def attitude_error(r_up_body: np.ndarray, upside_down: bool, rest_pitch_rad: flo
     return math.hypot(pitch - rest_pitch_rad, roll)
 
 
-def wrap_angle(a: np.ndarray | float) -> Any:
-    return (np.asarray(a) + np.pi) % (2.0 * np.pi) - np.pi
+def wrap_angle(a: np.ndarray | float) -> np.ndarray:
+    out: np.ndarray = (np.asarray(a) + np.pi) % (2.0 * np.pi) - np.pi
+    return out
 
 
-def unwrap_onto(angle: np.ndarray | float, reference: np.ndarray | float) -> Any:
-    return reference + wrap_angle(angle - reference)
+def unwrap_onto(angle: np.ndarray | float, reference: np.ndarray | float) -> np.ndarray:
+    out: np.ndarray = reference + wrap_angle(angle - reference)
+    return out
 
 
 def _require_shape(name: str, array: np.ndarray, shape: tuple[int, ...]) -> None:
@@ -851,10 +854,10 @@ class CrossValidation:
     chosen: dict[str, float]
     held_out: int
 
-    def as_dict(self) -> dict[str, Any]:
+    def as_dict(self) -> JsonObject:
         return {
             "held_out_detections": self.held_out,
-            "chosen_q": self.chosen,
+            "chosen_q": {k: v for k, v in self.chosen.items()},
             "curve": {
                 g: {
                     "q": self.q_candidates_by_group[g].tolist(),
@@ -987,9 +990,9 @@ class SessionSmoothing:
     cv_tilt: CrossValidation
     ippe: IppeChoice
     rejections: pd.DataFrame
-    checks: dict[str, Any]
+    checks: JsonObject
     imu: ImuYawRate | None
-    imu_lag: dict[str, Any] | None
+    imu_lag: dict[str, float | int] | None
     residual_acf: np.ndarray
     innovation_acf: np.ndarray
     noise_calibration_segments: list[tuple[int, int]]
@@ -1029,20 +1032,27 @@ GYRO_WRAP_TOLERANCE = 10.0
 GYRO_PITCH_SIGMA = 0.1
 GYRO_PITCH_MIN_CORRELATION = 0.3
 
-_PLANAR_OPTIONS = {
-    "angular": (False, False, True),
-    "prior_std": ((1.0, 5.0, 50.0), (1.0, 5.0, 50.0), (math.pi, 40.0, 1000.0)),
-}
-_TILT_OPTIONS = {
-    "angular": (False, False),
-    "prior_std": ((0.5, 10.0, 300.0), (0.5, 10.0, 300.0)),
-}
+
+@dataclass(frozen=True)
+class _AxisOptions:
+    angular: tuple[bool, ...]
+    prior_std: tuple[tuple[float, float, float], ...]
 
 
-def _filter_options(kind: dict[str, Any], opts: SmootherOptions) -> FilterOptions:
+_PLANAR_OPTIONS = _AxisOptions(
+    angular=(False, False, True),
+    prior_std=((1.0, 5.0, 50.0), (1.0, 5.0, 50.0), (math.pi, 40.0, 1000.0)),
+)
+_TILT_OPTIONS = _AxisOptions(
+    angular=(False, False),
+    prior_std=((0.5, 10.0, 300.0), (0.5, 10.0, 300.0)),
+)
+
+
+def _filter_options(kind: _AxisOptions, opts: SmootherOptions) -> FilterOptions:
     return FilterOptions(
-        angular=kind["angular"],
-        prior_std=kind["prior_std"],
+        angular=kind.angular,
+        prior_std=kind.prior_std,
         gate_probability=opts.gate_probability,
         reacquire_s=opts.reacquire_s,
     )
@@ -1129,7 +1139,7 @@ def autocorrelation(x: np.ndarray, max_lag: int) -> np.ndarray:
     return out
 
 
-def _whiteness(acf: np.ndarray, n: int) -> dict[str, Any]:
+def _whiteness(acf: np.ndarray, n: int) -> JsonObject:
     if n == 0 or not np.isfinite(acf).any():
         return {"samples": n}
     bound = 1.96 / math.sqrt(max(n, 1))
@@ -1217,14 +1227,15 @@ def smooth_session(
     grid_ns = np.arange(int(raw.stamp_ns[0]), int(raw.stamp_ns[-1]) + 1, step, dtype=np.int64)
     grid = _grid_frame(planar, tilt, grid_ns, azimuth)
 
-    checks: dict[str, Any] = {}
+    checks: JsonObject = {}
     imu: ImuYawRate | None = None
-    imu_lag: dict[str, Any] | None = None
+    imu_lag: dict[str, float | int] | None = None
     if esp32 is not None and len(esp32) >= 5:
         imu, source = _telemetry_yaw_rate(esp32)
         tag_rate = _raw_tag_yaw_rate(raw.stamp_ns, raw.yaw_wrapped, grid_ns)
-        imu_lag, checks["imu_yaw_rate"] = _imu_agreement(grid_ns, tag_rate, imu, opts)
-        checks["imu_yaw_rate"]["source"] = source
+        imu_lag, agreement = _imu_agreement(grid_ns, tag_rate, imu, opts)
+        agreement["source"] = source
+        checks["imu_yaw_rate"] = agreement
         fused = _fuse_imu(
             raw, planar_z, planar_sigma, t0_ns, planar, planar_opts, imu, checks, opts
         )
@@ -1321,7 +1332,7 @@ def _fuse_imu(
     planar: _AxisFit,
     planar_opts: FilterOptions,
     imu: ImuYawRate,
-    checks: dict[str, Any],
+    checks: JsonObject,
     opts: SmootherOptions,
 ) -> _AxisFit | None:
     """Rerun the planar smoother with BNO055 yaw rate measuring the yaw-rate state."""
@@ -1334,10 +1345,10 @@ def _fuse_imu(
         raw.stamp_ns, planar_z, planar_sigma, t0_ns, shifted, imu_sigma
     )
     run, exempt = smooth_with_recheck(knots, planar.q, _with_rate(planar_opts))
-    agreement = checks["imu_yaw_rate"]
+    agreement = as_dict(checks["imu_yaw_rate"], "imu_yaw_rate")
     checks["imu_fused"] = {
-        "sign": float(agreement["measured_sign"]),
-        "lag_s": float(agreement["lag_s"]),
+        "sign": as_float(agreement["measured_sign"], "measured_sign"),
+        "lag_s": as_float(agreement["lag_s"], "lag_s"),
         "sigma": imu_sigma,
     }
     return _AxisFit(knots, knot_source, run, planar.q, exempt)
@@ -1364,7 +1375,7 @@ def _gyro_pitch_agreement(
     interval_s: float = 0.5,
     step_s: float = 0.1,
     min_change_deg: float = 3.0,
-) -> dict[str, Any]:
+) -> JsonObject:
     """Sign and fit of the integrated pitch gyro against tag pitch changes over ``interval_s``."""
     integral = np.concatenate([[0.0], np.cumsum(np.nan_to_num(rate[1:]) * np.diff(et) / _NS)])
     pitch = np.unwrap(raw.pitch)
@@ -1401,15 +1412,16 @@ def _fuse_imu_tilt(
     tilt: _AxisFit,
     tilt_knots: Knots,
     tilt_opts: FilterOptions,
-    checks: dict[str, Any],
+    checks: JsonObject,
     fuse_gyro: bool,
 ) -> _AxisFit | None:
     """Rerun the tilt smoother with the robot IMU's tilt; None when there is nothing to add."""
-    lag_ns = int(round(float((checks.get("imu_yaw_rate") or {}).get("lag_s") or 0.0) * _NS))
+    yaw_rate_check = as_dict(checks.get("imu_yaw_rate") or {}, "imu_yaw_rate")
+    lag_ns = int(round(as_float(yaw_rate_check.get("lag_s") or 0.0, "lag_s") * _NS))
     e = esp32.sort_values("stamp_ns")
     et = e["stamp_ns"].to_numpy(np.int64)
     upright = ~e["is_upside_down"].to_numpy(bool)
-    report: dict[str, Any] = {"lag_s": lag_ns / _NS, "yolo_fixes": int(len(yolo_stamps_ns))}
+    report: JsonObject = {"lag_s": lag_ns / _NS, "yolo_fixes": int(len(yolo_stamps_ns))}
 
     gyro_stamps = np.zeros(0, np.int64)
     gyro_rate = np.zeros(0)
@@ -1417,13 +1429,14 @@ def _fuse_imu_tilt(
     if fuse_gyro and np.isfinite(gyro_y).mean() > 0.9:
         rate = np.radians(gyro_y)
         agreement = _gyro_pitch_agreement(raw, et - lag_ns, rate, upright)
-        fused = abs(agreement.get("correlation", 0.0)) >= GYRO_PITCH_MIN_CORRELATION
+        correlation = as_float(agreement.get("correlation", 0.0), "correlation")
+        fused = abs(correlation) >= GYRO_PITCH_MIN_CORRELATION
         if fused:
             keep = upright & np.isfinite(rate)
             stamps = et[keep] - lag_ns
             inside = (stamps >= raw.stamp_ns[0]) & (stamps <= raw.stamp_ns[-1])
             gyro_stamps = stamps[inside]
-            gyro_rate = agreement["sign"] * rate[keep][inside]
+            gyro_rate = as_float(agreement["sign"], "sign") * rate[keep][inside]
         report["gyro_pitch"] = {**agreement, "fused": fused, "knots": int(len(gyro_stamps))}
     if len(gyro_stamps) == 0 and len(yolo_stamps_ns) == 0:
         checks["imu_tilt"] = report
@@ -1479,16 +1492,16 @@ def _with_rate(options: FilterOptions) -> FilterOptions:
 
 
 def _imu_knot_input(
-    imu: ImuYawRate, checks: dict[str, Any], opts: SmootherOptions
+    imu: ImuYawRate, checks: JsonObject, opts: SmootherOptions
 ) -> tuple[ImuYawRate, float] | None:
     """The IMU shifted by its lag and sign, and its sigma; None when it is not to be fused."""
-    agreement = checks.get("imu_yaw_rate", {})
+    agreement = as_dict(checks.get("imu_yaw_rate", {}), "imu_yaw_rate")
     corr = agreement.get("correlation")
-    if not opts.fuse_imu or corr is None or abs(float(corr)) < opts.imu_min_correlation:
+    if not opts.fuse_imu or corr is None or abs(as_float(corr)) < opts.imu_min_correlation:
         return None
-    sign = float(agreement["measured_sign"])
-    lag_s = float(agreement["lag_s"])
-    gain = float(agreement.get("linear_gain") or 1.0)
+    sign = as_float(agreement["measured_sign"], "measured_sign")
+    lag_s = as_float(agreement["lag_s"], "lag_s")
+    gain = as_float(agreement.get("linear_gain") or 1.0, "linear_gain")
     if not 0.5 < gain < 1.5:
         gain = 1.0
     rate = imu.ccw_rate_rad_s * sign / gain
@@ -1496,7 +1509,7 @@ def _imu_knot_input(
     shifted = ImuYawRate(imu.app_clock_stamp_ns - int(round(lag_s * _NS)), rate, valid)
     spin = agreement.get("linear_rms_rad_s", agreement.get("spin_rms_rad_s"))
     sigmas = [agreement.get("still_rate_std"), spin, 0.05]
-    return shifted, max(float(v) for v in sigmas if v is not None)
+    return shifted, max(as_float(v) for v in sigmas if v is not None)
 
 
 def _fuse_yolo(
@@ -1513,7 +1526,7 @@ def _fuse_yolo(
     planar_opts: FilterOptions,
     imu: ImuYawRate | None,
     esp32: pd.DataFrame | None,
-    checks: dict[str, Any],
+    checks: JsonObject,
     opts: SmootherOptions,
 ) -> tuple[_AxisFit, pd.DataFrame, yolo_field_fixes.YoloCalibration] | None:
     """Rerun the planar smoother with YOLO position fixes on frames the tag missed."""
@@ -1547,7 +1560,8 @@ def _fuse_yolo(
         raw.stamp_ns,
         esp32,
     )
-    checks["yolo"] = {"fused": False, "calibration": cal.as_dict(), **report}
+    yolo_check: JsonObject = {"fused": False, "calibration": cal.as_dict(), **report}
+    checks["yolo"] = yolo_check
     if fixes.empty:
         return None
     fixes = fixes.sort_values("stamp_ns", kind="stable").reset_index(drop=True)
@@ -1577,7 +1591,7 @@ def _fuse_yolo(
         rejected=outcome == Outcome.REJECTED,
         nis=run.nis[0, at],
     )
-    checks["yolo"].update(
+    yolo_check.update(
         fused=True, accepted=int((~table["rejected"]).sum()), rejected=int(table["rejected"].sum())
     )
     return _AxisFit(knots, knot_source, run, planar.q, exempt), table, cal
@@ -1644,7 +1658,7 @@ def _session_checks(
     meas: pd.DataFrame,
     segments: list[tuple[int, int]],
     ippe: IppeChoice,
-    checks: dict[str, Any],
+    checks: JsonObject,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Noise floor, residual whiteness, IPPE and gating counts."""
     use = ~meas["rejected"].to_numpy()
@@ -1722,13 +1736,13 @@ def _grid_frame(
     )
 
 
-def _noise_floor(meas: pd.DataFrame, still: np.ndarray) -> dict[str, Any]:
+def _noise_floor(meas: pd.DataFrame, still: np.ndarray) -> JsonObject:
     """Scatter of raw poses about the smoothed pose on the still segments."""
     use = still & ~meas["rejected"].to_numpy()
     if not use.any():
         return {"detections": 0}
     m = meas[use]
-    out: dict[str, Any] = {"detections": int(use.sum())}
+    sigmas: dict[str, float] = {}
     for col, smooth_col, angular in (
         ("x", "smoothed_x", False),
         ("y", "smoothed_y", False),
@@ -1741,9 +1755,9 @@ def _noise_floor(meas: pd.DataFrame, still: np.ndarray) -> dict[str, Any]:
         r = m[col].to_numpy() - m[smooth_col].to_numpy()
         if angular:
             r = wrap_angle(r)
-        out[f"sigma_{col.removeprefix('view_')}"] = float(np.std(r))
-    out["sigma_xy"] = math.sqrt(0.5 * (out["sigma_x"] ** 2 + out["sigma_y"] ** 2))
-    return out
+        sigmas[f"sigma_{col.removeprefix('view_')}"] = float(np.std(r))
+    sigma_xy = math.sqrt(0.5 * (sigmas["sigma_x"] ** 2 + sigmas["sigma_y"] ** 2))
+    return {"detections": int(use.sum()), **sigmas, "sigma_xy": sigma_xy}
 
 
 def _raw_tag_yaw_rate(
@@ -1766,14 +1780,14 @@ def _raw_tag_yaw_rate(
 
 def _imu_agreement(
     grid_ns: np.ndarray, tag_rate: np.ndarray, imu: ImuYawRate, opts: SmootherOptions
-) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+) -> tuple[dict[str, float | int] | None, JsonObject]:
     """Lag, sign and fit of BNO055 yaw rate against the raw tag yaw rate on ``grid_ns``."""
     imu_rate = np.where(imu.valid, imu.ccw_rate_rad_s, np.nan)
     imu_on_grid = resample_linear(imu.app_clock_stamp_ns, imu_rate, grid_ns, max_gap_s=0.05)
     if np.isfinite(imu_on_grid).sum() < 50:
         return None, {"samples": int(np.isfinite(imu_on_grid).sum())}
     lag = cross_correlation_delay(opts.grid_dt_s, tag_rate, imu_on_grid, max_lag_s=0.2)
-    lag_dict: dict[str, Any] = lag.as_dict()
+    lag_dict = lag.as_dict()
     shift = (
         int(round(lag.b_lag_behind_a_s / opts.grid_dt_s))
         if math.isfinite(lag.b_lag_behind_a_s)
@@ -1788,7 +1802,7 @@ def _imu_agreement(
     spin = np.abs(tag_rate) > opts.spin_rate
     ok = spin & np.isfinite(aligned)
     still = (np.abs(tag_rate) < opts.still_yaw_rate) & np.isfinite(imu_on_grid)
-    agreement: dict[str, Any] = {
+    agreement: JsonObject = {
         "heading_sign_assumed": -1,
         "measured_sign": lag.sign,
         "lag_s": lag.b_lag_behind_a_s,

@@ -10,11 +10,11 @@ import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 
 from auto_battlebot.blheli32 import cipher, layout
 from auto_battlebot.blheli32.esc import EscSnapshot, Session
 from auto_battlebot.blheli32.http_port import HttpPort
+from auto_battlebot.json_types import JsonObject, ParsedTable, ParsedValue, as_dict, as_str
 
 DEFAULT_PORT = "/dev/mr_stabs"
 
@@ -58,7 +58,7 @@ def open_session(args: argparse.Namespace) -> tuple[Session, Callable[[], None]]
     return session, close_serial
 
 
-def snapshot_json(s: EscSnapshot) -> dict[str, Any]:
+def snapshot_json(s: EscSnapshot) -> JsonObject:
     return {
         "esc": s.index,
         "read_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -69,13 +69,20 @@ def snapshot_json(s: EscSnapshot) -> dict[str, Any]:
         "info_hex": s.info.hex(),
         "good_frames": s.good_frames,
         "bad_frames": s.bad_frames,
-        "settings": layout.decode(s.decrypted_payload),
+        "settings": dict(layout.decode(s.decrypted_payload)),
     }
 
 
-def payload_from_json(doc: dict[str, Any]) -> bytes:
-    payload = bytes.fromhex(doc["payload_hex"])
-    if "page_b64" in doc and cipher.decode_page(base64.b64decode(doc["page_b64"])) != payload:
+def read_doc(path: str) -> dict[str, ParsedValue]:
+    return dict(as_dict(json.loads(Path(path).read_text()), path))
+
+
+def payload_from_json(doc: ParsedTable) -> bytes:
+    payload = bytes.fromhex(as_str(doc["payload_hex"], "payload_hex"))
+    if (
+        "page_b64" in doc
+        and cipher.decode_page(base64.b64decode(as_str(doc["page_b64"], "page_b64"))) != payload
+    ):
         raise SystemExit("backup is inconsistent: page_b64 does not decode to payload_hex")
     return payload
 
@@ -131,12 +138,12 @@ def cmd_backup(args: argparse.Namespace) -> None:
 
 
 def cmd_show(args: argparse.Namespace) -> None:
-    doc = json.loads(Path(args.file).read_text())
+    doc = read_doc(args.file)
     print_settings(payload_from_json(doc), f"{args.file} (ESC {doc.get('esc')})")
 
 
 def cmd_set(args: argparse.Namespace) -> None:
-    doc = json.loads(Path(args.file).read_text())
+    doc = read_doc(args.file)
     before = payload_from_json(doc)
     changes = {}
     after = before
@@ -163,14 +170,18 @@ def cmd_set(args: argparse.Namespace) -> None:
 
 
 def cmd_write(args: argparse.Namespace) -> None:
-    doc = json.loads(Path(args.file).read_text())
+    doc = read_doc(args.file)
     payload = payload_from_json(doc)
     if doc.get("esc") != args.esc:
         raise SystemExit(
             f"{args.file} was read from ESC {doc.get('esc')}, not {args.esc}. Settings such as "
             "direction differ per ESC: back up this ESC and edit that file instead."
         )
-    base = bytes.fromhex(doc["base_payload_hex"]) if "base_payload_hex" in doc else None
+    base = (
+        bytes.fromhex(as_str(doc["base_payload_hex"], "base_payload_hex"))
+        if "base_payload_hex" in doc
+        else None
+    )
     session, close = open_session(args)
     try:
         before = session.read(args.esc)

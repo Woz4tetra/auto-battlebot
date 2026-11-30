@@ -6,8 +6,10 @@ import pytest
 from auto_battlebot.calibration.jig import excitation as ex
 from auto_battlebot.calibration.jig.velocity_jig import PauseWindow, ProtocolSegment
 
+_Param = float | bool | list[float]
 
-def _decl(kind: str, channel: str = "linear", **params: object) -> ex.WaveformDecl:
+
+def _decl(kind: str, channel: str = "linear", **params: _Param) -> ex.WaveformDecl:
     return ex.WaveformDecl(name=f"t_{kind}", kind=kind, channel=channel, role="r", params=params)
 
 
@@ -33,7 +35,7 @@ def test_cap_amplitudes_preserves_ratios() -> None:
 WEB_TOOL_PRBS_SEED_ACE1 = [-1, 1, -1, -1, -1, 1, -1, -1, 1, 1, 1, -1, -1, -1, 1, -1, 1, 1, 1, -1]
 
 
-def _prbs(channel: str, **params: object) -> ex.Program:
+def _prbs(channel: str, **params: _Param) -> ex.Program:
     base = {"amplitude": 1.0, "bit_ms": 60.0, "duration_s": 30.0, "seed": 0xACE1}
     return ex.build(_decl("prbs", channel, **{**base, **params}))
 

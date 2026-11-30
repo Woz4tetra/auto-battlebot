@@ -12,9 +12,9 @@ import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 from auto_battlebot.compat import tomllib
+from auto_battlebot.json_types import JsonValue, ParsedValue, as_dict, as_list
 
 CONFIG_DIR = Path.home() / ".config" / "auto-battlebot"
 CONFIG_FILE = CONFIG_DIR / "forgejo.toml"
@@ -33,6 +33,34 @@ class Forge:
     repo: str
     token: str | None
     branch_prefix: str = ""
+
+
+@dataclass(frozen=True)
+class CommitStatus:
+    context: str
+    status: str
+    target_url: str
+
+    @classmethod
+    def from_api(cls, value: ParsedValue) -> CommitStatus:
+        data = as_dict(value, "status")
+        return cls(
+            str(data.get("context")), str(data.get("status")), str(data.get("target_url") or "")
+        )
+
+
+@dataclass(frozen=True)
+class Combined:
+    state: str
+    statuses: tuple[CommitStatus, ...]
+
+    @classmethod
+    def from_api(cls, value: ParsedValue) -> Combined:
+        data = as_dict(value, "combined status")
+        statuses = as_list(data.get("statuses") or [], "statuses")
+        return cls(
+            str(data.get("state", "pending")), tuple(CommitStatus.from_api(s) for s in statuses)
+        )
 
 
 @dataclass
@@ -55,33 +83,31 @@ def git(root: Path, *args: str) -> str:
     ).stdout.strip()
 
 
-def fetch_combined(forge: Forge, sha: str, timeout: float) -> dict[str, Any] | None:
+def fetch_combined(forge: Forge, sha: str, timeout: float) -> Combined | None:
     """The combined status, or None when Forgejo has no such commit."""
     request = urllib.request.Request(f"{forge.url}/api/v1/repos/{forge.repo}/commits/{sha}/status")
     if forge.token:
         request.add_header("Authorization", f"token {forge.token}")
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            payload: dict[str, Any] = json.load(response)
-            return payload
+            payload: JsonValue = json.load(response)
+            return Combined.from_api(payload)
     except urllib.error.HTTPError as error:
         if error.code in (404, 422):
             return None
         raise
 
 
-def classify(sha: str, payload: dict[str, Any] | None) -> Result:
+def classify(sha: str, payload: Combined | None) -> Result:
     short = sha[:10]
     if payload is None:
         return Result(PENDING, [f"{short}: not on Forgejo (pushed?)"])
-    statuses = payload.get("statuses") or []
-    if not statuses:
+    if not payload.statuses:
         return Result(PENDING, [f"{short}: no CI status yet"])
-    state = str(payload.get("state", "pending"))
+    state = payload.state
     lines = [f"{short}: {state}"]
-    for status in statuses:
-        url = status.get("target_url") or ""
-        lines.append(f"  {status.get('context')}: {status.get('status')} {url}".rstrip())
+    for status in payload.statuses:
+        lines.append(f"  {status.context}: {status.status} {status.target_url}".rstrip())
     return Result(STATE_CODES.get(state, PENDING), lines)
 
 

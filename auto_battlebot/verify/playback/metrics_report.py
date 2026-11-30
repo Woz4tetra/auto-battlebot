@@ -12,8 +12,17 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
 
+from auto_battlebot.json_types import (
+    JsonObject,
+    JsonValue,
+    ParsedValue,
+    as_dict,
+    as_int,
+    as_list,
+    as_str,
+    to_float,
+)
 from auto_battlebot.paths import REPO_ROOT
 
 METRICS_API = "https://genericservername.tail291fd.ts.net/metrics-api"
@@ -42,6 +51,26 @@ def current_sha(root: Path = REPO_ROOT) -> str:
     ).stdout.strip()
 
 
+def optional_str(value: ParsedValue, where: str) -> str | None:
+    return None if value is None else as_str(value, where)
+
+
+def optional_int(value: ParsedValue, where: str) -> int | None:
+    return None if value is None else as_int(value, where)
+
+
+def optional_float(value: ParsedValue, where: str) -> float | None:
+    return None if value is None else to_float(value, where)
+
+
+def float_table(value: ParsedValue, where: str) -> dict[str, float]:
+    return {name: to_float(v, f"{where}.{name}") for name, v in as_dict(value, where).items()}
+
+
+def str_list(value: ParsedValue, where: str) -> list[str]:
+    return [str(item) for item in as_list(value, where)]
+
+
 def forgejo_run() -> int | None:
     number = os.environ.get("GITHUB_RUN_NUMBER")
     return int(number) if number else None
@@ -60,21 +89,21 @@ class ClipEntry:
     gate: str
     problems: list[str]
 
-    def to_json(self) -> dict[str, Any]:
+    def to_json(self) -> JsonObject:
         return asdict(self)
 
     @classmethod
-    def from_json(cls, data: dict[str, Any]) -> ClipEntry:
-        move = data.get("max_robot_move_um")
+    def from_json(cls, value: ParsedValue) -> ClipEntry:
+        data = as_dict(value, "clip entry")
         return cls(
             clip=str(data["clip"]),
             tier=str(data["tier"]),
-            metrics={name: float(value) for name, value in data["metrics"].items()},
-            red_checks=[str(name) for name in data.get("red_checks", [])],
-            differing_topics=[str(topic) for topic in data.get("differing_topics", [])],
-            max_robot_move_um=None if move is None else float(move),
+            metrics=float_table(data["metrics"], "metrics"),
+            red_checks=str_list(data.get("red_checks", []), "red_checks"),
+            differing_topics=str_list(data.get("differing_topics", []), "differing_topics"),
+            max_robot_move_um=optional_float(data.get("max_robot_move_um"), "max_robot_move_um"),
             gate=str(data["gate"]),
-            problems=[str(line) for line in data.get("problems", [])],
+            problems=str_list(data.get("problems", []), "problems"),
         )
 
 
@@ -85,14 +114,18 @@ class Reference:
     previous: str | None
     seven_back: str | None
 
-    def to_json(self) -> dict[str, Any]:
+    def to_json(self) -> JsonObject:
         return asdict(self)
 
     @classmethod
-    def from_json(cls, data: dict[str, Any] | None) -> Reference | None:
-        if data is None:
+    def from_json(cls, value: ParsedValue) -> Reference | None:
+        if value is None:
             return None
-        return cls(data.get("previous"), data.get("seven_back"))
+        data = as_dict(value, "reference")
+        return cls(
+            optional_str(data.get("previous"), "previous"),
+            optional_str(data.get("seven_back"), "seven_back"),
+        )
 
 
 @dataclass
@@ -106,25 +139,26 @@ class ClipReport:
     reference: Reference | None
     clips: list[ClipEntry]
 
-    def to_json(self) -> dict[str, Any]:
+    def to_json(self) -> JsonObject:
         return {
             "tier": self.tier,
             "machine_class": self.machine_class,
             "started_at": self.started_at,
-            "tolerances": self.tolerances,
+            "tolerances": dict(self.tolerances),
             "reference": self.reference.to_json() if self.reference else None,
             "clips": [clip.to_json() for clip in self.clips],
         }
 
     @classmethod
-    def from_json(cls, data: dict[str, Any]) -> ClipReport:
+    def from_json(cls, value: ParsedValue) -> ClipReport:
+        data = as_dict(value, "clip report")
         return cls(
             tier=str(data["tier"]),
             machine_class=str(data["machine_class"]),
             started_at=str(data["started_at"]),
-            tolerances={name: float(value) for name, value in data["tolerances"].items()},
+            tolerances=float_table(data["tolerances"], "tolerances"),
             reference=Reference.from_json(data.get("reference")),
-            clips=[ClipEntry.from_json(clip) for clip in data["clips"]],
+            clips=[ClipEntry.from_json(clip) for clip in as_list(data["clips"], "clips")],
         )
 
     def write(self, run_dir: Path) -> Path:
@@ -153,7 +187,7 @@ class Report:
     reference: Reference | None
     clips: list[ClipEntry]
 
-    def to_json(self) -> dict[str, Any]:
+    def to_json(self) -> JsonObject:
         return {
             "kind": self.kind,
             "side": self.side,
@@ -163,25 +197,26 @@ class Report:
             "forgejo_run": self.forgejo_run,
             "machine_class": self.machine_class,
             "started_at": self.started_at,
-            "tolerances": self.tolerances,
+            "tolerances": dict(self.tolerances),
             "reference": self.reference.to_json() if self.reference else None,
             "clips": [clip.to_json() for clip in self.clips],
         }
 
     @classmethod
-    def from_json(cls, data: dict[str, Any]) -> Report:
+    def from_json(cls, value: ParsedValue) -> Report:
+        data = as_dict(value, "report")
         return cls(
             kind=str(data["kind"]),
             side=str(data["side"]),
             sha=str(data["sha"]),
-            base_sha=data.get("base_sha"),
-            pr=data.get("pr"),
-            forgejo_run=data.get("forgejo_run"),
+            base_sha=optional_str(data.get("base_sha"), "base_sha"),
+            pr=optional_int(data.get("pr"), "pr"),
+            forgejo_run=optional_int(data.get("forgejo_run"), "forgejo_run"),
             machine_class=str(data["machine_class"]),
             started_at=str(data["started_at"]),
-            tolerances={name: float(value) for name, value in data["tolerances"].items()},
+            tolerances=float_table(data["tolerances"], "tolerances"),
             reference=Reference.from_json(data.get("reference")),
-            clips=[ClipEntry.from_json(clip) for clip in data["clips"]],
+            clips=[ClipEntry.from_json(clip) for clip in as_list(data["clips"], "clips")],
         )
 
     def write(self, path: Path) -> Path:
@@ -196,7 +231,7 @@ class Report:
         stamp = self.started_at.replace(":", "-")
         return f"{stamp}_{self.forgejo_run}_{self.machine_class}_{self.side}.json"
 
-    def row(self) -> dict[str, Any]:
+    def row(self) -> JsonObject:
         """The `report` table row: the key columns beside the whole document."""
         doc = self.to_json()
         return {**{column: doc[column] for column in COLUMNS}, "doc": doc}
@@ -368,15 +403,15 @@ class MeasureRow:
     tolerance: float | None
 
     @classmethod
-    def from_json(cls, data: dict[str, Any]) -> MeasureRow:
-        tolerance = data.get("tolerance")
+    def from_json(cls, value: ParsedValue) -> MeasureRow:
+        data = as_dict(value, "measure row")
         return cls(
             started_at=str(data["started_at"]),
             sha=str(data["sha"]),
-            forgejo_run=data.get("forgejo_run"),
+            forgejo_run=optional_int(data.get("forgejo_run"), "forgejo_run"),
             side=str(data["side"]),
-            value=float(data["value"]),
-            tolerance=None if tolerance is None else float(tolerance),
+            value=to_float(data["value"], "value"),
+            tolerance=optional_float(data.get("tolerance"), "tolerance"),
         )
 
 
@@ -411,7 +446,8 @@ def history(
     if reply.status != 200:
         print(f"metrics: {reply.status}: {reply.body}")
         return 1
-    rows = [MeasureRow.from_json(row) for row in json.loads(reply.body)]
+    body: JsonValue = json.loads(reply.body)
+    rows = [MeasureRow.from_json(row) for row in as_list(body, "measure rows")]
     if not rows:
         print(f"no {kind} rows for {clip} {metric}")
         return 0

@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 import numpy as np
 from torch import nn
+
+from auto_battlebot.json_types import JsonObject, ParsedValue, as_dict, as_list
 
 ACTIVATIONS: dict[type[nn.Module], str] = {
     nn.ELU: "elu",
@@ -46,7 +46,7 @@ def fold_normalization(
     return [(w2, b2, act), *layers[1:]]
 
 
-def to_json(layers: list[tuple[np.ndarray, np.ndarray, str]]) -> dict[str, Any]:
+def to_json(layers: list[tuple[np.ndarray, np.ndarray, str]]) -> JsonObject:
     in_dim = int(layers[0][0].shape[1])
     return {
         "in_shape": [None, None, in_dim],
@@ -62,12 +62,14 @@ def to_json(layers: list[tuple[np.ndarray, np.ndarray, str]]) -> dict[str, Any]:
     }
 
 
-def run_json(model: dict[str, Any], x: np.ndarray) -> np.ndarray:
+def run_json(model: ParsedValue, x: np.ndarray) -> np.ndarray:
     """Evaluate an RTNeural JSON model in numpy, the way RTNeural reads it."""
     out = np.asarray(x, dtype=np.float64)
-    for layer in model["layers"]:
-        kernel = np.asarray(layer["weights"][0], dtype=np.float64)
-        bias = np.asarray(layer["weights"][1], dtype=np.float64)
+    for entry in as_list(as_dict(model, "model")["layers"], "layers"):
+        layer = as_dict(entry, "layer")
+        weights = as_list(layer["weights"], "weights")
+        kernel = np.asarray(weights[0], dtype=np.float64)
+        bias = np.asarray(weights[1], dtype=np.float64)
         out = out @ kernel + bias
         act = layer["activation"]
         if act == "elu":

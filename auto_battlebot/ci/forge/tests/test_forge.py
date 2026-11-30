@@ -4,28 +4,30 @@ import json
 import subprocess
 import threading
 import urllib.parse
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import TypeAlias
 
 import pytest
 
 from auto_battlebot.ci.forge import api, cli, git, pulls, runs
 from auto_battlebot.ci.status import Forge
+from auto_battlebot.json_types import JsonValue
 
 REPO = "/api/v1/repos/beb/auto-battlebot"
 NOW = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
+Route: TypeAlias = "JsonValue | tuple[int, str] | Callable[[dict[str, list[str]]], str]"
 
 
 class Forgejo:
     """A stub Forgejo: GET routes keyed by path, answering JSON, text, or an error code."""
 
     def __init__(self) -> None:
-        self.routes: dict[str | tuple[str, str], Any] = {}
+        self.routes: dict[str | tuple[str, str], Route] = {}
         self.queries: list[tuple[str, dict[str, list[str]]]] = []
-        self.posts: list[tuple[str, Any]] = []
+        self.posts: list[tuple[str, JsonValue]] = []
         stub = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -63,7 +65,7 @@ class Forgejo:
                 self.end_headers()
                 self.wfile.write(data)
 
-            def log_message(self, *args: object) -> None:
+            def log_message(self, format: str, *args: str | int) -> None:
                 pass
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -81,7 +83,7 @@ def stub() -> Iterator[Forgejo]:
     server.server.shutdown()
 
 
-def run(run_id: int, status: str = "success") -> dict[str, Any]:
+def run(run_id: int, status: str = "success") -> dict[str, JsonValue]:
     return {
         "id": run_id,
         "index_in_repo": run_id,
@@ -97,7 +99,7 @@ def run(run_id: int, status: str = "success") -> dict[str, Any]:
     }
 
 
-def step(number: int, name: str, status: str) -> dict[str, Any]:
+def step(number: int, name: str, status: str) -> JsonValue:
     return {"number": number, "name": name, "status": status}
 
 
@@ -156,14 +158,14 @@ def test_a_bad_run_ref_is_rejected() -> None:
 def test_a_run_number_is_looked_up_by_run_number(stub: Forgejo) -> None:
     stub.routes[f"{REPO}/actions/runs"] = {"workflow_runs": [run(14)]}
     found = runs.find_run(stub.client(), runs.RunRef(14), None)
-    assert found["id"] == 14
+    assert found.id == 14
     assert stub.queries[-1][1] == {"run_number": ["14"]}
 
 
 def test_no_run_ref_means_the_newest_run_on_head(stub: Forgejo) -> None:
     stub.routes[f"{REPO}/actions/runs"] = {"workflow_runs": [run(3), run(5), run(4)]}
     found = runs.find_run(stub.client(), runs.RunRef(), "a" * 40)
-    assert found["id"] == 5
+    assert found.id == 5
     assert stub.queries[-1][1] == {"head_sha": ["a" * 40]}
 
 
@@ -176,15 +178,15 @@ def test_a_missing_run_is_an_error(stub: Forgejo) -> None:
 def test_jobs_without_steps_are_refetched_and_keep_their_order(stub: Forgejo) -> None:
     failed_run(stub)
     jobs = runs.run_jobs(stub.client(), 12)
-    assert [j["id"] for j in jobs] == [37, 40, 41]
-    assert all(j["steps"] for j in jobs)
+    assert [j.id for j in jobs] == [37, 40, 41]
+    assert all(j.steps for j in jobs)
 
 
 def test_a_url_job_index_selects_by_position_and_a_job_id_by_id(stub: Forgejo) -> None:
     failed_run(stub)
     jobs = runs.run_jobs(stub.client(), 12)
-    assert runs.select_jobs(jobs, 1, None)[0]["id"] == 40
-    assert runs.select_jobs(jobs, None, 41)[0]["id"] == 41
+    assert runs.select_jobs(jobs, 1, None)[0].id == 40
+    assert runs.select_jobs(jobs, None, 41)[0].id == 41
     with pytest.raises(api.ForgeError):
         runs.select_jobs(jobs, 3, None)
     with pytest.raises(api.ForgeError):
@@ -221,15 +223,16 @@ def test_view_lists_steps_only_for_red_jobs_unless_verbose(stub: Forgejo) -> Non
     failed_run(stub)
     client = stub.client()
     jobs = runs.run_jobs(client, 12)
-    text = "\n".join(runs.view_lines(run(12, "failure"), jobs, False, NOW))
+    text = "\n".join(runs.view_lines(api.Run.from_api(run(12, "failure")), jobs, False, NOW))
     assert "X verify x86 (ID 40)" in text and "  X 1 verify" in text
     assert "✓ verify jetson (ID 41)" in text and "  ✓ 0 verify" not in text
     assert "#12 (failure, 2m33s)" in text and "3h ago" in text
-    assert "  ✓ 0 verify" in "\n".join(runs.view_lines(run(12), jobs, True, NOW))
+    green = api.Run.from_api(run(12))
+    assert "  ✓ 0 verify" in "\n".join(runs.view_lines(green, jobs, True, NOW))
 
 
 def test_list_line_is_gh_shaped_tab_separated() -> None:
-    fields = runs.list_line(run(14), NOW).split("\t")
+    fields = runs.list_line(api.Run.from_api(run(14)), NOW).split("\t")
     assert fields == ["✓", "commit 14", "push.yml", "main", "push", "14", "2m33s", "3h ago"]
 
 
@@ -285,7 +288,7 @@ def branch_repo(tmp_path: Path, messages: list[str]) -> Path:
     return tmp_path
 
 
-def pull(number: int, head: str, state: str = "open", merged: bool = False) -> dict[str, Any]:
+def pull(number: int, head: str, state: str = "open", merged: bool = False) -> JsonValue:
     return {
         "number": number,
         "title": f"PR {number}",

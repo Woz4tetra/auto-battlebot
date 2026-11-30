@@ -5,8 +5,8 @@ from __future__ import annotations
 import re
 import struct
 import time
+from dataclasses import replace
 from types import SimpleNamespace
-from typing import Any
 
 import pytest
 
@@ -20,19 +20,15 @@ from auto_battlebot.calibration.jig.drive_protocol import (
     _ChannelDecoder,
     play,
 )
+from auto_battlebot.calibration.jig.velocity_jig import ProtocolSegment
 from auto_battlebot.paths import REPO_ROOT
 
 REPO = REPO_ROOT
 
 
-def _mix(**kwargs: Any) -> MixConfig:
-    base: dict[str, Any] = {
-        "reverse_angular": False,
-        "read_invert_a": False,
-        "read_invert_b": False,
-    }
-    base.update(kwargs)
-    return MixConfig(**base)
+def _mix(**kwargs: str | bool) -> MixConfig:
+    base = MixConfig(reverse_angular=False, read_invert_a=False, read_invert_b=False)
+    return replace(base, **kwargs)
 
 
 def test_trainer_max_matches_the_cpp_transmitter() -> None:
@@ -76,10 +72,10 @@ def test_a_sync_split_across_two_reads_still_decodes() -> None:
     assert out == [(0, list(range(16)))]
 
 
-def _link(mix: MixConfig, channels: list[int]) -> Any:
+def _link(mix: MixConfig, channels: list[int]) -> TrainerLink:
     import threading
 
-    link: Any = object.__new__(TrainerLink)
+    link = object.__new__(TrainerLink)
     link.mix = mix
     link._lock = threading.Lock()
     link._packets = 1
@@ -139,7 +135,7 @@ def test_contamination_compares_against_what_the_mix_could_deliver() -> None:
 class _Program:
     duration_s = 0.06
     kind = "step"
-    segments: list[Any] = []
+    segments: list[ProtocolSegment] = []
 
     def __init__(self) -> None:
         self.asked: list[float] = []

@@ -6,7 +6,7 @@ import math
 from collections import deque
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, NamedTuple
+from typing import NamedTuple
 
 import numpy as np
 
@@ -25,6 +25,7 @@ from auto_battlebot.calibration.sysid.telemetry import FLIP_SWITCH_DOWN, LiveClo
 from auto_battlebot.calibration.sysid.worker import RefitAdd, RefitEngine, RefitJob, RefitReply
 from auto_battlebot.control.firmware_mixer import motor_to_plant
 from auto_battlebot.control.plant import MODEL_LADDER
+from auto_battlebot.json_types import JsonObject, ParsedTable, ParsedValue, to_float, to_int
 from auto_battlebot.recording.sysid_io import RobotTagsFrame
 
 _NS = 1_000_000_000
@@ -105,11 +106,21 @@ class WindowRecord:
 class _Telemetry:
     robot_ms: int
     host_ns: int
-    row: dict[str, Any]
+    row: ParsedTable
 
 
-def _f(value: Any) -> float:
-    return math.nan if value is None else float(value)
+@dataclass(frozen=True)
+class Ghost:
+    t: float
+    x: list[float]
+    y: list[float]
+
+    def to_json(self) -> JsonObject:
+        return {"t": self.t, "x": list(self.x), "y": list(self.y)}
+
+
+def _f(value: ParsedValue) -> float:
+    return math.nan if value is None else to_float(value)
 
 
 def _pitched(poses: list[TagPose]) -> bool:
@@ -162,18 +173,18 @@ class CoverageSession:
         self._sent_upto = -1
         self._last_refit_t = 0.0
         self._pending_refit = False
-        self.candidates: list[dict[str, Any]] = []
+        self.candidates: list[JsonObject] = []
         self.floor_limited = np.zeros(model.NP, dtype=bool)
-        self.history: list[dict[str, Any]] = []
+        self.history: list[JsonObject] = []
         self.ladder_holdout: dict[str, float] = {}
         self.residual = math.nan
 
-        self.events: list[dict[str, Any]] = []
+        self.events: list[JsonObject] = []
         self._pending_events: list[Event] = []
         self.coverage_count = np.zeros((len(BINS), len(BINS)))
         self.coverage_held = np.zeros((len(BINS), len(BINS)))
         self.edges = np.zeros((len(EDGE_ROWS), 2 * len(AMPS)), dtype=int)
-        self.ghosts: deque[dict[str, Any]] = deque()
+        self.ghosts: deque[Ghost] = deque()
         self._ghost_next_ns: int | None = None
         self.driving_s = 0.0
         self.jetson_seen = False
@@ -182,9 +193,9 @@ class CoverageSession:
         self._rate_marks: deque[RateMark] = deque()
         self._push_history(0.0, math.nan, {})
 
-    def feed_telemetry(self, row: dict[str, Any], log_time_ns: int) -> None:
-        robot_ms = int(row["timestamp_ms"])
-        host_ns = int(row.get("host_receive_ns") or log_time_ns)
+    def feed_telemetry(self, row: ParsedTable, log_time_ns: int) -> None:
+        robot_ms = to_int(row["timestamp_ms"])
+        host_ns = to_int(row.get("host_receive_ns") or log_time_ns)
         if self._tele and robot_ms <= self._tele[-1].robot_ms:
             if robot_ms < self._tele[-1].robot_ms - 1000:
                 self._tele.clear()
@@ -192,15 +203,16 @@ class CoverageSession:
                 self._last_seq = None
             else:
                 return
-        seq = row.get("telemetry_seq")
-        if seq is not None and self._last_seq is not None and int(seq) != self._last_seq + 1:
-            lost = max(int(seq) - self._last_seq - 1, 0)
+        raw_seq = row.get("telemetry_seq")
+        seq = None if raw_seq is None else to_int(raw_seq)
+        if seq is not None and self._last_seq is not None and seq != self._last_seq + 1:
+            lost = max(seq - self._last_seq - 1, 0)
             self.seq_drops += lost
             if lost * TELEMETRY_PERIOD_MS > GAP_S * 1000:
                 prev = self._tele[-1].robot_ms if self._tele else robot_ms
                 self._seq_gaps.append(SeqGap(prev, robot_ms))
         if seq is not None:
-            self._last_seq = int(seq)
+            self._last_seq = seq
         if not row.get("backfill") or self.clock.empty or self.clock.rebooted(robot_ms):
             self.clock.push(robot_ms, host_ns)
         self._tele.append(_Telemetry(robot_ms, host_ns, row))
@@ -281,7 +293,7 @@ class CoverageSession:
             t_ns=t_ns,
             a=_f(r.get("a_percent")),
             b=_f(r.get("b_percent")),
-            auto=int(r.get("flip_switch") or 0) == FLIP_SWITCH_DOWN,
+            auto=to_int(r.get("flip_switch") or 0) == FLIP_SWITCH_DOWN,
             armed=bool(r.get("armed")),
             jetson=bool(r.get("espnow_active")) or bool(r.get("autonomy_enabled")),
             upside_down=bool(r.get("is_upside_down")),
@@ -562,7 +574,7 @@ class CoverageSession:
                 "std": std.tolist(),
                 "overall": float(np.mean(fills)),
                 "hold": None if not math.isfinite(hold) else hold,
-                "ladder": ladder,
+                "ladder": dict(ladder),
                 "residual": None if not math.isfinite(self.residual) else self.residual,
                 "used": sum(1 for w in self.windows if w.status == WindowStatus.USED),
             }
@@ -582,14 +594,14 @@ class CoverageSession:
             out = model.predict_closed_loop(self.theta, [s for _t, s in ready])
             for i, (t, _s) in enumerate(ready):
                 self.ghosts.append(
-                    {
-                        "t": self._session_s(t),
-                        "x": np.round(out["x"][i, ::5], 4).tolist(),
-                        "y": np.round(out["y"][i, ::5], 4).tolist(),
-                    }
+                    Ghost(
+                        t=self._session_s(t),
+                        x=np.round(out["x"][i, ::5], 4).tolist(),
+                        y=np.round(out["y"][i, ::5], 4).tolist(),
+                    )
                 )
         cutoff = self._session_s(last) - GHOST_KEEP_S
-        while self.ghosts and self.ghosts[0]["t"] < cutoff:
+        while self.ghosts and self.ghosts[0].t < cutoff:
             self.ghosts.popleft()
 
     def _trim(self) -> None:
@@ -609,7 +621,7 @@ class CoverageSession:
             while self._seq_gaps and self._seq_gaps[0][1] < horizon_ms:
                 self._seq_gaps.popleft()
 
-    def snapshot(self) -> dict[str, Any]:
+    def snapshot(self) -> JsonObject:
         cov = self._covariance()
         std = np.sqrt(np.diag(cov))
         fills = model.fills_of(std)
@@ -675,14 +687,14 @@ class CoverageSession:
                 "size": [self.profile.field_size_x_m, self.profile.field_size_y_m],
                 "limit": self.half_extent - ROBOT_LENGTH_M,
                 "dots": [[round(p.x, 4), round(p.y, 4)] for p in recent[::2]],
-                "ghosts": list(self.ghosts),
+                "ghosts": [g.to_json() for g in self.ghosts],
                 "pose": None if pose is None else [pose.x, pose.y, pose.yaw],
             },
             "floor_run_m": self.floor_run_m,
             "link": self._link(),
         }
 
-    def _link(self) -> dict[str, Any]:
+    def _link(self) -> JsonObject:
         now = self.grid[-1].t_ns if self.grid else 0
         self._rate_marks.append(RateMark(now, self._tele_seen, self._frames_seen))
         while self._rate_marks and self._rate_marks[0][0] < now - 3 * _NS:

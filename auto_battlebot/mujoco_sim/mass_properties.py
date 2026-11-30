@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 
 from auto_battlebot.compat import tomllib
+from auto_battlebot.json_types import ParsedTable, as_float
 
 ROBOTS_DIR = Path(__file__).resolve().parents[2] / "simulation/assets/robots"
 ASSET_DIR = ROBOTS_DIR / "mr_stabs_mk2"
@@ -30,9 +30,9 @@ class Body:
     fullinertia: np.ndarray
 
     @classmethod
-    def from_table(cls, table: dict[str, Any]) -> Body:
+    def from_table(cls, table: ParsedTable) -> Body:
         return cls(
-            mass=float(table["mass_kg"]),
+            mass=as_float(table["mass_kg"], "mass_kg"),
             com=np.asarray(table["com_m"], dtype=float),
             fullinertia=np.asarray(table["fullinertia_kg_m2"], dtype=float),
         )

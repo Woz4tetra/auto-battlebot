@@ -261,7 +261,7 @@ def make_server(settings: Settings, doorbell: threading.Event) -> ThreadingHTTPS
                 self.send_response(204)
             self.end_headers()
 
-        def log_message(self, format: str, *args: object) -> None:
+        def log_message(self, format: str, *args: str | int) -> None:
             return
 
     return ThreadingHTTPServer(("", settings.port), Handler)

@@ -1,8 +1,8 @@
 """Material roughness jitter stays inside its bound and the valid roughness range."""
 
 import random
+from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
 
 import pytest
 
@@ -24,7 +24,7 @@ class FakeMaterial:
         return "fake"
 
 
-def test_roughness_jitter_stays_within_bound_and_unit_range(blender_stubs: Any) -> None:
+def test_roughness_jitter_stays_within_bound_and_unit_range(blender_stubs: SimpleNamespace) -> None:
     from synthgen.materials import jitter_materials
 
     random.seed(3)
@@ -38,7 +38,7 @@ def test_roughness_jitter_stays_within_bound_and_unit_range(blender_stubs: Any) 
     assert any(m.roughness != s for m, s in zip(materials, starts))
 
 
-def test_jitter_materials_takes_no_hue_argument(blender_stubs: Any) -> None:
+def test_jitter_materials_takes_no_hue_argument(blender_stubs: SimpleNamespace) -> None:
     from synthgen.materials import jitter_materials
 
     with pytest.raises(TypeError):
@@ -49,12 +49,12 @@ class FakeMaterialStore:
     def __init__(self, names: list[str]) -> None:
         self.names = names
 
-    def get(self, name: str) -> object | None:
+    def get(self, name: str) -> str | None:
         return f"bpy:{name}" if name in self.names else None
 
 
 def test_load_cc_materials_asks_blenderproc_only_for_names_not_in_the_blend_file(
-    blender_stubs: Any, tmp_path: Any
+    blender_stubs: SimpleNamespace, tmp_path: Path
 ) -> None:
     from synthgen.materials import load_cc_materials
 
@@ -74,7 +74,7 @@ def test_load_cc_materials_asks_blenderproc_only_for_names_not_in_the_blend_file
 
 
 def test_load_cc_materials_skips_blenderproc_when_every_name_is_in_the_blend_file(
-    blender_stubs: Any, tmp_path: Any
+    blender_stubs: SimpleNamespace, tmp_path: Path
 ) -> None:
     from synthgen.materials import load_cc_materials
 

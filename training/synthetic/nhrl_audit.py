@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import csv
 from pathlib import Path
-from typing import Any
+from typing import TypeAlias
 
 import trimesh
+from PIL import Image
 from synthgen.mesh_bytes import estimate_geometry_bytes, estimate_mip_chain_bytes
 
 RGBA8_BYTES_PER_PX = 4
+
+AuditValue: TypeAlias = "str | int | float"
+AuditRow: TypeAlias = "dict[str, AuditValue]"
+ImageKey: TypeAlias = "tuple[str, str | int]"
 
 AUDIT_COLUMNS = [
     "source",
@@ -27,12 +32,12 @@ AUDIT_COLUMNS = [
 ]
 
 
-def _image_key(img: Any) -> tuple[str, Any]:
+def _image_key(img: Image.Image) -> ImageKey:
     fn = getattr(img, "filename", None)
     return ("fn", fn) if fn else ("id", id(img))
 
 
-def estimate_model_gpu_row(model_path: Path, source: str) -> dict[str, Any]:
+def estimate_model_gpu_row(model_path: Path, source: str) -> AuditRow:
     """Estimate a model's GPU memory footprint and return one audit CSV row."""
     loaded = trimesh.load(str(model_path), force="scene")
     if not isinstance(loaded, trimesh.Scene):
@@ -42,7 +47,7 @@ def estimate_model_gpu_row(model_path: Path, source: str) -> dict[str, Any]:
     tex_bytes = 0
     tex_count = 0
     max_tex_dim = 0
-    seen_images: set[tuple[str, Any]] = set()
+    seen_images: set[ImageKey] = set()
     mesh_count = 0
     vert_total = 0
     face_total = 0
@@ -100,20 +105,20 @@ def estimate_model_gpu_row(model_path: Path, source: str) -> dict[str, Any]:
     }
 
 
-def load_audit_table(audit_csv: Path) -> dict[str, dict[str, Any]]:
+def load_audit_table(audit_csv: Path) -> dict[str, AuditRow]:
     """Load existing audit rows keyed by absolute file path."""
-    rows_by_file: dict[str, dict[str, Any]] = {}
+    rows_by_file: dict[str, AuditRow] = {}
     if not audit_csv.exists():
         return rows_by_file
     with audit_csv.open(newline="") as f:
         for row in csv.DictReader(f):
             file_value = row.get("file")
             if file_value:
-                rows_by_file[str(Path(file_value).resolve())] = row
+                rows_by_file[str(Path(file_value).resolve())] = dict(row.items())
     return rows_by_file
 
 
-def write_audit_table(audit_csv: Path, rows_by_file: dict[str, dict[str, Any]]) -> None:
+def write_audit_table(audit_csv: Path, rows_by_file: dict[str, AuditRow]) -> None:
     """Write audit rows sorted by descending total estimated GPU MB."""
     rows = list(rows_by_file.values())
     rows.sort(key=lambda r: float(r.get("total_gpu_mb_est", 0.0)), reverse=True)

@@ -23,6 +23,7 @@ from auto_battlebot.rl.export.bundle_policy import (
 )
 from auto_battlebot.rl.export.rtneural import run_json
 from auto_battlebot.rl.learners.ppo import Ppo, PpoConfig
+from auto_battlebot.rl.policies.base import PolicyState
 from auto_battlebot.rl.policies.mlp import MlpGaussianConfig, MlpGaussianPolicy, RunningNorm
 from auto_battlebot.rl.policies.scripted import PursuitConfig, PursuitPolicy
 from auto_battlebot.rl.sidestep import Sidestep, SidestepConfig
@@ -186,11 +187,11 @@ def test_firmware_kernel_matches_scalar_mixer() -> None:
     np.testing.assert_allclose(out.numpy()[0], scalar, atol=2e-3)
 
 
-def _inputs(**over: object) -> obs_spec.ObsInputs:
+def _inputs(**over: torch.Tensor) -> obs_spec.ObsInputs:
     def t(*shape: int, value: float = 0.0) -> torch.Tensor:
         return torch.full(shape, value, dtype=torch.float64)
 
-    base: dict[str, object] = dict(
+    base: dict[str, torch.Tensor] = dict(
         our_xy=t(1, 2),
         our_yaw=t(1),
         our_speed=t(1),
@@ -220,7 +221,7 @@ def _inputs(**over: object) -> obs_spec.ObsInputs:
         hazard_present=torch.zeros(1, 0, dtype=torch.bool),
     )
     base.update(over)
-    return obs_spec.ObsInputs(**base)  # type: ignore[arg-type]
+    return obs_spec.ObsInputs(**base)
 
 
 def test_obs_spec_layout_and_values() -> None:
@@ -491,6 +492,7 @@ def _contact_flags(contact: bool, in_arc: bool, wedge_on: bool, angle: float) ->
 def test_still_penalty_exempts_only_wedge_pushing() -> None:
     import json
 
+    from auto_battlebot.rl.envs.warp_nav import Scenario
     from auto_battlebot.rl.lockstep_world import LockstepWorld
 
     scenario = json.loads(
@@ -504,7 +506,7 @@ def test_still_penalty_exempts_only_wedge_pushing() -> None:
     }
     out = {}
     for name, flags in cases.items():
-        world = LockstepWorld(scenario, timestep=2e-3)
+        world = LockstepWorld(Scenario.from_json(scenario), timestep=2e-3)
         for _ in range(int(STILL_S / dt)):
             world._score_contacts(flags, dt)
             world.t += dt
@@ -610,6 +612,7 @@ def test_pursuer_grip_limits_braking_and_turn_rate_at_speed() -> None:
 def test_lockstep_slew_and_guard_stages() -> None:
     import json
 
+    from auto_battlebot.rl.envs.warp_nav import Scenario
     from auto_battlebot.rl.lockstep_world import LockstepWorld
 
     base = json.loads(
@@ -618,7 +621,7 @@ def test_lockstep_slew_and_guard_stages() -> None:
     dt = 0.02
 
     def run(**stages: float) -> np.ndarray:
-        world = LockstepWorld({**base, **stages, "trace": True}, timestep=2e-3)
+        world = LockstepWorld(Scenario.from_json({**base, **stages, "trace": True}), timestep=2e-3)
         world.step(0.0, 0.0, dt)
         for _ in range(30):
             world.step(-0.9, 0.0, dt)
@@ -779,7 +782,7 @@ def test_policy_opponent_input_is_perspective_swapped() -> None:
     env.reset(3)
     seen = {}
 
-    def capture(inp: object, yaw: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def capture(inp: obs_spec.ObsInputs, yaw: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         seen["inp"] = inp
         return torch.zeros(4, 3, device="cuda"), torch.zeros(4, dtype=torch.bool, device="cuda")
 
@@ -853,11 +856,11 @@ class FinishEveryStepEnv:
 
 class ZeroPolicy:
     def act(
-        self, obs: torch.Tensor, state: object, deterministic: bool
+        self, obs: torch.Tensor, state: PolicyState | None, deterministic: bool
     ) -> tuple[torch.Tensor, None]:
         return torch.zeros(obs.shape[0], 2), None
 
-    def reset_state(self, state: object, done: torch.Tensor) -> None:
+    def reset_state(self, state: PolicyState | None, done: torch.Tensor) -> None:
         return None
 
 

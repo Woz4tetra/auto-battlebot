@@ -5,11 +5,20 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import pandas as pd
 
+from auto_battlebot.json_types import (
+    JsonObject,
+    JsonValue,
+    ParsedTable,
+    ParsedValue,
+    as_dict,
+    as_list,
+    to_float,
+    to_int,
+)
 from auto_battlebot.recording.diag_io import TRANSMITTER_HW_ID, iter_diagnostic_statuses
 from auto_battlebot.recording.mcap_io import decode_json, decode_tf_message, iter_messages
 
@@ -131,27 +140,31 @@ def pose_matrix(rotation: np.ndarray, translation: np.ndarray) -> np.ndarray:
     return m
 
 
-def _float_or_none(value: Any) -> float | None:
-    return None if value is None else float(value)
+def _float_or_none(value: ParsedValue | None) -> float | None:
+    return None if value is None else to_float(value)
 
 
-def parse_robot_tags(payload: dict[str, Any], log_time_ns: int) -> RobotTagsFrame:
+def parse_robot_tags(payload: ParsedTable, log_time_ns: int) -> RobotTagsFrame:
     """One decoded ``/apriltag/robot_tags`` JSON object."""
-    cam = payload["camera"]
-    roi = payload.get("roi")
+    cam = as_dict(payload["camera"], "camera")
+    roi_value = payload.get("roi")
+    roi = None if roi_value is None else as_list(roi_value, "roi")
     detections = []
-    for det in payload.get("detections", []):
+    for det_value in as_list(payload.get("detections", []), "detections"):
+        det = as_dict(det_value, "detection")
         solutions = [
             TagSolution(
                 rvec_camera_from_marker=np.asarray(sol["rvec"], dtype=np.float64).reshape(3),
                 tvec_camera_m=np.asarray(sol["tvec"], dtype=np.float64).reshape(3),
-                reprojection_error_px=float(sol["reprojection_error_px"]),
+                reprojection_error_px=to_float(sol["reprojection_error_px"]),
             )
-            for sol in det.get("solutions", [])
+            for sol in (
+                as_dict(item, "solution") for item in as_list(det.get("solutions", []), "solutions")
+            )
         ]
         detections.append(
             TagDetection(
-                tag_id=int(det["id"]),
+                tag_id=to_int(det["id"], "id"),
                 corners_aruco_order_px=np.asarray(det["corners"], dtype=np.float64).reshape(4, 2),
                 decision_margin=_float_or_none(det.get("decision_margin")),
                 solutions=solutions,
@@ -159,18 +172,20 @@ def parse_robot_tags(payload: dict[str, Any], log_time_ns: int) -> RobotTagsFram
         )
     return RobotTagsFrame(
         log_time_ns=int(log_time_ns),
-        image_stamp_ns=int(payload["image_stamp_ns"]),
+        image_stamp_ns=to_int(payload["image_stamp_ns"], "image_stamp_ns"),
         frame_id=str(payload.get("frame_id", "")),
         camera=TagCamera(
-            fx=float(cam["fx"]),
-            fy=float(cam["fy"]),
-            cx=float(cam["cx"]),
-            cy=float(cam["cy"]),
-            width=int(cam["width"]),
-            height=int(cam["height"]),
+            fx=to_float(cam["fx"]),
+            fy=to_float(cam["fy"]),
+            cx=to_float(cam["cx"]),
+            cy=to_float(cam["cy"]),
+            width=to_int(cam["width"]),
+            height=to_int(cam["height"]),
         ),
-        tag_size_m=float(payload["tag_size_m"]),
-        roi=None if roi is None else (int(roi[0]), int(roi[1]), int(roi[2]), int(roi[3])),
+        tag_size_m=to_float(payload["tag_size_m"]),
+        roi=None
+        if roi is None
+        else (to_int(roi[0]), to_int(roi[1]), to_int(roi[2]), to_int(roi[3])),
         detections=detections,
     )
 
@@ -183,19 +198,19 @@ def load_robot_tags(path: Path | str) -> list[RobotTagsFrame]:
     ]
 
 
-def _esp32_value(value: Any, dtype: str) -> Any:
+def _esp32_value(value: JsonValue, dtype: str) -> float | bool | int | None:
     if dtype == "float64":
-        return math.nan if value is None else float(value)
+        return math.nan if value is None else to_float(value)
     if dtype == "bool":
         return bool(value) if value is not None else False
     if dtype == "Int64":
-        return None if value is None else int(value)
-    return int(value) if value is not None else 0
+        return None if value is None else to_int(value)
+    return to_int(value) if value is not None else 0
 
 
-def esp32_events_frame(events: list[dict[str, Any]]) -> pd.DataFrame:
+def esp32_events_frame(events: list[JsonObject]) -> pd.DataFrame:
     """Typed DataFrame from decoded ESP32 event dicts in ESP32_FIELDS order."""
-    columns: dict[str, list[Any]] = {name: [] for name, _ in ESP32_FIELDS}
+    columns: dict[str, list[float | bool | int | None]] = {name: [] for name, _ in ESP32_FIELDS}
     for event in events:
         for name, dtype in ESP32_FIELDS:
             columns[name].append(_esp32_value(event.get(name), dtype))
@@ -206,7 +221,7 @@ def esp32_events_frame(events: list[dict[str, Any]]) -> pd.DataFrame:
 
 def load_robot_telemetry(path: Path | str) -> pd.DataFrame:
     """Every robot telemetry event in log order, plus the MCAP log_time_ns."""
-    by_topic: dict[str, tuple[list[dict[str, Any]], list[int]]] = {
+    by_topic: dict[str, tuple[list[JsonObject], list[int]]] = {
         ESPNOW_TELEMETRY_TOPIC: ([], []),
         ESP32_DIAGNOSTICS_TOPIC: ([], []),
     }
@@ -231,10 +246,10 @@ def load_transmitter_channels(path: Path | str) -> pd.DataFrame:
         if status["hardware_id"] != TRANSMITTER_HW_ID or status["name"] != "channels":
             continue
         values = status["values"]
-        row: dict[str, Any] = {"stamp_ns": int(log_time_ns)}
+        row: dict[str, float] = {"stamp_ns": int(log_time_ns)}
         for ch in range(NUM_TRANSMITTER_CHANNELS):
             value = values.get(f"values/{ch}")
-            row[f"ch{ch}"] = math.nan if value is None else float(value)
+            row[f"ch{ch}"] = math.nan if value is None else to_float(value)
         rows.append(row)
     columns = ["stamp_ns"] + [f"ch{ch}" for ch in range(NUM_TRANSMITTER_CHANNELS)]
     return pd.DataFrame(rows, columns=columns)

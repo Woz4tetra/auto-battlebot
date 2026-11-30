@@ -3,7 +3,6 @@
 import math
 import random
 from types import SimpleNamespace
-from typing import Any
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -389,7 +388,7 @@ def test_chunk_seed_clear_of_keypoints() -> None:
     )
 
 
-def test_damage_session_reverts_scene(blender_stubs: Any) -> None:
+def test_damage_session_reverts_scene(blender_stubs: SimpleNamespace) -> None:
     from synthgen import damage_scene
 
     part = SimpleNamespace(hide_render=False, hide_viewport=True)
@@ -411,7 +410,7 @@ def test_damage_session_reverts_scene(blender_stubs: Any) -> None:
     assert not (session.hidden or session.modifiers or session.cutters)
 
 
-def test_chunk_cut_uses_the_exact_boolean_solver(blender_stubs: Any) -> None:
+def test_chunk_cut_uses_the_exact_boolean_solver(blender_stubs: SimpleNamespace) -> None:
     from synthgen import damage_scene
     from synthgen.damage import ChunkDraw
 

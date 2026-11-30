@@ -1,12 +1,12 @@
 """Typed configuration parsed from config.toml (no Blender imports)."""
 
 import os
-import tomllib
+import tomllib  # noqa: TID251
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import TypeAlias
 
 import numpy as np
 
@@ -16,6 +16,7 @@ from synthgen.colorspec import ColorMappingEntry
 from synthgen.constants import AnnotationMode, View
 from synthgen.damage import CUTTER_SHAPES, Aabb
 from synthgen.geometry import model_to_blender_local
+from synthgen.value_types import TomlTable, TomlValue
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
@@ -275,48 +276,83 @@ class RenderConfig:
     resolver: PathResolver = PathResolver(Path("."), Path("."), _PROJECT_ROOT)
 
 
-def _require(section: dict[str, Any], key: str, context: str) -> Any:
+ConfigValue: TypeAlias = "TomlValue | tuple[float, ...] | tuple[str, ...]"
+
+
+def _table(value: TomlValue, context: str) -> TomlTable:
+    if not isinstance(value, dict):
+        raise ConfigError(f"{context}: expected a table, got {type(value).__name__}")
+    return value
+
+
+def _tables(value: TomlValue, context: str) -> list[TomlTable]:
+    return [_table(entry, f"{context}[{i}]") for i, entry in enumerate(_array(value, context))]
+
+
+def _array(value: ConfigValue, context: str) -> list[TomlValue] | tuple[float | str, ...]:
+    if not isinstance(value, (list, tuple)):
+        raise ConfigError(f"{context}: expected an array, got {type(value).__name__}")
+    return value
+
+
+def _number(value: ConfigValue) -> str | int | float:
+    if not isinstance(value, (str, int, float)):
+        raise TypeError(f"expected a number, got {type(value).__name__}")
+    return value
+
+
+def _item(value: ConfigValue, index: int) -> ConfigValue:
+    if isinstance(value, (list, tuple, str)):
+        return value[index]
+    raise TypeError(f"expected an array, got {type(value).__name__}")
+
+
+def _strings(value: ConfigValue, context: str) -> tuple[str, ...]:
+    return tuple(str(item) for item in _array(value, context))
+
+
+def _require(section: TomlTable, key: str, context: str) -> TomlValue:
     if key not in section:
         raise ConfigError(f"{context}: missing required key '{key}'")
     return section[key]
 
 
-def _as_float(value: Any, context: str) -> float:
+def _as_float(value: ConfigValue, context: str) -> float:
     try:
-        return float(value)
+        return float(_number(value))
     except (TypeError, ValueError) as e:
         raise ConfigError(f"{context}: expected a number, got {value!r}") from e
 
 
-def _as_int(value: Any, context: str) -> int:
+def _as_int(value: ConfigValue, context: str) -> int:
     try:
-        return int(value)
+        return int(_number(value))
     except (TypeError, ValueError) as e:
         raise ConfigError(f"{context}: expected an integer, got {value!r}") from e
 
 
-def _as_pair(value: Any, context: str) -> tuple[float, float]:
+def _as_pair(value: ConfigValue, context: str) -> tuple[float, float]:
     try:
-        lo, hi = float(value[0]), float(value[1])
+        lo, hi = float(_number(_item(value, 0))), float(_number(_item(value, 1)))
     except (TypeError, ValueError, IndexError, KeyError) as e:
         raise ConfigError(f"{context}: expected a [lo, hi] pair, got {value!r}") from e
     return (lo, hi)
 
 
-def _as_int_pair(value: Any, context: str) -> tuple[int, int]:
+def _as_int_pair(value: ConfigValue, context: str) -> tuple[int, int]:
     lo, hi = _as_pair(value, context)
     return (int(lo), int(hi))
 
 
-def _as_rgb(value: Any, context: str) -> tuple[int, int, int]:
+def _as_rgb(value: ConfigValue, context: str) -> tuple[int, int, int]:
     try:
-        r, g, b = int(value[0]), int(value[1]), int(value[2])
+        r, g, b = (int(_number(_item(value, i))) for i in range(3))
     except (TypeError, ValueError, IndexError, KeyError) as e:
         raise ConfigError(f"{context}: expected an [r, g, b] color, got {value!r}") from e
     return (r, g, b)
 
 
-def _parse_output(section: dict[str, Any]) -> OutputConfig:
+def _parse_output(section: TomlTable) -> OutputConfig:
     context = "[output]"
     try:
         annotation_mode = normalize_annotation_mode(
@@ -345,18 +381,19 @@ def _parse_output(section: dict[str, Any]) -> OutputConfig:
     )
 
 
-def _parse_keypoints(section: dict[str, Any], context: str) -> KeypointPair:
+def _parse_keypoints(section: TomlTable, context: str) -> KeypointPair:
     front = _require(section, "front", context)
     back = _require(section, "back", context)
     try:
-        return KeypointPair(front=model_to_blender_local(front), back=model_to_blender_local(back))
+        return KeypointPair(
+            front=model_to_blender_local([float(_number(v)) for v in _array(front, context)]),
+            back=model_to_blender_local([float(_number(v)) for v in _array(back, context)]),
+        )
     except (TypeError, ValueError) as e:
         raise ConfigError(f"{context}: keypoints must be [x, y, z] positions") from e
 
 
-def _parse_color_mapping(
-    entries: list[dict[str, Any]], context: str
-) -> tuple[ColorMappingEntry, ...]:
+def _parse_color_mapping(entries: list[TomlTable], context: str) -> tuple[ColorMappingEntry, ...]:
     mapping = []
     for i, entry in enumerate(entries):
         entry_context = f"{context}.color_mapping[{i}]"
@@ -372,15 +409,21 @@ def _parse_color_mapping(
     return tuple(mapping)
 
 
-def _parse_robot(section: dict[str, Any], index: int) -> RobotConfig:
+def _parse_robot(section: TomlTable, index: int) -> RobotConfig:
     context = f"robots[{index}]"
     model_path = Path(str(_require(section, "model_path", context)))
     class_id = section.get("class_id")
     return RobotConfig(
         name=str(section.get("name", model_path.stem)),
         model_path=model_path,
-        keypoints=_parse_keypoints(_require(section, "keypoints", context), f"{context}.keypoints"),
-        color_mapping=_parse_color_mapping(_require(section, "color_mapping", context), context),
+        keypoints=_parse_keypoints(
+            _table(_require(section, "keypoints", context), f"{context}.keypoints"),
+            f"{context}.keypoints",
+        ),
+        color_mapping=_parse_color_mapping(
+            _tables(_require(section, "color_mapping", context), f"{context}.color_mapping"),
+            context,
+        ),
         class_id=None if class_id is None else _as_int(class_id, f"{context}.class_id"),
         scale=_as_float(section.get("scale", 1.0), f"{context}.scale"),
         weight=_as_float(section.get("weight", 1.0), f"{context}.weight"),
@@ -391,13 +434,15 @@ def _parse_robot(section: dict[str, Any], index: int) -> RobotConfig:
             section.get("ground_roll_inverted", 0.0), f"{context}.ground_roll_inverted"
         ),
         flat_ground=bool(section.get("flat_ground", False)),
-        damage_parts=_parse_damage_parts(section.get("damage_parts", []), context),
+        damage_parts=_parse_damage_parts(
+            _tables(section.get("damage_parts", []), f"{context}.damage_parts"), context
+        ),
     )
 
 
-def _as_box(value: Any, context: str) -> Aabb:
+def _as_box(value: TomlValue, context: str) -> Aabb:
     try:
-        x0, y0, z0, x1, y1, z1 = (float(v) for v in value)
+        x0, y0, z0, x1, y1, z1 = (float(_number(v)) for v in _array(value, context))
     except (TypeError, ValueError) as e:
         raise ConfigError(
             f"{context}: expected [x_min, y_min, z_min, x_max, y_max, z_max], got {value!r}"
@@ -407,8 +452,8 @@ def _as_box(value: Any, context: str) -> Aabb:
     return Aabb(x0, y0, z0, x1, y1, z1)
 
 
-def _as_count_weights(entry: dict[str, Any], piece_count: int, context: str) -> tuple[float, ...]:
-    raw = entry.get("count_weights", [])
+def _as_count_weights(entry: TomlTable, piece_count: int, context: str) -> tuple[float, ...]:
+    raw = _array(entry.get("count_weights", []), f"{context}.count_weights")
     weights = tuple(_as_float(w, f"{context}.count_weights[{i}]") for i, w in enumerate(raw))
     if not weights:
         return weights
@@ -422,7 +467,7 @@ def _as_count_weights(entry: dict[str, Any], piece_count: int, context: str) -> 
     return weights
 
 
-def _parse_part_pieces(entry: dict[str, Any], context: str) -> tuple[tuple[Aabb, ...], ...]:
+def _parse_part_pieces(entry: TomlTable, context: str) -> tuple[tuple[Aabb, ...], ...]:
     """A part's pieces from ``pieces`` or ``boxes``."""
     boxes = entry.get("boxes")
     pieces = entry.get("pieces")
@@ -433,21 +478,26 @@ def _parse_part_pieces(entry: dict[str, Any], context: str) -> tuple[tuple[Aabb,
         if not subset:
             raise ConfigError(f"{context}.pieces: only a subset part has separate pieces")
         parsed = tuple(
-            tuple(_as_box(box, f"{context}.pieces[{j}][{k}]") for k, box in enumerate(piece))
-            for j, piece in enumerate(pieces)
+            tuple(
+                _as_box(box, f"{context}.pieces[{j}][{k}]")
+                for k, box in enumerate(_array(piece, f"{context}.pieces[{j}]"))
+            )
+            for j, piece in enumerate(_array(pieces, f"{context}.pieces"))
         )
         if not parsed or any(not piece for piece in parsed):
             raise ConfigError(f"{context}.pieces: every piece needs at least one box")
         return parsed
-    flat = tuple(_as_box(box, f"{context}.boxes[{j}]") for j, box in enumerate(boxes))
+    assert boxes is not None
+    flat = tuple(
+        _as_box(box, f"{context}.boxes[{j}]")
+        for j, box in enumerate(_array(boxes, f"{context}.boxes"))
+    )
     if not flat:
         raise ConfigError(f"{context}.boxes: at least one box is required")
     return tuple((box,) for box in flat) if subset else (flat,)
 
 
-def _parse_damage_parts(
-    entries: list[dict[str, Any]], context: str
-) -> tuple[DamagePartConfig, ...]:
+def _parse_damage_parts(entries: list[TomlTable], context: str) -> tuple[DamagePartConfig, ...]:
     parts = []
     for i, entry in enumerate(entries):
         part_context = f"{context}.damage_parts[{i}]"
@@ -456,10 +506,12 @@ def _parse_damage_parts(
             DamagePartConfig(
                 name=str(_require(entry, "name", part_context)),
                 pieces=pieces,
-                objects=tuple(str(o) for o in entry.get("objects", [])),
-                exclude_objects=tuple(str(o) for o in entry.get("exclude_objects", [])),
+                objects=_strings(entry.get("objects", []), f"{part_context}.objects"),
+                exclude_objects=_strings(
+                    entry.get("exclude_objects", []), f"{part_context}.exclude_objects"
+                ),
                 subset=bool(entry.get("subset", False)),
-                includes=tuple(str(n) for n in entry.get("includes", [])),
+                includes=_strings(entry.get("includes", []), f"{part_context}.includes"),
                 count_weights=_as_count_weights(entry, len(pieces), part_context),
                 selectable=bool(entry.get("selectable", True)),
             )
@@ -478,7 +530,7 @@ def _parse_damage_parts(
     return tuple(parts)
 
 
-def _parse_material(name: str, section: dict[str, Any]) -> MaterialConfig:
+def _parse_material(name: str, section: TomlTable) -> MaterialConfig:
     context = f"[materials.{name}]"
     texture_dir = section.get("texture_dir")
     base_color = section.get("base_color")
@@ -491,10 +543,10 @@ def _parse_material(name: str, section: dict[str, Any]) -> MaterialConfig:
     )
 
 
-def _parse_distractors(section: dict[str, Any]) -> DistractorsConfig:
+def _parse_distractors(section: TomlTable) -> DistractorsConfig:
     context = "[distractors]"
     sources = []
-    for i, src in enumerate(section.get("sources", [])):
+    for i, src in enumerate(_tables(section.get("sources", []), f"{context}.sources")):
         src_context = f"{context}.sources[{i}]"
         sources.append(
             DistractorSource(
@@ -546,7 +598,7 @@ def _parse_distractors(section: dict[str, Any]) -> DistractorsConfig:
     )
 
 
-def _parse_environment(section: dict[str, Any]) -> EnvironmentConfig:
+def _parse_environment(section: TomlTable) -> EnvironmentConfig:
     cc_dir = section.get("cc_textures_dir")
     return EnvironmentConfig(
         hdri_dir=Path(str(section.get("hdri_dir", "data/hdris"))),
@@ -554,7 +606,7 @@ def _parse_environment(section: dict[str, Any]) -> EnvironmentConfig:
     )
 
 
-def _parse_camera(section: dict[str, Any]) -> CameraConfig:
+def _parse_camera(section: TomlTable) -> CameraConfig:
     context = "[camera]"
     return CameraConfig(
         min_distance=_as_float(section.get("min_distance", 0.3), f"{context}.min_distance"),
@@ -567,7 +619,7 @@ def _parse_camera(section: dict[str, Any]) -> CameraConfig:
     )
 
 
-def _parse_scene(section: dict[str, Any]) -> SceneConfig:
+def _parse_scene(section: TomlTable) -> SceneConfig:
     context = "[scene]"
     return SceneConfig(
         ground_size_range=_as_pair(
@@ -585,10 +637,10 @@ def _parse_scene(section: dict[str, Any]) -> SceneConfig:
     )
 
 
-def _parse_mount(section: dict[str, Any], parent_context: str = "[[cages]]") -> CageMountRanges:
+def _parse_mount(section: TomlTable, parent_context: str = "[[cages]]") -> CageMountRanges:
     context = f"{parent_context}.mount"
     defaults = CageMountRanges()
-    walls = tuple(str(w) for w in section.get("walls", defaults.walls))
+    walls = _strings(section.get("walls", defaults.walls), f"{context}.walls")
     if not walls:
         raise ConfigError(f"{context}.walls: at least one wall is required")
     unknown = [w for w in walls if w not in WALLS]
@@ -616,11 +668,11 @@ def _parse_mount(section: dict[str, Any], parent_context: str = "[[cages]]") -> 
     )
 
 
-def _parse_cages(entries: Any) -> tuple[CageConfig, ...]:
+def _parse_cages(entries: TomlValue) -> tuple[CageConfig, ...]:
     """``[[cages]]``: one entry per real arena the run can render in."""
     if not isinstance(entries, list):
         raise ConfigError(f"[[cages]]: expected an array of tables, got {type(entries).__name__}")
-    cages = tuple(_parse_cage(entry) for entry in entries)
+    cages = tuple(_parse_cage(_table(entry, f"[[cages]][{i}]")) for i, entry in enumerate(entries))
     names = [cage.name for cage in cages]
     if len(set(names)) != len(names):
         raise ConfigError(f"[[cages]]: names must be unique, got {names}")
@@ -633,7 +685,7 @@ def _parse_cages(entries: Any) -> tuple[CageConfig, ...]:
     return cages
 
 
-def _parse_cage(section: dict[str, Any]) -> CageConfig:
+def _parse_cage(section: TomlTable) -> CageConfig:
     defaults = CageConfig()
     name = str(section.get("name", defaults.name))
     context = f"[[cages]] {name}"
@@ -666,7 +718,7 @@ def _parse_cage(section: dict[str, Any]) -> CageConfig:
         mat_margin_m=_as_float(
             section.get("mat_margin_m", defaults.mat_margin_m), f"{context}.mat_margin_m"
         ),
-        mount=_parse_mount(section.get("mount", {}), context),
+        mount=_parse_mount(_table(section.get("mount", {}), f"{context}.mount"), context),
         view=view,
         rectify_alpha=rectify_alpha,
         randomize_house_bot=bool(section.get("randomize_house_bot", defaults.randomize_house_bot)),
@@ -681,7 +733,7 @@ def _parse_cage(section: dict[str, Any]) -> CageConfig:
     )
 
 
-def _parse_randomization(section: dict[str, Any]) -> RandomizationConfig:
+def _parse_randomization(section: TomlTable) -> RandomizationConfig:
     context = "[randomization]"
     return RandomizationConfig(
         roughness_jitter=_as_float(
@@ -709,10 +761,12 @@ def _parse_randomization(section: dict[str, Any]) -> RandomizationConfig:
     )
 
 
-def _parse_damage(section: dict[str, Any]) -> DamageConfig:
+def _parse_damage(section: TomlTable) -> DamageConfig:
     context = "[damage]"
     defaults = DamageConfig()
-    shapes = tuple(str(s) for s in section.get("cutter_shapes", defaults.cutter_shapes))
+    shapes = _strings(
+        section.get("cutter_shapes", defaults.cutter_shapes), f"{context}.cutter_shapes"
+    )
     unknown = [s for s in shapes if s not in CUTTER_SHAPES]
     if unknown:
         raise ConfigError(
@@ -750,16 +804,20 @@ def _parse_damage(section: dict[str, Any]) -> DamageConfig:
             f"{context}.keypoint_clearance_m",
         ),
         protected_name_patterns=tuple(
-            str(pattern).lower()
-            for pattern in section.get("protected_name_patterns", defaults.protected_name_patterns)
+            pattern.lower()
+            for pattern in _strings(
+                section.get("protected_name_patterns", defaults.protected_name_patterns),
+                f"{context}.protected_name_patterns",
+            )
         ),
         cutter_shapes=shapes,
         cutter_pool_size=_as_int(
             section.get("cutter_pool_size", defaults.cutter_pool_size),
             f"{context}.cutter_pool_size",
         ),
-        removable_parts=tuple(
-            str(name) for name in section.get("removable_parts", defaults.removable_parts)
+        removable_parts=_strings(
+            section.get("removable_parts", defaults.removable_parts),
+            f"{context}.removable_parts",
         ),
         part_count=part_count,
     )
@@ -777,7 +835,7 @@ def _check_removable_parts(
         raise ConfigError(f"{context}: unknown damage parts {unknown}; valid are {valid}")
 
 
-def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+def _deep_merge(base: TomlTable, override: TomlTable) -> TomlTable:
     """*override* laid over *base*. Tables merge key by key; anything else replaces."""
     merged = dict(base)
     for key, value in override.items():
@@ -789,14 +847,14 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
     return merged
 
 
-def _load_raw(config_path: Path, seen: tuple[Path, ...] = ()) -> dict[str, Any]:
+def _load_raw(config_path: Path, seen: tuple[Path, ...] = ()) -> TomlTable:
     """Parse a config file, following ``extends`` so a variant need not copy the whole thing."""
     resolved = config_path.resolve()
     if resolved in seen:
         chain = " -> ".join(p.name for p in (*seen, resolved))
         raise ConfigError(f"extends cycle: {chain}")
     with open(resolved, "rb") as handle:
-        raw = tomllib.load(handle)
+        raw: TomlTable = tomllib.load(handle)
     parent_name = raw.pop("extends", None)
     if parent_name is None:
         return raw
@@ -811,7 +869,9 @@ def _load_raw(config_path: Path, seen: tuple[Path, ...] = ()) -> dict[str, Any]:
     return _deep_merge(_load_raw(parent, (*seen, resolved)), raw)
 
 
-def _apply_only_cage(cages: tuple[CageConfig, ...], name: Any) -> tuple[CageConfig, ...]:
+def _apply_only_cage(
+    cages: tuple[CageConfig, ...], name: "TomlValue | None"
+) -> tuple[CageConfig, ...]:
     """Narrow the scene mix to one cage, which then takes every scene."""
     if name is None:
         return cages
@@ -908,26 +968,26 @@ def load_render_config(
 
     if "output" not in raw:
         raise ConfigError("missing required section [output]")
-    robots_raw = raw.get("robots", [])
+    robots_raw = _tables(raw.get("robots", []), "[[robots]]")
     if not robots_raw:
         raise ConfigError("No [[robots]] entries found in config.")
 
     robots = tuple(_parse_robot(r, i) for i, r in enumerate(robots_raw))
-    damage = _parse_damage(raw.get("damage", {}))
+    damage = _parse_damage(_table(raw.get("damage", {}), "[damage]"))
     _check_removable_parts(robots, damage.removable_parts, "[damage].removable_parts")
 
     return RenderConfig(
-        output=_parse_output(raw["output"]),
+        output=_parse_output(_table(raw["output"], "[output]")),
         robots=robots,
         materials={
-            name: _parse_material(name, section)
-            for name, section in raw.get("materials", {}).items()
+            name: _parse_material(name, _table(section, f"[materials.{name}]"))
+            for name, section in _table(raw.get("materials", {}), "[materials]").items()
         },
-        distractors=_parse_distractors(raw.get("distractors", {})),
-        environment=_parse_environment(raw.get("environment", {})),
-        camera=_parse_camera(raw.get("camera", {})),
-        scene=_parse_scene(raw.get("scene", {})),
-        randomization=_parse_randomization(raw.get("randomization", {})),
+        distractors=_parse_distractors(_table(raw.get("distractors", {}), "[distractors]")),
+        environment=_parse_environment(_table(raw.get("environment", {}), "[environment]")),
+        camera=_parse_camera(_table(raw.get("camera", {}), "[camera]")),
+        scene=_parse_scene(_table(raw.get("scene", {}), "[scene]")),
+        randomization=_parse_randomization(_table(raw.get("randomization", {}), "[randomization]")),
         cages=_apply_only_cage(_parse_cages(raw.get("cages", [])), raw.get("only_cage")),
         damage=damage,
         resolver=resolver,

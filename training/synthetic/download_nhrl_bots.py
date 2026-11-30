@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import time
 from pathlib import Path
-from typing import Any
 
 import nhrl_common as nc
 import requests
@@ -22,19 +21,22 @@ def _api_headers(api_key: str | None) -> dict[str, str]:
     return headers
 
 
-def fetch_all_bots(api_key: str | None) -> list[dict[str, Any]]:
+def fetch_all_bots(api_key: str | None) -> list[nc.JsonValue]:
     """Page through the BrettZone bots endpoint and return every bot."""
-    bots: list[dict[str, Any]] = []
+    bots: list[nc.JsonValue] = []
     page = 1
     while True:
         url = f"{nc.BRETTZONE_API_BASE}/bots?page={page}&limit={_PAGE_LIMIT}"
         resp = requests.get(url, headers=_api_headers(api_key), timeout=_REQUEST_TIMEOUT)
         resp.raise_for_status()
-        payload = resp.json()
+        payload: nc.JsonObject = resp.json()
         page_bots = payload.get("bots", [])
+        if not isinstance(page_bots, list):
+            page_bots = []
         bots.extend(page_bots)
         pagination = payload.get("pagination", {})
-        total_pages = int(pagination.get("pages", page))
+        pages = pagination.get("pages", page) if isinstance(pagination, dict) else page
+        total_pages = int(pages) if isinstance(pages, (int, float, str)) else page
         print(f"  Fetched page {page}/{total_pages} ({len(page_bots)} bots)")
         if page >= total_pages or not page_bots:
             break
@@ -45,21 +47,22 @@ def fetch_all_bots(api_key: str | None) -> list[dict[str, Any]]:
 
 def load_or_fetch_bots(
     cache_path: Path, api_key: str | None, refresh: bool
-) -> list[dict[str, Any]]:
+) -> list[nc.BrettZoneBot]:
     """Return the bot roster from cache when fresh, otherwise fetch and cache it."""
     if not refresh and cache_path.exists():
         age = time.time() - cache_path.stat().st_mtime
         cached = nc.load_json(cache_path)
         if cached is not None and age < _CACHE_TTL_SECONDS:
-            bots = cached.get("bots", [])
+            cached_bots = cached.get("bots", [])
+            bots = cached_bots if isinstance(cached_bots, list) else []
             print(f"Using cached bot roster: {len(bots)} bots ({age / 3600:.1f}h old)")
-            return list(bots)
+            return [nc.BrettZoneBot.from_json(b) for b in bots]
 
     print("Fetching bot roster from BrettZone...")
-    bots = fetch_all_bots(api_key)
-    nc.atomic_write_json(cache_path, {"fetched_at": time.time(), "bots": bots})
-    print(f"Cached {len(bots)} bots to {cache_path}")
-    return bots
+    raw_bots = fetch_all_bots(api_key)
+    nc.atomic_write_json(cache_path, {"fetched_at": time.time(), "bots": raw_bots})
+    print(f"Cached {len(raw_bots)} bots to {cache_path}")
+    return [nc.BrettZoneBot.from_json(b) for b in raw_bots]
 
 
 def download_thumbnail(clean_name: str, dest: Path, api_key: str | None) -> bool:
@@ -127,12 +130,12 @@ def main() -> None:
     print(f"\n{'bot':<32}{'weight':<12}{'fights':>7}  thumbnail")
     print("-" * 72)
     for bot in selected:
-        clean_name = str(bot["cleanName"])
-        name = str(bot.get("name", clean_name))
-        wc = nc.weight_class_labels(bot.get("weightClasses", []))
-        fights = int(bot.get("totalFights", 0))
+        clean_name = bot.clean_name
+        name = bot.name
+        wc = nc.weight_class_labels(bot.weight_classes)
+        fights = bot.total_fights
 
-        entry = state.get(clean_name, {})
+        entry = state.get(clean_name) or nc.BotEntry()
         if nc.is_rejected(entry):
             rejected += 1
             state[clean_name] = entry
@@ -142,22 +145,19 @@ def main() -> None:
         dest = thumb_dir / f"{clean_name}.png"
         got = download_thumbnail(clean_name, dest, args.brettzone_api_key)
 
-        entry.update(
-            {
-                "name": name,
-                "clean_name": clean_name,
-                "weight_classes": wc,
-                "total_fights": fights,
-                "thumbnail_url": nc.bot_thumbnail_url(clean_name),
-                "thumbnail_file": dest.name if got else None,
-            }
-        )
+        entry.name = name
+        entry.clean_name = clean_name
+        entry.weight_classes = wc
+        entry.total_fights = fights
+        entry.thumbnail_url = nc.bot_thumbnail_url(clean_name)
+        entry.thumbnail_file = dest.name if got else None
         if got:
             ok += 1
-            entry.setdefault("status", "selected")
+            if entry.status is None:
+                entry.status = "selected"
         else:
             missing += 1
-            entry["status"] = nc.STATUS_SKIPPED_NO_THUMBNAIL
+            entry.status = nc.STATUS_SKIPPED_NO_THUMBNAIL
         state[clean_name] = entry
 
         print(f"{name[:31]:<32}{'/'.join(wc)[:11]:<12}{fights:>7}  {'ok' if got else 'MISSING'}")

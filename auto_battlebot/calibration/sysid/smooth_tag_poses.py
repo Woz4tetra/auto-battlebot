@@ -5,25 +5,30 @@ from __future__ import annotations
 import argparse
 import json
 import math
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any
+from types import ModuleType
+from typing import TypeAlias
 
 import numpy as np
 import pandas as pd
 
 from auto_battlebot.compat import tomllib
+from auto_battlebot.json_types import JsonObject, JsonScalar, JsonValue, as_dict, as_float
 from auto_battlebot.paths import REPO_ROOT
-from auto_battlebot.perception.sysid_windows import WindowOptions, make_windows
+from auto_battlebot.perception.sysid_windows import WindowOptions, WindowReport, make_windows
 from auto_battlebot.perception.tag_pose_smoother import (
     SessionSmoothing,
     SmootherOptions,
+    TagMount,
     load_mass_properties,
     smooth_session,
 )
 from auto_battlebot.perception.yolo_field_fixes import YoloCalibration
 from auto_battlebot.recording.esp32_clock import crsf_to_unit, fit_robot_clock, radio_link_delay
 from auto_battlebot.recording.sysid_io import (
+    RobotTagsFrame,
     field_transform_constancy,
     load_field_from_camera,
     load_robot_tags,
@@ -34,6 +39,11 @@ from auto_battlebot.recording.sysid_io import (
 ROBOT_DIR = REPO_ROOT / "simulation" / "assets" / "robots" / "mr_stabs_mk2"
 DEFAULT_MASS_PROPERTIES = ROBOT_DIR / "mass_properties.toml"
 DEFAULT_COLLISION = ROBOT_DIR / "collision" / "collision.toml"
+Jsonable: TypeAlias = (
+    "JsonScalar | np.ndarray | np.generic | Sequence[Jsonable] | Mapping[str, Jsonable]"
+    " | Mapping[int, Jsonable]"
+)
+
 DEFAULT_OUT_ROOT = REPO_ROOT / "scripts" / "calibration" / "out" / "mujoco_sysid"
 
 SMOOTHED_COLUMNS = [
@@ -138,9 +148,9 @@ def default_rest_pitch() -> float:
     return SmootherOptions.rest_pitch_rad
 
 
-def jsonable(value: Any) -> Any:
+def jsonable(value: Jsonable) -> JsonValue:
     """Plain JSON types: numpy scalars and arrays unwrapped, NaN and infinities to null."""
-    if isinstance(value, dict):
+    if isinstance(value, Mapping):
         return {str(k): jsonable(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [jsonable(v) for v in value]
@@ -153,7 +163,9 @@ def jsonable(value: Any) -> Any:
     if isinstance(value, (float, np.floating)):
         f = float(value)
         return None if math.isnan(f) or math.isinf(f) else f
-    return value
+    if value is None or isinstance(value, (str, int)):
+        return value
+    raise TypeError(f"not JSON-serializable: {type(value).__name__}")
 
 
 def commands_frame(esp32: pd.DataFrame) -> pd.DataFrame:
@@ -162,9 +174,9 @@ def commands_frame(esp32: pd.DataFrame) -> pd.DataFrame:
 
 def radio_delays(
     esp32: pd.DataFrame, sticks: pd.DataFrame, linear_channel: int, angular_channel: int
-) -> dict[str, Any]:
+) -> dict[str, Jsonable]:
     """Stick channel -> ESP32 a/b_percent lag, one estimate per stick."""
-    out: dict[str, Any] = {}
+    out: dict[str, Jsonable] = {}
     if esp32.empty or sticks.empty:
         return {"available": False}
     for name, channel, column in (
@@ -183,13 +195,13 @@ def radio_delays(
 
 def build_session_json(
     result: SessionSmoothing,
-    clock: dict[str, Any] | None,
-    radio: dict[str, Any],
+    clock: JsonObject | None,
+    radio: Mapping[str, Jsonable],
     constancy: dict[str, float],
-    window_report: dict[str, Any],
-    frames_info: dict[str, Any],
+    window_report: WindowReport,
+    frames_info: Mapping[str, Jsonable],
     options: SmootherOptions,
-) -> dict[str, Any]:
+) -> dict[str, Jsonable]:
     return {
         "output_frame": {
             "name": "field_up",
@@ -217,7 +229,7 @@ def build_session_json(
         "ippe": result.checks.get("ippe"),
         "gating": result.checks.get("gating"),
         "field_transform_constancy": constancy,
-        "windows": window_report,
+        "windows": window_report.to_json(),
         "frames": frames_info,
         "smoother_options": {
             k: v for k, v in asdict(options).items() if not isinstance(v, np.ndarray)
@@ -225,7 +237,9 @@ def build_session_json(
     }
 
 
-def frames_summary(frames: list[Any], mounts: dict[int, Any]) -> dict[str, Any]:
+def frames_summary(
+    frames: list[RobotTagsFrame], mounts: dict[int, TagMount]
+) -> dict[str, Jsonable]:
     if not frames:
         return {"frames": 0}
     lag = np.array([f.log_time_ns - f.image_stamp_ns for f in frames], dtype=np.float64) / 1e6
@@ -242,7 +256,7 @@ def frames_summary(frames: list[Any], mounts: dict[int, Any]) -> dict[str, Any]:
     }
 
 
-def plot_yolo_projection(plt: Any, out_dir: Path, cal: YoloCalibration) -> str:
+def plot_yolo_projection(plt: ModuleType, out_dir: Path, cal: YoloCalibration) -> str:
     fig, axes = plt.subplots(1, 3, figsize=(14, 4), constrained_layout=True)
     for ax, key, gate, unit in (
         (axes[0], "box_diag_px", cal.box_diag_px, "box diagonal, px"),
@@ -277,7 +291,7 @@ def plot_yolo_projection(plt: Any, out_dir: Path, cal: YoloCalibration) -> str:
     return path.name
 
 
-def plot_raw_vs_smoothed(plt: Any, out_dir: Path, result: SessionSmoothing) -> str:
+def plot_raw_vs_smoothed(plt: ModuleType, out_dir: Path, result: SessionSmoothing) -> str:
     meas = result.detections_df
     grid = result.smoothed_grid_df
     i0, i1 = max(result.noise_calibration_segments, key=lambda seg: seg[1] - seg[0])
@@ -372,7 +386,7 @@ def main(argv: list[str] | None = None) -> Path:
         f"{len(field)} camera poses"
     )
 
-    clock_summary: dict[str, Any] | None = None
+    clock_summary: JsonObject | None = None
     if not esp32.empty:
         clock = fit_robot_clock(esp32["timestamp_ms"].to_numpy(), esp32["host_receive_ns"])
         esp32["stamp_ns"] = clock.app_clock_stamp_ns
@@ -387,7 +401,7 @@ def main(argv: list[str] | None = None) -> Path:
         frames, field, mounts, options, esp32 if not esp32.empty else None, yolo=yolo
     )
     if yolo is not None:
-        report = result.checks.get("yolo", {})
+        report = as_dict(result.checks.get("yolo", {}), "yolo")
         print(
             "  yolo: " + ", ".join(f"{k} {v}" for k, v in report.items() if not isinstance(v, dict))
         )
@@ -458,7 +472,7 @@ def main(argv: list[str] | None = None) -> Path:
     with open(out_dir / "session.json", "w") as handle:
         json.dump(jsonable(summary), handle, indent=2)
 
-    floor = result.checks.get("noise_floor", {})
+    floor = as_dict(result.checks.get("noise_floor", {}), "noise_floor")
     print(f"wrote {out_dir}")
     print(
         f"  detections {len(meas)}, rejected {int(meas['rejected'].sum())}, "
@@ -470,10 +484,11 @@ def main(argv: list[str] | None = None) -> Path:
     )
     if floor.get("detections"):
         print(
-            f"  noise floor x {floor['sigma_x'] * 1e3:.2f} mm, y {floor['sigma_y'] * 1e3:.2f} mm, "
-            f"yaw {math.degrees(floor['sigma_yaw']):.2f} deg"
+            f"  noise floor x {as_float(floor['sigma_x']) * 1e3:.2f} mm, "
+            f"y {as_float(floor['sigma_y']) * 1e3:.2f} mm, "
+            f"yaw {math.degrees(as_float(floor['sigma_yaw'])):.2f} deg"
         )
-    print(f"  windows {window_report['windows']}, dropped {window_report['windows_dropped']}")
+    print(f"  windows {window_report.windows}, dropped {window_report.windows_dropped}")
     return out_dir
 
 

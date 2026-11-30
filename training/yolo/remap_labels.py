@@ -16,7 +16,36 @@ from auto_battlebot.compat import tomllib
 
 IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".webp")
 SPLIT_NAMES = ("train", "val", "test")
-WORKER_CONTEXT: dict[str, object] = {}
+
+
+@dataclass(frozen=True)
+class WorkerContext:
+    dataset_dir: Path
+    labels_root: Path
+    output_dir: Path | None
+    label_map: dict[int, int]
+    skip_copy_images: bool
+    dry_run: bool
+
+
+@dataclass
+class LabelFileResult:
+    """What one worker did to one label file."""
+
+    label_path: str
+    malformed_count: int
+    classes_before: set[int]
+    classes_after: set[int]
+    unmapped_classes: set[int]
+    written: bool = False
+    image_copied: bool = False
+    missing_image_for_label: str | None = None
+    split_name: str | None = None
+    has_valid_labels: bool = False
+    dry_run_action: str | None = None
+
+
+WORKER_CONTEXT: WorkerContext | None = None
 
 
 def load_config(config_path: Path) -> dict[int, int]:
@@ -138,22 +167,27 @@ def init_worker(
     skip_copy_images: bool,
     dry_run: bool,
 ) -> None:
-    WORKER_CONTEXT["dataset_dir"] = Path(dataset_dir)
-    WORKER_CONTEXT["labels_root"] = Path(labels_root)
-    WORKER_CONTEXT["output_dir"] = Path(output_dir) if output_dir else None
-    WORKER_CONTEXT["label_map"] = label_map
-    WORKER_CONTEXT["skip_copy_images"] = skip_copy_images
-    WORKER_CONTEXT["dry_run"] = dry_run
+    global WORKER_CONTEXT
+    WORKER_CONTEXT = WorkerContext(
+        dataset_dir=Path(dataset_dir),
+        labels_root=Path(labels_root),
+        output_dir=Path(output_dir) if output_dir else None,
+        label_map=label_map,
+        skip_copy_images=skip_copy_images,
+        dry_run=dry_run,
+    )
 
 
-def process_label_file(label_path_str: str) -> dict[str, object]:
+def process_label_file(label_path_str: str) -> LabelFileResult:
+    if WORKER_CONTEXT is None:
+        raise RuntimeError("init_worker was not called")
     label_path = Path(label_path_str)
-    dataset_dir = WORKER_CONTEXT["dataset_dir"]
-    labels_root = WORKER_CONTEXT["labels_root"]
-    output_dir = WORKER_CONTEXT["output_dir"]
-    label_map = WORKER_CONTEXT["label_map"]
-    skip_copy_images = WORKER_CONTEXT["skip_copy_images"]
-    dry_run = WORKER_CONTEXT["dry_run"]
+    dataset_dir = WORKER_CONTEXT.dataset_dir
+    labels_root = WORKER_CONTEXT.labels_root
+    output_dir = WORKER_CONTEXT.output_dir
+    label_map = WORKER_CONTEXT.label_map
+    skip_copy_images = WORKER_CONTEXT.skip_copy_images
+    dry_run = WORKER_CONTEXT.dry_run
     unmapped_classes: set[int] = set()
 
     lines = label_path.read_text().splitlines()
@@ -164,19 +198,14 @@ def process_label_file(label_path_str: str) -> dict[str, object]:
         malformed_count,
     ) = remap_label_lines(lines, label_map, unmapped_classes)
 
-    result: dict[str, object] = {
-        "label_path": str(label_path),
-        "malformed_count": malformed_count,
-        "classes_before": classes_before,
-        "classes_after": classes_after,
-        "unmapped_classes": unmapped_classes,
-        "written": False,
-        "image_copied": False,
-        "missing_image_for_label": None,
-        "split_name": None,
-        "has_valid_labels": bool(classes_before),
-        "dry_run_action": None,
-    }
+    result = LabelFileResult(
+        label_path=str(label_path),
+        malformed_count=malformed_count,
+        classes_before=classes_before,
+        classes_after=classes_after,
+        unmapped_classes=unmapped_classes,
+        has_valid_labels=bool(classes_before),
+    )
 
     if not classes_before:
         return result
@@ -188,7 +217,7 @@ def process_label_file(label_path_str: str) -> dict[str, object]:
         dest = label_path
 
     if dry_run:
-        result["dry_run_action"] = f"{sorted(classes_before)} -> {sorted(classes_after)} => {dest}"
+        result.dry_run_action = f"{sorted(classes_before)} -> {sorted(classes_after)} => {dest}"
         return result
 
     paired_image = find_paired_image(label_path, dataset_dir, labels_root)
@@ -196,19 +225,19 @@ def process_label_file(label_path_str: str) -> dict[str, object]:
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text("\n".join(remapped) + "\n")
 
-    result["written"] = True
+    result.written = True
     split_name = infer_split_name(label_path, labels_root)
     if split_name:
-        result["split_name"] = split_name
+        result.split_name = split_name
 
     if not skip_copy_images and output_dir is not None and paired_image and paired_image.exists():
         img_rel = paired_image.relative_to(dataset_dir)
         img_dest = output_dir / img_rel
         img_dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(paired_image, img_dest)
-        result["image_copied"] = True
+        result.image_copied = True
     elif not skip_copy_images and output_dir is not None:
-        result["missing_image_for_label"] = str(label_path)
+        result.missing_image_for_label = str(label_path)
 
     return result
 
@@ -404,26 +433,26 @@ def _validate_paths(config_path: Path, dataset_dir: Path) -> None:
 
 def _consume_results(progress_iter: tqdm, stats: _RunStats, dry_run: bool) -> None:
     for result in progress_iter:
-        stats.skipped_malformed_total += int(result["malformed_count"])
-        stats.unmapped_classes_seen.update(result["unmapped_classes"])
+        stats.skipped_malformed_total += result.malformed_count
+        stats.unmapped_classes_seen.update(result.unmapped_classes)
 
-        if dry_run and result["has_valid_labels"]:
-            label_name = Path(str(result["label_path"])).name
-            print(f"  {label_name}: {result['dry_run_action']}")
+        if dry_run and result.has_valid_labels:
+            label_name = Path(result.label_path).name
+            print(f"  {label_name}: {result.dry_run_action}")
 
-        if bool(result["written"]):
+        if result.written:
             stats.written_count += 1
-            stats.remapped_output_classes.update(result["classes_after"])
-            split_name = result["split_name"]
+            stats.remapped_output_classes.update(result.classes_after)
+            split_name = result.split_name
             if split_name:
-                stats.observed_splits.add(str(split_name))
+                stats.observed_splits.add(split_name)
 
-        if bool(result["image_copied"]):
+        if result.image_copied:
             stats.image_copy_count += 1
-        elif result["missing_image_for_label"] is not None:
+        elif result.missing_image_for_label is not None:
             stats.missing_paired_image_count += 1
             if len(stats.missing_paired_image_examples) < 5:
-                stats.missing_paired_image_examples.append(str(result["missing_image_for_label"]))
+                stats.missing_paired_image_examples.append(result.missing_image_for_label)
 
 
 def _run_remap(

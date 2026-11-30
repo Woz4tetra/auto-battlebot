@@ -1,5 +1,7 @@
 """Serial GPU job queue, so several agents can share megamind's three A6000s."""
 
+from __future__ import annotations
+
 import argparse
 import contextlib
 import fcntl
@@ -13,9 +15,22 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterator
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import IO, NamedTuple
+
+from auto_battlebot.json_types import (
+    JsonObject,
+    JsonValue,
+    ParsedValue,
+    as_bool,
+    as_dict,
+    as_float,
+    as_int,
+    as_list,
+    as_str,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 ENTRY_POINT = REPO_ROOT / "training" / "gpu_queue.py"
@@ -55,32 +70,159 @@ def now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
+def optional_str(value: ParsedValue, where: str) -> str | None:
+    return None if value is None else as_str(value, where)
+
+
+def optional_int(value: ParsedValue, where: str) -> int | None:
+    return None if value is None else as_int(value, where)
+
+
+def optional_float(value: ParsedValue, where: str) -> float | None:
+    return None if value is None else as_float(value, where)
+
+
+@dataclass
+class Hint:
+    """The submitter's cost parameters, each unset when not given."""
+
+    work: float | None = None
+    profile: str | None = None
+    eta_seconds: float | None = None
+
+    @classmethod
+    def from_json(cls, value: ParsedValue) -> Hint:
+        data = as_dict(value or {}, "hint")
+        return cls(
+            work=optional_float(data.get("work"), "hint.work"),
+            profile=optional_str(data.get("profile"), "hint.profile"),
+            eta_seconds=optional_float(data.get("eta_seconds"), "hint.eta_seconds"),
+        )
+
+    def to_json(self) -> JsonObject:
+        fields: list[tuple[str, JsonValue]] = [
+            ("work", self.work),
+            ("profile", self.profile),
+            ("eta_seconds", self.eta_seconds),
+        ]
+        return {key: value for key, value in fields if value}
+
+
+@dataclass
+class Job:
+    id: int
+    name: str
+    command: list[str]
+    cwd: str = ""
+    env: dict[str, str] = field(default_factory=dict)
+    devices: list[int] = field(default_factory=list)
+    submitted_by: str = ""
+    submitted_at: str = ""
+    state: str = "queued"
+    started_at: str | None = None
+    finished_at: str | None = None
+    exit_code: int | None = None
+    pid: int | None = None
+    log: str | None = None
+    cancel_requested: bool = False
+    hint: Hint = field(default_factory=Hint)
+
+    @classmethod
+    def from_json(cls, value: ParsedValue) -> Job:
+        data = as_dict(value, "job")
+        env = as_dict(data.get("env") or {}, "job.env")
+        return cls(
+            id=as_int(data["id"], "job.id"),
+            name=as_str(data["name"], "job.name"),
+            command=[as_str(part, "job.command") for part in as_list(data["command"], "command")],
+            cwd=as_str(data.get("cwd", ""), "job.cwd"),
+            env={key: as_str(item, f"job.env.{key}") for key, item in env.items()},
+            devices=[as_int(d, "job.devices") for d in as_list(data.get("devices") or [], "dev")],
+            submitted_by=as_str(data.get("submitted_by", ""), "job.submitted_by"),
+            submitted_at=as_str(data.get("submitted_at", ""), "job.submitted_at"),
+            state=as_str(data["state"], "job.state"),
+            started_at=optional_str(data.get("started_at"), "job.started_at"),
+            finished_at=optional_str(data.get("finished_at"), "job.finished_at"),
+            exit_code=optional_int(data.get("exit_code"), "job.exit_code"),
+            pid=optional_int(data.get("pid"), "job.pid"),
+            log=optional_str(data.get("log"), "job.log"),
+            cancel_requested=as_bool(data.get("cancel_requested", False), "job.cancel_requested"),
+            hint=Hint.from_json(data.get("hint")),
+        )
+
+    def to_json(self) -> JsonObject:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "command": list(self.command),
+            "cwd": self.cwd,
+            "env": dict(self.env),
+            "devices": list(self.devices),
+            "submitted_by": self.submitted_by,
+            "submitted_at": self.submitted_at,
+            "state": self.state,
+            "started_at": self.started_at,
+            "finished_at": self.finished_at,
+            "exit_code": self.exit_code,
+            "pid": self.pid,
+            "log": self.log,
+            "cancel_requested": self.cancel_requested,
+            "hint": self.hint.to_json(),
+        }
+
+
+@dataclass
+class QueueState:
+    """The whole of state.json."""
+
+    next_id: int = 1
+    jobs: list[Job] = field(default_factory=list)
+    worker_stop: bool = False
+
+    @classmethod
+    def from_json(cls, value: ParsedValue) -> QueueState:
+        data = as_dict(value, "state")
+        return cls(
+            next_id=as_int(data["next_id"], "next_id"),
+            jobs=[Job.from_json(job) for job in as_list(data["jobs"], "jobs")],
+            worker_stop=as_bool(data.get("worker_stop", False), "worker_stop"),
+        )
+
+    def to_json(self) -> JsonObject:
+        return {
+            "next_id": self.next_id,
+            "jobs": [job.to_json() for job in self.jobs],
+            "worker_stop": self.worker_stop,
+        }
+
+
+def load_state_file(path: Path) -> QueueState:
+    data: JsonValue = json.loads(path.read_text())
+    return QueueState.from_json(data)
+
+
 @contextlib.contextmanager
-def locked_state() -> Iterator[dict[str, Any]]:
+def locked_state() -> Iterator[QueueState]:
     """Read-modify-write state.json under an exclusive flock."""
     QUEUE_DIR.mkdir(parents=True, exist_ok=True)
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     with open(STATE_LOCK, "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if STATE_PATH.exists():
-            state = json.loads(STATE_PATH.read_text())
-        else:
-            state = {"next_id": 1, "jobs": [], "worker_stop": False}
+        state = load_state_file(STATE_PATH) if STATE_PATH.exists() else QueueState()
         yield state
         tmp = STATE_PATH.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(state, indent=2))
+        tmp.write_text(json.dumps(state.to_json(), indent=2))
         tmp.replace(STATE_PATH)
 
 
-def read_state() -> dict[str, Any]:
+def read_state() -> QueueState:
     if not STATE_PATH.exists():
-        return {"next_id": 1, "jobs": [], "worker_stop": False}
-    state: dict[str, Any] = json.loads(STATE_PATH.read_text())
-    return state
+        return QueueState()
+    return load_state_file(STATE_PATH)
 
 
-def find_job(state: dict[str, Any], job_id: int) -> dict[str, Any] | None:
-    return next((job for job in state["jobs"] if job["id"] == job_id), None)
+def find_job(state: QueueState, job_id: int) -> Job | None:
+    return next((job for job in state.jobs if job.id == job_id), None)
 
 
 def nvidia_smi_rows(query: str) -> list[list[str]]:
@@ -154,72 +296,54 @@ def cmd_submit(args: argparse.Namespace) -> int:
     if len(devices) > 1:
         env.update(NCCL_P2P_DISABLED_ENV)
     with locked_state() as state:
-        job = {
-            "id": state["next_id"],
-            "name": args.name,
-            "command": args.command,
-            "cwd": str(Path(args.cwd).resolve()),
-            "env": env,
-            "devices": devices,
-            "submitted_by": args.by or os.environ.get("CLAUDE_AGENT_NAME", "unknown"),
-            "submitted_at": now(),
-            "state": "queued",
-            "started_at": None,
-            "finished_at": None,
-            "exit_code": None,
-            "pid": None,
-            "log": None,
-            "cancel_requested": False,
-            "hint": {
-                key: value
-                for key, value in (
-                    ("work", args.work),
-                    ("profile", args.profile),
-                    ("eta_seconds", args.eta),
-                )
-                if value
-            },
-        }
-        state["next_id"] += 1
-        state["jobs"].append(job)
-        state["worker_stop"] = False
+        job = Job(
+            id=state.next_id,
+            name=args.name,
+            command=args.command,
+            cwd=str(Path(args.cwd).resolve()),
+            env=env,
+            devices=devices,
+            submitted_by=args.by or os.environ.get("CLAUDE_AGENT_NAME", "unknown"),
+            submitted_at=now(),
+            hint=Hint(args.work or None, args.profile or None, args.eta or None),
+        )
+        state.next_id += 1
+        state.jobs.append(job)
+        state.worker_stop = False
         needs_worker = not worker_alive()
-    print(f"queued job {job['id']} ({job['name']})")
+    print(f"queued job {job.id} ({job.name})")
     if needs_worker:
         spawn_worker()
         print("started worker")
     return 0
 
 
-def queued_in_order(state: dict[str, Any]) -> list[dict[str, Any]]:
+def queued_in_order(state: QueueState) -> list[Job]:
     """Queued jobs in the order the worker will pop them: FIFO by id."""
-    return sorted(
-        (job for job in state["jobs"] if job["state"] == "queued"), key=lambda job: job["id"]
-    )
+    return sorted((job for job in state.jobs if job.state == "queued"), key=lambda job: job.id)
 
 
-def next_queued(state: dict[str, Any]) -> dict[str, Any] | None:
+def next_queued(state: QueueState) -> Job | None:
     queued = queued_in_order(state)
     return queued[0] if queued else None
 
 
-def job_env(job: dict[str, Any]) -> dict[str, str]:
+def job_env(job: Job) -> dict[str, str]:
     """Environment for a job, with the spawning agent's device settings stripped."""
     inherited = {key: value for key, value in os.environ.items() if key not in UNSAFE_ENV}
-    env: dict[str, str] = inherited | job["env"]
-    return env
+    return inherited | job.env
 
 
-def run_job(job: dict[str, Any]) -> None:
+def run_job(job: Job) -> None:
     """Run one job to completion, honouring a cancel request mid-flight."""
-    log_path = LOG_DIR / f"{job['id']:04d}-{job['name']}.log"
+    log_path = LOG_DIR / f"{job.id:04d}-{job.name}.log"
     env = job_env(job)
     with open(log_path, "w") as log:
-        log.write(f"# {shlex.join(job['command'])}\n# started {now()}\n\n")
+        log.write(f"# {shlex.join(job.command)}\n# started {now()}\n\n")
         log.flush()
         proc = subprocess.Popen(
-            job["command"],
-            cwd=job["cwd"],
+            job.command,
+            cwd=job.cwd,
             env=env,
             stdout=log,
             stderr=subprocess.STDOUT,
@@ -227,32 +351,33 @@ def run_job(job: dict[str, Any]) -> None:
             start_new_session=True,
         )
     with locked_state() as state:
-        record = find_job(state, job["id"])
+        record = find_job(state, job.id)
         if record is not None:
-            record.update(state="running", started_at=now(), pid=proc.pid, log=str(log_path))
+            record.state, record.started_at = "running", now()
+            record.pid, record.log = proc.pid, str(log_path)
 
     killed = False
     while proc.poll() is None:
         time.sleep(POLL_SECONDS)
-        record = find_job(read_state(), job["id"])
-        if record is not None and record["cancel_requested"] and not killed:
+        record = find_job(read_state(), job.id)
+        if record is not None and record.cancel_requested and not killed:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGTERM)
             killed = True
 
     with locked_state() as state:
-        record = find_job(state, job["id"])
+        record = find_job(state, job.id)
         if record is None:
             return
         if killed:
-            record["state"] = "cancelled"
+            record.state = "cancelled"
         else:
-            record["state"] = "done" if proc.returncode == 0 else "failed"
-        record.update(finished_at=now(), exit_code=proc.returncode, pid=None)
+            record.state = "done" if proc.returncode == 0 else "failed"
+        record.finished_at, record.exit_code, record.pid = now(), proc.returncode, None
 
 
-def job_devices(job: dict[str, Any]) -> list[int]:
-    return list(job.get("devices") or LEGACY_JOB_DEVICES)
+def job_devices(job: Job) -> list[int]:
+    return list(job.devices or LEGACY_JOB_DEVICES)
 
 
 def wait_for_gpus(job_id: int) -> bool:
@@ -260,7 +385,7 @@ def wait_for_gpus(job_id: int) -> bool:
     announced = False
     while True:
         record = find_job(read_state(), job_id)
-        if record is None or record["state"] != "queued" or record["cancel_requested"]:
+        if record is None or record.state != "queued" or record.cancel_requested:
             return False
         busy = gpu_busy_processes(ignore_pids=set(), devices=job_devices(record))
         if not busy:
@@ -331,7 +456,7 @@ def cmd_worker(args: argparse.Namespace) -> int:
     yielded = False
     while True:
         state = read_state()
-        if state.get("worker_stop"):
+        if state.worker_stop:
             print(f"[{now()}] worker stopping on request", flush=True)
             if yielded:
                 run_yield_hooks("resume")
@@ -344,21 +469,21 @@ def cmd_worker(args: argparse.Namespace) -> int:
         idle_since = time.monotonic()
         run_yield_hooks("pause", job_devices(job))
         yielded = True
-        if not wait_for_gpus(job["id"]):
+        if not wait_for_gpus(job.id):
             continue
         with locked_state() as fresh:
-            record = find_job(fresh, job["id"])
-            if record is None or record["state"] != "queued":
+            record = find_job(fresh, job.id)
+            if record is None or record.state != "queued":
                 continue
-            if record["cancel_requested"]:
-                record.update(state="cancelled", finished_at=now())
+            if record.cancel_requested:
+                record.state, record.finished_at = "cancelled", now()
                 continue
-            record["state"] = "claimed"
-        print(f"[{now()}] job {job['id']} ({job['name']}) starting", flush=True)
+            record.state = "claimed"
+        print(f"[{now()}] job {job.id} ({job.name}) starting", flush=True)
         run_job(job)
         idle_since = time.monotonic()
-        final = find_job(read_state(), job["id"])
-        print(f"[{now()}] job {job['id']} {final['state'] if final else 'gone'}", flush=True)
+        final = find_job(read_state(), job.id)
+        print(f"[{now()}] job {job.id} {final.state if final else 'gone'}", flush=True)
 
 
 def parent_pid(pid: int) -> int:
@@ -401,11 +526,11 @@ def process_command(pid: int) -> str:
     return f"{Path(parts[0]).name} {script}".strip()
 
 
-def gpu_owner(pid: int, state: dict[str, Any]) -> str:
+def gpu_owner(pid: int, state: QueueState) -> str:
     ancestry = process_ancestry(pid)
-    for job in state["jobs"]:
-        if job.get("pid") and job["pid"] in ancestry:
-            return f"job {job['id']} {job['name']}"
+    for job in state.jobs:
+        if job.pid and job.pid in ancestry:
+            return f"job {job.id} {job.name}"
     command = process_command(pid)
     return command if command in ("exited", "unknown") else f"{command} (outside the queue)"
 
@@ -414,7 +539,7 @@ def format_mib(mib: int) -> str:
     return f"{mib / 1024:.1f} GiB" if mib >= 1024 else f"{mib} MiB"
 
 
-def describe_busy(busy: list[tuple[int, int]], state: dict[str, Any]) -> list[str]:
+def describe_busy(busy: list[tuple[int, int]], state: QueueState) -> list[str]:
     """Who is holding the GPUs, in words: one line per owner, memory summed per owner."""
     if busy == [(-1, -1)]:
         return ["nvidia-smi unreadable, so the queue assumes the GPUs are in use"]
@@ -434,9 +559,9 @@ def parse_time(text: str | None) -> datetime | None:
     return datetime.fromisoformat(text) if text else None
 
 
-def job_epochs(job: dict[str, Any]) -> int | None:
+def job_epochs(job: Job) -> int | None:
     """Epoch count from a training command's -e/--epochs flag, if it has one."""
-    value = flag_value(job["command"], "-e", "--epochs")
+    value = flag_value(job.command, "-e", "--epochs")
     try:
         return int(value) if value is not None else None
     except ValueError:
@@ -446,9 +571,9 @@ def job_epochs(job: dict[str, Any]) -> int | None:
 ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 
-def script_name(job: dict[str, Any]) -> str:
+def script_name(job: Job) -> str:
     """The script a job runs, so a 3-minute export is never averaged with a train."""
-    command = list(job["command"])
+    command = list(job.command)
     if command and Path(command[0]).name == "env":
         command = command[1:]
     while command and ENV_ASSIGN_RE.match(command[0]):
@@ -456,7 +581,7 @@ def script_name(job: dict[str, Any]) -> str:
     scripts = [part for part in command if part.endswith(".py")] or [
         part for part in command if part.endswith(".sh")
     ]
-    fallback = command[0] if command else job["command"][0]
+    fallback = command[0] if command else job.command[0]
     return Path(scripts[-1] if scripts else fallback).name
 
 
@@ -465,11 +590,11 @@ class LogProgress(NamedTuple):
     label: str
 
 
-def log_progress(job: dict[str, Any]) -> LogProgress | None:
+def log_progress(job: Job) -> LogProgress | None:
     """Progress of a running job read from its Ultralytics epoch counter, None without one."""
-    if not job.get("log"):
+    if not job.log:
         return None
-    path = Path(job["log"])
+    path = Path(job.log)
     if not path.exists():
         return None
     with path.open("rb") as handle:
@@ -502,9 +627,9 @@ def flag_value(command: list[str], *flags: str) -> str | None:
     return None
 
 
-def job_shape(job: dict[str, Any]) -> dict[str, str]:
+def job_shape(job: Job) -> dict[str, str]:
     """What makes two jobs comparable: same script, model, input size, dataset."""
-    command = job["command"]
+    command = job.command
     data = next((part for part in command if "training/data/" in part), "")
     if data.endswith(".yml") or data.endswith(".yaml"):
         data = str(Path(data).parent)
@@ -534,34 +659,28 @@ def describe_match(shape: dict[str, str], keys: tuple[str, ...], count: int) -> 
     return f"{count} past {what} run{'s' if count > 1 else ''}"
 
 
-def past_durations(state: dict[str, Any]) -> list[tuple[dict[str, Any], float]]:
+def past_durations(state: QueueState) -> list[tuple[Job, float]]:
     """Every job that ran to completion, with how long it took."""
     out = []
-    for job in state["jobs"]:
-        if job["state"] != "done":
+    for job in state.jobs:
+        if job.state != "done":
             continue
-        started, finished = parse_time(job["started_at"]), parse_time(job["finished_at"])
+        started, finished = parse_time(job.started_at), parse_time(job.finished_at)
         if started and finished and finished > started:
             out.append((job, (finished - started).total_seconds()))
     return out
 
 
-def usable_history(
-    state: dict[str, Any], job: dict[str, Any]
-) -> list[tuple[dict[str, Any], float]]:
+def usable_history(state: QueueState, job: Job) -> list[tuple[Job, float]]:
     """Finished jobs worth learning from when predicting this one."""
-    history = [
-        (past, seconds) for past, seconds in past_durations(state) if past["id"] != job["id"]
-    ]
+    history = [(past, seconds) for past, seconds in past_durations(state) if past.id != job.id]
     epochs = job_epochs(job)
     if epochs is None or epochs < SMOKE_EPOCHS:
         return history
     return [pair for pair in history if pair[1] >= MIN_HISTORY_SECONDS] or history
 
 
-def matching_history(
-    state: dict[str, Any], job: dict[str, Any]
-) -> tuple[list[tuple[dict[str, Any], float]], str]:
+def matching_history(state: QueueState, job: Job) -> tuple[list[tuple[Job, float]], str]:
     """The finished jobs most like this one, and a phrase naming what they are."""
     history = usable_history(state, job)
     shape = job_shape(job)
@@ -591,22 +710,17 @@ def parse_duration(text: str) -> float:
     return hours * 3600 + minutes * 60 + seconds
 
 
-def job_hint(job: dict[str, Any]) -> dict[str, Any]:
-    """The submitter's cost parameters. Empty for jobs queued before these existed."""
-    return job.get("hint") or {}
-
-
-def job_work(job: dict[str, Any]) -> float | None:
+def job_work(job: Job) -> float | None:
     """How much work the submitter declared, in its own unit, or None."""
-    work = job_hint(job).get("work")
+    work = job.hint.work
     return float(work) if work else None
 
 
-def job_profile(job: dict[str, Any]) -> str:
+def job_profile(job: Job) -> str:
     """The cost class a job's seconds-per-unit rate is learned within."""
-    declared = job_hint(job).get("profile")
+    declared = job.hint.profile
     if declared:
-        return str(declared)
+        return declared
     shape = job_shape(job)
     return f"{shape['model']}@{shape['imgsz']}" if shape["model"] else shape["script"]
 
@@ -618,7 +732,7 @@ def format_units(work: float) -> str:
     return f"{work:.0f}"
 
 
-def work_estimate(state: dict[str, Any], job: dict[str, Any]) -> tuple[float | None, str]:
+def work_estimate(state: QueueState, job: Job) -> tuple[float | None, str]:
     """Seconds from the declared work size and the measured rate of jobs like it."""
     work = job_work(job)
     if work is None:
@@ -640,9 +754,9 @@ def work_estimate(state: dict[str, Any], job: dict[str, Any]) -> tuple[float | N
     return None, ""
 
 
-def typical_seconds(state: dict[str, Any], job: dict[str, Any]) -> tuple[float | None, str]:
+def typical_seconds(state: QueueState, job: Job) -> tuple[float | None, str]:
     """What a job that has not started should take, learned from the jobs like it."""
-    eta = job_hint(job).get("eta_seconds")
+    eta = job.hint.eta_seconds
     if eta:
         return float(eta), "as submitted"
     seconds, basis = work_estimate(state, job)
@@ -665,23 +779,34 @@ def typical_seconds(state: dict[str, Any], job: dict[str, Any]) -> tuple[float |
     return statistics.median([seconds for _, seconds in history]), basis
 
 
-def run_order(state: dict[str, Any]) -> list[dict[str, Any]]:
+def run_order(state: QueueState) -> list[Job]:
     """Unfinished jobs in the order they will run: whatever holds the GPUs, then FIFO."""
     active = sorted(
-        (job for job in state["jobs"] if job["state"] in ACTIVE_STATES), key=lambda job: job["id"]
+        (job for job in state.jobs if job.state in ACTIVE_STATES), key=lambda job: job.id
     )
     return active + queued_in_order(state)
 
 
-def forecast(state: dict[str, Any], ref: datetime) -> dict[int, dict[str, Any]]:
+@dataclass(frozen=True)
+class Forecast:
+    """One unfinished job's predicted duration and finish time."""
+
+    seconds: float | None
+    finish: datetime | None
+    measured: bool
+    progress: str | None
+    basis: str
+
+
+def forecast(state: QueueState, ref: datetime) -> dict[int, Forecast]:
     """Predicted duration and finish time for each unfinished job, in run order."""
-    plan: dict[int, dict[str, Any]] = {}
+    plan: dict[int, Forecast] = {}
     cursor: datetime | None = ref
     for job in run_order(state):
         history, basis = typical_seconds(state, job)
         seconds, measured, progress = history, False, None
-        if job["state"] in ACTIVE_STATES:
-            started = parse_time(job["started_at"]) or ref
+        if job.state in ACTIVE_STATES:
+            started = parse_time(job.started_at) or ref
             elapsed = max((ref - started).total_seconds(), 0.0)
             reading = log_progress(job)
             progress = reading.label if reading else None
@@ -697,13 +822,7 @@ def forecast(state: dict[str, Any], ref: datetime) -> dict[int, dict[str, Any]]:
             cursor = cursor + timedelta(seconds=seconds)
         else:
             cursor = None
-        plan[job["id"]] = {
-            "seconds": seconds,
-            "finish": cursor,
-            "measured": measured,
-            "progress": progress,
-            "basis": "" if measured else basis,
-        }
+        plan[job.id] = Forecast(seconds, cursor, measured, progress, "" if measured else basis)
     return plan
 
 
@@ -728,31 +847,31 @@ ACTIVE_HEADER = (
 RECENT_HEADER = f"{'id':>4}  {'':>3}  {'state':<9} {'name':<28} {'by':<22} {'finished':<12} took"
 
 
-def format_active_row(job: dict[str, Any], slot: str, plan: dict[str, Any], ref: datetime) -> str:
-    mark = "" if plan["measured"] else "~"
-    finish = format_clock(plan["finish"], ref)
-    duration = format_duration(plan["seconds"])
-    if plan["finish"] is not None:
+def format_active_row(job: Job, slot: str, plan: Forecast, ref: datetime) -> str:
+    mark = "" if plan.measured else "~"
+    finish = format_clock(plan.finish, ref)
+    duration = format_duration(plan.seconds)
+    if plan.finish is not None:
         finish, duration = mark + finish, mark + duration
-    note = ", ".join(part for part in (plan["progress"], plan["basis"]) if part)
+    note = ", ".join(part for part in (plan.progress, plan.basis) if part)
     return (
-        f"{job['id']:>4}  {slot:>3}  {job['state']:<9} {job['name']:<28} "
-        f"{job['submitted_by']:<22} {finish:<12} {duration:<7} {note}".rstrip()
+        f"{job.id:>4}  {slot:>3}  {job.state:<9} {job.name:<28} "
+        f"{job.submitted_by:<22} {finish:<12} {duration:<7} {note}".rstrip()
     )
 
 
-def format_recent_row(job: dict[str, Any], ref: datetime) -> str:
-    started, finished = parse_time(job["started_at"]), parse_time(job["finished_at"])
+def format_recent_row(job: Job, ref: datetime) -> str:
+    started, finished = parse_time(job.started_at), parse_time(job.finished_at)
     took = (finished - started).total_seconds() if started and finished else None
-    when = format_clock(finished or parse_time(job["submitted_at"]), ref)
-    exit_code = "" if job["exit_code"] is None else f"  exit={job['exit_code']}"
+    when = format_clock(finished or parse_time(job.submitted_at), ref)
+    exit_code = "" if job.exit_code is None else f"  exit={job.exit_code}"
     return (
-        f"{job['id']:>4}  {'':>3}  {job['state']:<9} {job['name']:<28} "
-        f"{job['submitted_by']:<22} {when:<12} {format_duration(took)}{exit_code}"
+        f"{job.id:>4}  {'':>3}  {job.state:<9} {job.name:<28} "
+        f"{job.submitted_by:<22} {when:<12} {format_duration(took)}{exit_code}"
     )
 
 
-def print_machines(state: dict[str, Any]) -> None:
+def print_machines(state: QueueState) -> None:
     print(f"worker: {'alive' if worker_alive() else 'not running'}")
     busy = gpu_busy_processes(ignore_pids=set())
     if not busy:
@@ -761,29 +880,27 @@ def print_machines(state: dict[str, Any]) -> None:
         print(f"gpus:   busy - {line}" if index == 0 else f"{'':14}{line}")
 
 
-def print_queue(
-    ordered: list[dict[str, Any]], plan: dict[int, dict[str, Any]], ref: datetime
-) -> None:
+def print_queue(ordered: list[Job], plan: dict[int, Forecast], ref: datetime) -> None:
     """The unfinished jobs, top to bottom in the order the worker will run them."""
     if not ordered:
         print("queue is empty")
         return
-    last = plan[ordered[-1]["id"]]["finish"]
+    last = plan[ordered[-1].id].finish
     print(f"\nqueue ({len(ordered)} unfinished, empty by {format_clock(last, ref)}):")
     print(ACTIVE_HEADER)
     position = 0
     for job in ordered:
-        if job["state"] in ACTIVE_STATES:
+        if job.state in ACTIVE_STATES:
             slot = "now"
         else:
             position += 1
             slot = str(position)
-        print(format_active_row(job, slot, plan[job["id"]], ref))
-    if any(plan[job["id"]]["finish"] and not plan[job["id"]]["measured"] for job in ordered):
+        print(format_active_row(job, slot, plan[job.id], ref))
+    if any(plan[job.id].finish and not plan[job.id].measured for job in ordered):
         print("~ estimated from what past jobs took, not from this job's own progress")
 
 
-def print_finished(recent: list[dict[str, Any]], ref: datetime, everything: bool) -> None:
+def print_finished(recent: list[Job], ref: datetime, everything: bool) -> None:
     if not recent:
         return
     print(f"\nfinished ({'all' if everything else f'last {len(recent)}'}):")
@@ -797,7 +914,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     ref = datetime.now()
     ordered = run_order(state)
     plan = forecast(state, ref)
-    recent = [job for job in state["jobs"] if job["state"] in TERMINAL_STATES]
+    recent = [job for job in state.jobs if job.state in TERMINAL_STATES]
     if not args.all:
         recent = recent[-5:]
     if args.json:
@@ -806,8 +923,9 @@ def cmd_status(args: argparse.Namespace) -> int:
                 {
                     "worker_alive": worker_alive(),
                     "gpu_busy": gpu_busy_processes(ignore_pids=set()),
-                    "run_order": [job["id"] for job in ordered],
-                    "jobs": [job | json_forecast(plan[job["id"]]) for job in ordered] + recent,
+                    "run_order": [job.id for job in ordered],
+                    "jobs": [job.to_json() | json_forecast(plan[job.id]) for job in ordered]
+                    + [job.to_json() for job in recent],
                 },
                 indent=2,
             )
@@ -819,15 +937,15 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
-def json_forecast(plan: dict[str, Any]) -> dict[str, Any]:
+def json_forecast(plan: Forecast) -> JsonObject:
     return {
-        "estimated_seconds": None if plan["seconds"] is None else round(plan["seconds"]),
+        "estimated_seconds": None if plan.seconds is None else round(plan.seconds),
         "estimated_finish": None
-        if plan["finish"] is None
-        else plan["finish"].isoformat(timespec="seconds"),
-        "estimate_from_progress": plan["measured"],
-        "estimate_basis": plan["basis"],
-        "progress": plan["progress"],
+        if plan.finish is None
+        else plan.finish.isoformat(timespec="seconds"),
+        "estimate_from_progress": plan.measured,
+        "estimate_basis": plan.basis,
+        "progress": plan.progress,
     }
 
 
@@ -837,12 +955,12 @@ def cmd_cancel(args: argparse.Namespace) -> int:
         if job is None:
             print(f"no job {args.job_id}", file=sys.stderr)
             return 1
-        if job["state"] in TERMINAL_STATES:
-            print(f"job {args.job_id} already {job['state']}")
+        if job.state in TERMINAL_STATES:
+            print(f"job {args.job_id} already {job.state}")
             return 0
-        job["cancel_requested"] = True
-        if job["state"] == "queued":
-            job.update(state="cancelled", finished_at=now())
+        job.cancel_requested = True
+        if job.state == "queued":
+            job.state, job.finished_at = "cancelled", now()
             print(f"cancelled queued job {args.job_id}")
         else:
             print(f"asked worker to stop job {args.job_id}")
@@ -856,26 +974,25 @@ def cmd_wait(args: argparse.Namespace) -> int:
         if job is None:
             print(f"no job {args.job_id}", file=sys.stderr)
             return 1
-        if job["state"] in TERMINAL_STATES:
-            print(f"job {args.job_id} {job['state']} (exit {job['exit_code']})")
-            return 0 if job["state"] == "done" else 1
+        if job.state in TERMINAL_STATES:
+            print(f"job {args.job_id} {job.state} (exit {job.exit_code})")
+            return 0 if job.state == "done" else 1
         if deadline is not None and time.monotonic() > deadline:
-            print(f"job {args.job_id} still {job['state']}")
+            print(f"job {args.job_id} still {job.state}")
             return 2
         time.sleep(POLL_SECONDS)
 
 
-def running_job(state: dict[str, Any]) -> dict[str, Any] | None:
-    return next((job for job in state["jobs"] if job["state"] == "running"), None)
+def running_job(state: QueueState) -> Job | None:
+    return next((job for job in state.jobs if job.state == "running"), None)
 
 
-def latest_job_with_log(state: dict[str, Any]) -> dict[str, Any] | None:
+def latest_job_with_log(state: QueueState) -> Job | None:
     """Most recently started job that produced a log, running or not."""
-    started = [job for job in state["jobs"] if job.get("log") and job.get("started_at")]
+    started = [job for job in state.jobs if job.log and job.started_at]
     if not started:
         return None
-    latest: dict[str, Any] = max(started, key=lambda job: (job["started_at"], job["id"]))
-    return latest
+    return max(started, key=lambda job: (job.started_at or "", job.id))
 
 
 def tail_offset(path: Path, lines: int) -> int:
@@ -890,10 +1007,10 @@ def tail_offset(path: Path, lines: int) -> int:
     return idx + 1
 
 
-def follow_log(job: dict[str, Any], tail: int, pinned: bool) -> int:
+def follow_log(job: Job, tail: int, pinned: bool) -> int:
     """Stream a job's log until it ends, then roll onto whatever runs next."""
     current = job
-    handle: Any = None
+    handle: IO[bytes] | None = None
     try:
         while True:
             handle = _open_log(current, handle, tail)
@@ -901,21 +1018,21 @@ def follow_log(job: dict[str, Any], tail: int, pinned: bool) -> int:
             time.sleep(1.0)
 
             state = read_state()
-            fresh = find_job(state, current["id"]) or current
-            if fresh["state"] not in TERMINAL_STATES:
+            fresh = find_job(state, current.id) or current
+            if fresh.state not in TERMINAL_STATES:
                 current = fresh
                 continue
 
             _drain(handle)
             print(
-                f"\njob {fresh['id']} {fresh['state']} (exit {fresh['exit_code']})",
+                f"\njob {fresh.id} {fresh.state} (exit {fresh.exit_code})",
                 file=sys.stderr,
             )
             if pinned:
-                return 0 if fresh["state"] == "done" else 1
+                return 0 if fresh.state == "done" else 1
 
             nxt = running_job(state)
-            if nxt is None or nxt["id"] == current["id"]:
+            if nxt is None or nxt.id == current.id:
                 continue
             if handle is not None:
                 handle.close()
@@ -929,20 +1046,20 @@ def follow_log(job: dict[str, Any], tail: int, pinned: bool) -> int:
             handle.close()
 
 
-def _open_log(job: dict[str, Any], handle: Any, tail: int) -> Any:
+def _open_log(job: Job, handle: IO[bytes] | None, tail: int) -> IO[bytes] | None:
     """Open the job's log once it exists, seeked `tail` lines back. Idempotent."""
-    if handle is not None or not job["log"]:
+    if handle is not None or not job.log:
         return handle
-    path = Path(job["log"])
+    path = Path(job.log)
     if not path.exists():
         return None
-    print(f"==> {path} (job {job['id']} {job['name']})", file=sys.stderr)
+    print(f"==> {path} (job {job.id} {job.name})", file=sys.stderr)
     opened = path.open("rb")
     opened.seek(tail_offset(path, tail))
     return opened
 
 
-def _drain(handle: Any) -> None:
+def _drain(handle: IO[bytes] | None) -> None:
     """Copy everything written since the last read straight to stdout."""
     if handle is None:
         return
@@ -961,22 +1078,25 @@ def cmd_logs(args: argparse.Namespace) -> int:
             return 1
     else:
         job = find_job(state, args.job_id)
-        if job is None or not job["log"]:
+        if job is None or not job.log:
             print(f"no log for job {args.job_id}", file=sys.stderr)
             return 1
 
     if args.follow:
         return follow_log(job, args.tail, pinned=args.job_id is not None)
 
-    print(job["log"], file=sys.stderr)
-    lines = Path(job["log"]).read_text().splitlines()
+    if job.log is None:
+        print("no job has produced a log yet", file=sys.stderr)
+        return 1
+    print(job.log, file=sys.stderr)
+    lines = Path(job.log).read_text().splitlines()
     print("\n".join(lines[-args.tail :]))
     return 0
 
 
 def cmd_stop(_: argparse.Namespace) -> int:
     with locked_state() as state:
-        state["worker_stop"] = True
+        state.worker_stop = True
     print("worker will exit after the running job finishes")
     return 0
 

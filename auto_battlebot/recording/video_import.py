@@ -7,7 +7,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Iterator
 
 import foxglove.messages as fg
 
@@ -127,7 +127,9 @@ def iter_access_units(
         raise RuntimeError(f"ffmpeg failed with exit code {process.returncode} for {video}")
 
 
-def camera_calibration(width: int, height: int, focal_px: float, stamp_ns: int) -> Any:
+def camera_calibration(
+    width: int, height: int, focal_px: float, stamp_ns: int
+) -> fg.CameraCalibration:
     """A pinhole model with no distortion for footage with an unmeasured lens."""
     k = [focal_px, 0.0, width / 2.0, 0.0, focal_px, height / 2.0, 0.0, 0.0, 1.0]
     return fg.CameraCalibration(

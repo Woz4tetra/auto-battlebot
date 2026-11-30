@@ -30,7 +30,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import TypeVar
 
 import bpy
 import cv2
@@ -57,12 +57,13 @@ from synthgen.cage import (  # noqa: E402
 )
 from synthgen.cage_scene import HouseBot  # noqa: E402
 from synthgen.cage_spec import (  # noqa: E402
+    CageSceneSpec,
     all_tubes,
     load_cage_spec,
     pit_rects,
     spec_to_dict,
 )
-from synthgen.configuration import load_render_config  # noqa: E402
+from synthgen.configuration import RenderConfig, load_render_config  # noqa: E402
 from synthgen.constants import BACKGROUND_CATEGORY_ID  # noqa: E402
 from synthgen.distractors import DistractorPoolManager, place_scene_distractors  # noqa: E402
 from synthgen.materials import load_cc_materials  # noqa: E402
@@ -140,13 +141,16 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+_Placed = TypeVar("_Placed")
+
+
 def load_k(path: Path) -> tuple[np.ndarray, int, int]:
     data = json.loads(path.read_text())
     k = np.array([[data["fx"], 0.0, data["cx"]], [0.0, data["fy"], data["cy"]], [0.0, 0.0, 1.0]])
     return k, int(data["width"]), int(data["height"])
 
 
-def jitter_tubes(tubes: list[Any], base: list[float], fraction: float) -> None:
+def jitter_tubes(tubes: list[bproc.types.MeshObject], base: list[float], fraction: float) -> None:
     for tube, strength in zip(tubes, base):
         node = tube.get_materials()[0].get_the_one_node_with_type("BsdfPrincipled")
         node.inputs["Emission Strength"].default_value = strength * random.uniform(
@@ -181,14 +185,16 @@ def _house_bot_record() -> HouseBot | None:
     return HouseBot(parent, *keypoints)
 
 
-def _keepouts(spec: Any, margin: float) -> list[tuple[float, float, float, float]]:
+def _keepouts(spec: CageSceneSpec, margin: float) -> list[tuple[float, float, float, float]]:
     """Pit openings grown by `margin`: nothing may be placed standing over a hole."""
     return [
         (x0 - margin, x1 + margin, y0 - margin, y1 + margin) for x0, x1, y0, y1 in pit_rects(spec)
     ]
 
 
-def _over_a_pit(parents: list[Any], keepouts: list[tuple[float, float, float, float]]) -> bool:
+def _over_a_pit(
+    parents: list[bpy.types.Object], keepouts: list[tuple[float, float, float, float]]
+) -> bool:
     return any(
         x0 < float(parent.location.x) < x1 and y0 < float(parent.location.y) < y1
         for parent in parents
@@ -197,10 +203,10 @@ def _over_a_pit(parents: list[Any], keepouts: list[tuple[float, float, float, fl
 
 
 def _place_clear_of_pits(
-    place: Callable[[], Any],
-    parents_of: Callable[[Any], list[Any]],
+    place: Callable[[], _Placed],
+    parents_of: Callable[[_Placed], list[bpy.types.Object]],
     keepouts: list[tuple[float, float, float, float]],
-) -> Any:
+) -> _Placed:
     """Redraw a placement until nothing stands over a hole, then take what it gave."""
     placed = place()
     for _ in range(PIT_PLACEMENT_REDRAWS - 1):
@@ -210,7 +216,7 @@ def _place_clear_of_pits(
     return placed
 
 
-def build_config(args: argparse.Namespace, width: int, height: int) -> Any:
+def build_config(args: argparse.Namespace, width: int, height: int) -> RenderConfig:
     """The generic render config, narrowed to this camera, output dir and robot set."""
     cfg = load_render_config(args.config)
     robots_cfg = tuple(r for r in cfg.robots if r.name in args.robots)
@@ -237,7 +243,7 @@ def build_config(args: argparse.Namespace, width: int, height: int) -> Any:
     )
 
 
-def configure_renderer(spec: Any, samples: int) -> None:
+def configure_renderer(spec: CageSceneSpec, samples: int) -> None:
     bproc.renderer.set_output_format(file_format="PNG", view_transform="Standard")
     bproc.renderer.set_max_amount_of_samples(samples)
     bproc.renderer.set_denoiser(
@@ -300,9 +306,8 @@ def main() -> None:
     tubes = [light for light in lights if not hasattr(light, "set_color")]
     house_bot = _house_bot_record()
     _enable_segmentation()
-    exposure_note: dict[str, Any] = {}
-    if args.auto_exposure is not None:
-        exposure_note = solve_exposure(
+    exposure_note = (
+        solve_exposure(
             spec,
             pose_paths,
             lights,
@@ -313,6 +318,9 @@ def main() -> None:
             args.samples,
             args.auto_exposure,
         )
+        if args.auto_exposure is not None
+        else {}
+    )
     base_strengths = [
         float(
             t.get_materials()[0]
