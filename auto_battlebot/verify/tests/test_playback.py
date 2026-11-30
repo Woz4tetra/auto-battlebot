@@ -174,16 +174,9 @@ def test_two_writes_of_one_clip_hash_identical_and_a_command_change_does_not(
 
 
 def digest(hashes: dict[str, str], **metrics: float) -> playback.Digest:
-    base = {name: 0.5 for name in playback.CROSS_CLASS_TOLERANCE}
+    base = {name: 0.5 for name in playback.METRIC_TOLERANCE}
     base.update(metrics)
     return playback.Digest(hashes=hashes, metrics=base, red_checks=[])
-
-
-def baselines_with(machine: str, clip: str, got: playback.Digest) -> playback.Baselines:
-    baselines = playback.Baselines()
-    baselines.machine(machine).lockstep[clip] = got.lockstep_baseline()
-    baselines.machine(machine).lockstep[clip].series = None
-    return baselines
 
 
 DEPTH_TOPIC = "/robot_markers"
@@ -201,16 +194,14 @@ def tracked(hashes: dict[str, str], x: float = 1.0, angular: float = 0.2) -> pla
     return got
 
 
-def baselines_with_series(got: playback.Digest) -> playback.Baselines:
-    baselines = playback.Baselines()
-    baselines.machine("m").lockstep["clip"] = got.lockstep_baseline()
-    return baselines
+def reference(got: playback.Digest) -> playback.LockstepReference:
+    return got.lockstep_reference()
 
 
 def test_depth_driven_topics_pass_within_one_millimetre() -> None:
-    baselines = baselines_with_series(tracked({"/a": "1", DEPTH_TOPIC: "1"}))
-    problems, notes = playback.compare_lockstep(
-        "clip", tracked({"/a": "1", DEPTH_TOPIC: "2"}, x=1.000004), baselines, "m"
+    stored = reference(tracked({"/a": "1", DEPTH_TOPIC: "1"}))
+    problems, notes = playback.match_lockstep(
+        "clip", stored, tracked({"/a": "1", DEPTH_TOPIC: "2"}, x=1.000004)
     )
     assert problems == []
     assert notes == [
@@ -219,65 +210,37 @@ def test_depth_driven_topics_pass_within_one_millimetre() -> None:
 
 
 def test_depth_driven_topics_fail_past_tolerance_or_without_a_series() -> None:
-    stored = tracked({"/a": "1", DEPTH_TOPIC: "1"})
-    baselines = baselines_with_series(stored)
-    moved, _ = playback.compare_lockstep(
-        "clip", tracked({"/a": "1", DEPTH_TOPIC: "2"}, x=1.002), baselines, "m"
+    stored = reference(tracked({"/a": "1", DEPTH_TOPIC: "1"}))
+    moved, _ = playback.match_lockstep(
+        "clip", stored, tracked({"/a": "1", DEPTH_TOPIC: "2"}, x=1.002)
     )
     assert moved[0] == "clip: frame 0 our_robot_1 moved 2.000 mm"
-    steered, _ = playback.compare_lockstep(
-        "clip", tracked({"/a": "1", DEPTH_TOPIC: "2"}, angular=0.21), baselines, "m"
+    steered, _ = playback.match_lockstep(
+        "clip", stored, tracked({"/a": "1", DEPTH_TOPIC: "2"}, angular=0.21)
     )
     assert steered[0] == (
         "clip: command 0 off by 0.010000 (linear 0.1 -> 0.1, angular 0.2 -> 0.21)"
     )
-    bare, _ = playback.compare_lockstep(
-        "clip", tracked({"/a": "1", DEPTH_TOPIC: "2"}), baselines_with("m", "clip", stored), "m"
-    )
-    assert bare[0] == "clip: 1 topics differ and the baseline has no series"
+    bare = reference(tracked({"/a": "1", DEPTH_TOPIC: "1"}))
+    bare.series = None
+    unmatched, _ = playback.match_lockstep("clip", bare, tracked({"/a": "1", DEPTH_TOPIC: "2"}))
+    assert unmatched[0] == "clip: 1 topics differ and the reference has no series"
 
 
 def test_an_upstream_topic_change_fails_even_with_a_matching_series() -> None:
-    baselines = baselines_with_series(tracked({"/a": "1", DEPTH_TOPIC: "1"}))
-    problems, _ = playback.compare_lockstep(
-        "clip", tracked({"/a": "2", DEPTH_TOPIC: "2"}), baselines, "m"
-    )
+    stored = reference(tracked({"/a": "1", DEPTH_TOPIC: "1"}))
+    problems, _ = playback.match_lockstep("clip", stored, tracked({"/a": "2", DEPTH_TOPIC: "2"}))
     assert problems[0] == f"clip: 2 topics differ: /a, {DEPTH_TOPIC}"
+    problems, _ = playback.match_lockstep("clip", stored, tracked({DEPTH_TOPIC: "1"}))
+    assert problems[0] == "clip: 1 topics differ: /a"
 
 
-def test_baselines_keep_series_in_a_compact_file_per_machine_class(tmp_path: Path) -> None:
-    got = tracked({"/a": "1"})
-    baselines = baselines_with_series(got)
-    playback.save_baselines(baselines, tmp_path / "b.json", tmp_path / "series")
-    assert "series" not in json.loads((tmp_path / "b.json").read_text())["lockstep"]["m"]["clip"]
-    assert (tmp_path / "series" / "m.json").read_text().count("\n") == 1
-    loaded = playback.load_baselines(tmp_path / "b.json", tmp_path / "series")
-    assert loaded == baselines
-
-
-def test_compare_lockstep_fails_on_any_hash_change_on_the_same_machine_class() -> None:
-    stored = digest({"/a": "1", "/b": "2"})
-    baselines = baselines_with("m", "clip", stored)
-    assert playback.compare_lockstep("clip", stored, baselines, "m") == ([], [])
-    problems, _ = playback.compare_lockstep(
-        "clip", digest({"/a": "1", "/b": "3"}, moving_fraction=0.5), baselines, "m"
-    )
-    assert problems == ["clip: 1 topics differ: /b"]
-    problems, _ = playback.compare_lockstep("clip", digest({"/a": "1"}), baselines, "m")
-    assert problems == ["clip: 1 topics differ: /b"]
-
-
-def test_compare_lockstep_falls_back_to_metric_tolerance_on_another_machine_class() -> None:
-    baselines = baselines_with("x86", "clip", digest({"/a": "1"}))
-    near = digest({"/a": "other"}, opponent_coverage=0.53)
-    problems, notes = playback.compare_lockstep("clip", near, baselines, "jetson")
-    assert problems == []
-    assert notes == ["clip: no jetson baseline; metrics checked against x86"]
-    far = digest({"/a": "other"}, opponent_coverage=0.4)
-    problems, _ = playback.compare_lockstep("clip", far, baselines, "jetson")
-    assert len(problems) == 1 and problems[0].startswith("clip: opponent_coverage")
-    problems, _ = playback.compare_lockstep("unknown", far, baselines, "jetson")
-    assert problems == ["unknown: no lockstep baseline for any machine class"]
+def test_baselines_hold_only_the_realtime_tier(tmp_path: Path) -> None:
+    baselines = playback.Baselines()
+    baselines.machine("m")["clip"] = playback.realtime_bounds([realtime_digest(20.0, 0.1)])
+    playback.save_baselines(baselines, tmp_path / "b.json")
+    assert list(json.loads((tmp_path / "b.json").read_text())) == ["realtime"]
+    assert playback.load_baselines(tmp_path / "b.json") == baselines
 
 
 def realtime_digest(latency: float, drop: float, red: list[str] | None = None) -> playback.Digest:
@@ -296,7 +259,7 @@ def test_realtime_bounds_fail_only_above_the_aa_spread_plus_a_floor() -> None:
         "frame_drop_rate": playback.Bounds(0.0, 0.01),
     }
     baselines = playback.Baselines()
-    baselines.machine("m").realtime["clip"] = bounds
+    baselines.machine("m")["clip"] = bounds
     assert playback.compare_realtime("clip", realtime_digest(39.9, 0.03), baselines, "m") == []
     assert (
         playback.compare_realtime("clip", realtime_digest(1.0, 0.0, ["imu_link"]), baselines, "m")
@@ -323,38 +286,15 @@ def fake_runs(monkeypatch: pytest.MonkeyPatch, results: list[playback.Digest]) -
     calls: list[Path] = []
     queue = list(results)
 
-    def run_clip(c: playback.Clip, tier: str, out_dir: Path) -> Path:
+    def run_clip(
+        c: playback.Clip, tier: str, out_dir: Path, app_root: Path = playback.REPO_ROOT
+    ) -> Path:
         calls.append(out_dir)
         return out_dir
 
     monkeypatch.setattr(playback, "run_clip", run_clip)
     monkeypatch.setattr(playback, "digest_mcap", lambda path, tier: queue.pop(0))
     return calls
-
-
-def test_lockstep_rerun_passes_only_when_the_rerun_matches(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    good = digest({"/a": "1"})
-    bad = digest({"/a": "2"})
-    baselines = baselines_with("m", "clip", good)
-
-    calls = fake_runs(monkeypatch, [good])
-    _, problems, notes = playback.lockstep_with_retry(clip(), tmp_path, baselines, "m")
-    assert (problems, notes, len(calls)) == ([], [], 1)
-
-    calls = fake_runs(monkeypatch, [bad, good])
-    _, problems, notes = playback.lockstep_with_retry(clip(), tmp_path, baselines, "m")
-    assert problems == [] and len(calls) == 2
-    assert notes[0].startswith("clip: first run differed and the rerun matched")
-
-    calls = fake_runs(monkeypatch, [bad, bad])
-    _, problems, _ = playback.lockstep_with_retry(clip(), tmp_path, baselines, "m")
-    assert problems[-1] == "clip: the rerun differs too" and len(calls) == 2
-
-    calls = fake_runs(monkeypatch, [bad])
-    _, problems, _ = playback.lockstep_with_retry(clip(), tmp_path, baselines, "other")
-    assert len(calls) == 1
 
 
 def test_clip_profile_extends_the_tier_profile_and_limits_frames(tmp_path: Path) -> None:
@@ -390,16 +330,16 @@ def test_load_clips_takes_start_frames_from_the_catalog(tmp_path: Path) -> None:
         playback.load_clips(clips_file, catalog)
 
 
-def test_every_committed_clip_resolves_and_has_a_lockstep_baseline() -> None:
+def test_every_committed_clip_resolves_and_has_a_realtime_baseline() -> None:
     clips = playback.load_clips()
     assert len(clips) >= 3
     for c in clips:
         assert (playback.REPO_ROOT / "config" / f"{c.profile('lockstep')}.toml").exists()
         assert (playback.REPO_ROOT / "config" / f"{c.profile('realtime')}.toml").exists()
     stored = playback.load_baselines().machines
-    assert any(own.lockstep for own in stored.values()), "no lockstep baseline recorded"
+    assert stored, "no realtime baseline recorded"
     for machine, own in stored.items():
-        assert sorted(own.lockstep) == sorted(c.name for c in clips), machine
+        assert sorted(own) == sorted(c.name for c in clips), machine
 
 
 def test_prune_keeps_the_newest_runs(tmp_path: Path) -> None:
@@ -427,23 +367,33 @@ def test_verify_cli_adds_playback_groups(tmp_path: Path) -> None:
     ]
 
 
-def test_lockstep_baseline_accepts_depth_noise_and_stores_the_series(
+def test_baseline_records_realtime_bounds_over_the_aa_runs(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    fake_runs(
-        monkeypatch,
-        [tracked({"/a": "1", DEPTH_TOPIC: "1"}), tracked({"/a": "1", DEPTH_TOPIC: "2"}, x=1.00001)],
-    )
+    calls = fake_runs(monkeypatch, [realtime_digest(20.0, 0.1), realtime_digest(22.0, 0.3)])
     saved: list[playback.Baselines] = []
     monkeypatch.setattr(playback, "machine_class", lambda: "m")
     monkeypatch.setattr(playback, "selected_clips", lambda names: [clip()])
     monkeypatch.setattr(playback, "new_run_dir", lambda tier: tmp_path)
     monkeypatch.setattr(playback, "load_baselines", playback.Baselines)
     monkeypatch.setattr(playback, "save_baselines", saved.append)
-    assert playback.record_baseline("lockstep") == 0
-    stored = saved[0].lockstep("m", "clip")
-    assert stored is not None and stored.series is not None
-    assert stored.hashes[DEPTH_TOPIC] == "1"
-    assert stored.series.robots[0] == playback.RobotFrame(
-        {"our_robot_1": playback.Position(1.0, 0.5)}
-    )
+    assert playback.record_baseline(runs=2) == 0
+    assert len(calls) == 2
+    stored = saved[0].realtime("m", "clip")
+    assert stored is not None and stored.runs == 2
+    assert stored.metrics["frame_drop_rate"] == playback.Bounds(0.1, 0.3)
+
+
+def test_lockstep_check_defaults_to_the_local_reference(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    good = tracked({"/a": "1"})
+    fake_runs(monkeypatch, [good, good])
+    local = tmp_path / "playback_last"
+    monkeypatch.setattr(playback, "LOCAL_REFERENCE_DIR", local)
+    monkeypatch.setattr(playback, "machine_class", lambda: "m")
+    monkeypatch.setattr(playback, "selected_clips", lambda names: [clip()])
+    monkeypatch.setattr(playback, "new_run_dir", lambda tier: tmp_path)
+    monkeypatch.setattr(playback.metrics_report, "current_sha", lambda root=None: "abc12345")
+    assert playback.check("lockstep") == 0
+    assert [n.sha for n in playback.load_nightlies(local / "m.json")] == ["abc12345"]

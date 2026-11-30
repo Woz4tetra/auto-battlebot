@@ -132,14 +132,14 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
   engine the clip profiles name on a cache miss and symlinks the name the config expects to the
   cached engine. Engines are never copied between boxes. `ci_engines list --tag aarch64_sm87`
   prints the mapping.
-- Committed playback baselines live in `auto_battlebot/verify/playback_baselines.json`, one entry per
+- The real-time A/A bounds live in `auto_battlebot/verify/playback_baselines.json`, one entry per
   machine class (`python -m auto_battlebot.verify.playback machine`). Record them on the box that
-  runs them, in a `ci` checkout of the commit, with the runner stopped so no job moves the
-  real-time bounds. The nightly reads only the `realtime` tier from it:
+  runs them, in a `ci` checkout of the commit, with the runner stopped so no job moves them (20
+  runs per clip, about 75 min on compute-1):
   ```bash
-  venv/bin/python -m auto_battlebot.verify.playback baseline --tier lockstep
-  venv/bin/python -m auto_battlebot.verify.playback baseline --tier realtime
+  venv/bin/python -m auto_battlebot.verify.playback baseline
   ```
+  The lockstep tier has no committed baseline; it gates on `~/ci-data/playback_last/`.
 
 ## Runner isolation
 
