@@ -77,15 +77,6 @@ class Forgejo:
         return api.Client(Forge(self.url, "beb/auto-battlebot", "secret"), timeout=5)
 
 
-@pytest.fixture(autouse=True)
-def no_field_marker(
-    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
-) -> Path:
-    marker = tmp_path_factory.mktemp("home") / ".auto-battlebot-field-mode"
-    monkeypatch.setattr(field, "MARKER", marker)
-    return marker
-
-
 @pytest.fixture
 def stub() -> Iterator[Forgejo]:
     server = Forgejo()
@@ -632,16 +623,6 @@ def test_branch_new_field_branches_without_a_request_or_fetch(
     stored = run_git(root, "config", "branch.field/hotfix.description")
     assert stored.startswith("## Problem\n\nThe thing is broken.")
     assert capsys.readouterr().out.splitlines()[0] == "field/hotfix"
-
-
-def test_the_field_marker_turns_on_field_branches(
-    stub: Forgejo, tmp_path: Path, no_field_marker: Path
-) -> None:
-    root = remote_repo(tmp_path)
-    no_field_marker.touch()
-    pulls.cmd_branch_new(stub.client(), cli.parser().parse_args(field_args(root)), NOW)
-    assert stub.posts == []
-    assert run_git(root, "branch", "--show-current") == "field/hotfix"
 
 
 def test_promote_opens_the_stored_ticket_and_numbers_the_branch(

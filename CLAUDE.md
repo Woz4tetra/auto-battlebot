@@ -37,7 +37,6 @@ reach `main` only through a Forgejo PR, one PR per independent change.
 
 - Start work with `forge branch new --field <slug> --problem ... --criterion ...`. It makes
   `field/<slug>` off the last-fetched `origin/main` with no network call and stores the ticket.
-  `touch ~/.auto-battlebot-field-mode` makes every `branch new` do this.
 - Run `scripts/lint` and `scripts/verify` in place of CI. Skip the `ci.status --wait` step.
 - Push to GitHub only when the user asks: `forge branch push-github`.
 - Once Forgejo is back: `forge branch promote` opens the stored issue and renames the branch to

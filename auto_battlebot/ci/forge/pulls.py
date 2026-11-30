@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from auto_battlebot.ci.field import FIELD_PREFIX, field_mode_on
+from auto_battlebot.ci.field import FIELD_PREFIX
 from auto_battlebot.ci.forge.api import (
     Client,
     ForgeError,
@@ -164,7 +164,7 @@ def cmd_branch_new(client: Client, args: argparse.Namespace, now: datetime) -> i
     if not SLUG.fullmatch(args.slug):
         raise ForgeError(f"slug must be lowercase words joined by dashes: {args.slug!r}")
     ticket = Ticket(args.problem, args.criterion)
-    if args.field or field_mode_on():
+    if args.field:
         branch = FIELD_PREFIX + args.slug
         create_branch(args.root, branch, field_start(args.root), args.worktree)
         git_out(args.root, "config", f"branch.{branch}.description", ticket.body())
