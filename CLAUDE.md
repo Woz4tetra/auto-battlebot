@@ -42,6 +42,8 @@ Configs `extends` `config/_common.toml`; replay profiles and `recordings.toml` a
   `TomlTable` from `auto_battlebot.json_types` and narrow it with its `as_*` helpers. Give an
   untyped library object a `Protocol` with only the members the code calls, and a pass-through
   value a TypeVar.
+- `# noqa: OBJ001` exempts one line from the `object` ban. Use it only where a typeshed signature
+  forces `object` on an override (`Enum._missing_`). The check fails on a tag that excuses nothing.
 
 ## Architecture
 

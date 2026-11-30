@@ -2,12 +2,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import TypeVar
 
 from auto_battlebot.mujoco_sim.firmware import FlipSwitch
 from auto_battlebot.rl.envs.trained_opponent import TRAINED_BEHAVIOURS
-
-_Raw = TypeVar("_Raw")
 
 
 @dataclass
@@ -52,7 +49,7 @@ class PlantType(str, Enum):
     MUJOCO = "mujoco"
 
     @classmethod
-    def _missing_(cls, value: _Raw) -> PlantType:
+    def _missing_(cls, value: object) -> PlantType:  # noqa: OBJ001
         raise ValueError(f"unknown plant {value!r}; valid: {', '.join(m.value for m in cls)}")
 
 

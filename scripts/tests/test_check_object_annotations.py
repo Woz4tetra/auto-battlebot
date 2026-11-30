@@ -52,6 +52,53 @@ def test_ignores_object_outside_types(source: str) -> None:
     assert lines_flagged(source) == []
 
 
+def messages(source: str) -> list[str]:
+    return [violation.message for violation in checker.check_source(source, Path("t.py"))]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "def f(x: object) -> None: ...  # noqa: OBJ001\n",
+        "def f(x: object) -> None: ...  # noqa:OBJ001\n",
+        "def f(x: object) -> None: ...  # noqa: E501, OBJ001\n",
+        "def f(\n    x: object,  # noqa: OBJ001\n) -> None: ...\n",
+    ],
+)
+def test_noqa_tag_excuses_its_line(source: str) -> None:
+    assert lines_flagged(source) == []
+
+
+def test_noqa_tag_excuses_only_its_own_line() -> None:
+    source = "def f(\n    x: object,  # noqa: OBJ001\n    y: object,\n) -> None: ...\n"
+    assert lines_flagged(source) == [3]
+    assert messages(source) == [checker.MESSAGE]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "def f(x: int) -> None: ...  # noqa: OBJ001\n",
+        "SENTINEL = object()  # noqa: OBJ001\n",
+        "x = 1  # noqa: E501, OBJ001\n",
+    ],
+)
+def test_stale_noqa_tag_fails(source: str) -> None:
+    assert messages(source) == [checker.STALE_MESSAGE]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "x = 1  # noqa: E501\n",
+        "x = 'not a tag # noqa: OBJ001'\n",
+        "def f(x: object) -> None: ...  # noqa: OBJ0011\n",
+    ],
+)
+def test_other_text_is_not_an_object_tag(source: str) -> None:
+    assert checker.STALE_MESSAGE not in messages(source)
+
+
 def test_main_reports_and_skips_build_dirs(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

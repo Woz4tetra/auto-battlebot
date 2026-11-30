@@ -81,6 +81,7 @@ lint.ignore = [
   "E402",
   "Q003",
 ]
+lint.external = ["OBJ"]
 lint.unfixable = [
   "F401",
   "F841",

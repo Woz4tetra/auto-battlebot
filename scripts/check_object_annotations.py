@@ -5,16 +5,22 @@ from __future__ import annotations
 
 import argparse
 import ast
+import io
+import re
 import sys
+import tokenize
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
 SKIP_DIRS = {".git", "venv", ".venv", "__pycache__", "build", "build-test", "dist", "data"}
+CODE = "OBJ001"
+NOQA_RE = re.compile(r"#\s*noqa:\s*(?P<codes>[A-Z]+\d+(?:\s*,\s*[A-Z]+\d+)*)")
 MESSAGE = (
-    "`object` used as a type. Give structured data a dataclass, an untyped library object a "
-    "Protocol, parsed JSON/TOML a json_types alias, and a pass-through value a TypeVar."
+    f"{CODE} `object` used as a type. Give structured data a dataclass, an untyped library "
+    "object a Protocol, parsed JSON/TOML a json_types alias, and a pass-through value a TypeVar."
 )
+STALE_MESSAGE = f"{CODE} unused `# noqa: {CODE}`: no `object` type on this line"
 
 
 @dataclass(frozen=True)
@@ -22,9 +28,10 @@ class Violation:
     path: Path
     line: int
     col: int
+    message: str = MESSAGE
 
     def __str__(self) -> str:
-        return f"{self.path}:{self.line}:{self.col + 1}: {MESSAGE}"
+        return f"{self.path}:{self.line}:{self.col + 1}: {self.message}"
 
 
 def _object_names(node: ast.expr, offset: tuple[int, int] | None) -> Iterator[tuple[int, int]]:
@@ -76,11 +83,30 @@ def _type_expressions(tree: ast.Module) -> Iterator[ast.expr]:
             yield from (kw.value for kw in node.keywords if kw.arg == "bound")
 
 
+def _noqa_lines(source: str) -> dict[int, int]:
+    tagged: dict[int, int] = {}
+    for token in tokenize.generate_tokens(io.StringIO(source).readline):
+        if token.type != tokenize.COMMENT:
+            continue
+        match = NOQA_RE.search(token.string)
+        if match and CODE in re.split(r"\s*,\s*", match["codes"]):
+            tagged[token.start[0]] = token.start[1]
+    return tagged
+
+
 def check_source(source: str, path: Path) -> list[Violation]:
-    """Every place ``source`` uses ``object`` as a type."""
+    """Every untagged ``object`` type in ``source``, and every tag that excuses nothing."""
     tree = ast.parse(source, filename=str(path))
     found = {position for expr in _type_expressions(tree) for position in _object_names(expr, None)}
-    return [Violation(path, line, col) for line, col in sorted(found)]
+    tagged = _noqa_lines(source)
+    used = {line for line, _ in found}
+    violations = [Violation(path, line, col) for line, col in found if line not in tagged]
+    violations += [
+        Violation(path, line, col, STALE_MESSAGE)
+        for line, col in tagged.items()
+        if line not in used
+    ]
+    return sorted(violations, key=lambda v: (v.line, v.col))
 
 
 def python_files(paths: list[Path]) -> Iterator[Path]:
