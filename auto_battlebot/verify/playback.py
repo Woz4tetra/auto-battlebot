@@ -1,4 +1,4 @@
-"""Playback regression tiers: lockstep clips hashed against a baseline, real-time clips scored."""
+"""Playback regression tiers: lockstep clips gated on past runs, real-time clips on A/A bounds."""
 
 from __future__ import annotations
 
@@ -26,7 +26,6 @@ from auto_battlebot.verify import compare_comment, metrics_report
 
 CLIPS_FILE = Path(__file__).with_name("playback_clips.toml")
 BASELINE_FILE = Path(__file__).with_name("playback_baselines.json")
-SERIES_DIR = Path(__file__).with_name("playback_series")
 RUNS_DIR = REPO_ROOT / "data" / "verify" / "playback"
 BINARY = REPO_ROOT / "build" / "auto_battlebot"
 TIERS = ("lockstep", "realtime")
@@ -36,6 +35,7 @@ RUNS_KEPT = 5
 CLIP_TIMEOUT_S = 900.0
 AA_RUNS = 20
 NIGHTLY_REFERENCE_DIR = Path.home() / "ci-data" / "playback_last"
+LOCAL_REFERENCE_DIR = REPO_ROOT / "data" / "verify" / "playback_last"
 SEVEN_BACK = 7
 
 WALL_TIME_TOPICS = frozenset({"/log", "/diagnostics/health", "/diagnostics/foxglove_publisher"})
@@ -64,7 +64,7 @@ MOVING_THRESHOLD = 0.05
 RED_LEVEL = 2
 LIVENESS_IGNORED = {"lockstep": frozenset({"relay_publish_link"}), "realtime": frozenset()}
 
-CROSS_CLASS_TOLERANCE = {
+METRIC_TOLERANCE = {
     "opponent_coverage": 0.05,
     "our_coverage": 0.05,
     "opponent_jumps_per_min": 2.0,
@@ -352,7 +352,7 @@ class Series:
 
 
 @dataclass
-class LockstepBaseline:
+class LockstepReference:
     """A clip's exact topic hashes, metrics, red checks, and the series depth topics match on."""
 
     hashes: dict[str, str]
@@ -364,7 +364,7 @@ class LockstepBaseline:
         return {"hashes": self.hashes, "metrics": self.metrics, "red_checks": self.red_checks}
 
     @classmethod
-    def from_json(cls, data: dict[str, Any], series: Series | None) -> LockstepBaseline:
+    def from_json(cls, data: dict[str, Any], series: Series | None) -> LockstepReference:
         return cls(data["hashes"], data["metrics"], data["red_checks"], series)
 
 
@@ -398,34 +398,16 @@ class RealtimeBaseline:
 
 
 @dataclass
-class MachineBaselines:
-    """One machine class's baselines, by clip name."""
-
-    lockstep: dict[str, LockstepBaseline] = field(default_factory=dict)
-    realtime: dict[str, RealtimeBaseline] = field(default_factory=dict)
-
-
-@dataclass
 class Baselines:
-    """Every stored baseline, by machine class."""
+    """Every committed real-time baseline, by machine class and then clip name."""
 
-    machines: dict[str, MachineBaselines] = field(default_factory=dict)
+    machines: dict[str, dict[str, RealtimeBaseline]] = field(default_factory=dict)
 
-    def machine(self, name: str) -> MachineBaselines:
-        return self.machines.setdefault(name, MachineBaselines())
-
-    def lockstep(self, machine: str, clip: str) -> LockstepBaseline | None:
-        own = self.machines.get(machine)
-        return own.lockstep.get(clip) if own else None
+    def machine(self, name: str) -> dict[str, RealtimeBaseline]:
+        return self.machines.setdefault(name, {})
 
     def realtime(self, machine: str, clip: str) -> RealtimeBaseline | None:
-        own = self.machines.get(machine)
-        return own.realtime.get(clip) if own else None
-
-    def lockstep_by_machine(self, clip: str) -> dict[str, LockstepBaseline]:
-        return {
-            name: own.lockstep[clip] for name, own in self.machines.items() if clip in own.lockstep
-        }
+        return self.machines.get(machine, {}).get(clip)
 
 
 @dataclass
@@ -437,11 +419,11 @@ class Digest:
     red_checks: list[str]
     series: Series = field(default_factory=Series)
 
-    def lockstep_baseline(self) -> LockstepBaseline:
-        return LockstepBaseline(self.hashes, self.metrics, self.red_checks, self.series)
+    def lockstep_reference(self) -> LockstepReference:
+        return LockstepReference(self.hashes, self.metrics, self.red_checks, self.series)
 
     def to_json(self) -> dict[str, Any]:
-        return {**self.lockstep_baseline().to_json(), "series": self.series.to_json()}
+        return {**self.lockstep_reference().to_json(), "series": self.series.to_json()}
 
 
 @dataclass
@@ -538,55 +520,23 @@ def digest_mcap(mcap_path: Path, tier: str) -> Digest:
     return summarize(iter_messages(mcap_path), tier)
 
 
-def load_baselines(path: Path = BASELINE_FILE, series_dir: Path = SERIES_DIR) -> Baselines:
+def load_baselines(path: Path = BASELINE_FILE) -> Baselines:
     data: dict[str, Any] = json.loads(path.read_text()) if path.exists() else {}
-    stored_series = {
-        series_file.stem: json.loads(series_file.read_text())
-        for series_file in sorted(series_dir.glob("*.json"))
-    }
-    baselines = Baselines()
-    for machine, clips in data.get("lockstep", {}).items():
-        series = stored_series.get(machine, {})
-        baselines.machine(machine).lockstep = {
-            clip: LockstepBaseline.from_json(
-                entry, Series.from_json(series[clip]) if clip in series else None
-            )
-            for clip, entry in clips.items()
+    return Baselines(
+        {
+            machine: {clip: RealtimeBaseline.from_json(entry) for clip, entry in clips.items()}
+            for machine, clips in data.get("realtime", {}).items()
         }
-    for machine, clips in data.get("realtime", {}).items():
-        baselines.machine(machine).realtime = {
-            clip: RealtimeBaseline.from_json(entry) for clip, entry in clips.items()
-        }
-    return baselines
+    )
 
 
-def save_baselines(
-    baselines: Baselines, path: Path = BASELINE_FILE, series_dir: Path = SERIES_DIR
-) -> None:
-    machines = baselines.machines.items()
-    tiers = {
-        "lockstep": {
-            machine: {clip: entry.to_json() for clip, entry in own.lockstep.items()}
-            for machine, own in machines
-            if own.lockstep
-        },
-        "realtime": {
-            machine: {clip: entry.to_json() for clip, entry in own.realtime.items()}
-            for machine, own in machines
-            if own.realtime
-        },
+def save_baselines(baselines: Baselines, path: Path = BASELINE_FILE) -> None:
+    realtime = {
+        machine: {clip: entry.to_json() for clip, entry in clips.items()}
+        for machine, clips in baselines.machines.items()
+        if clips
     }
-    path.write_text(json.dumps(tiers, indent=2, sort_keys=True) + "\n")
-    for machine, own in machines:
-        series = {
-            clip: entry.series.to_json()
-            for clip, entry in own.lockstep.items()
-            if entry.series is not None
-        }
-        if series:
-            series_dir.mkdir(exist_ok=True)
-            text = json.dumps(series, sort_keys=True, separators=(",", ":"))
-            (series_dir / f"{machine}.json").write_text(text + "\n")
+    path.write_text(json.dumps({"realtime": realtime}, indent=2, sort_keys=True) + "\n")
 
 
 def robot_problem(
@@ -594,13 +544,13 @@ def robot_problem(
 ) -> tuple[str | None, float]:
     """The first frame whose robots differ or move past tolerance, and the largest move."""
     if len(reference) != len(got):
-        return f"{clip}: {len(got)} robot frames, baseline {len(reference)}", 0.0
+        return f"{clip}: {len(got)} robot frames, reference {len(reference)}", 0.0
     worst = 0.0
     for index, (before, after) in enumerate(zip(reference, got)):
         if sorted(before.robots) != sorted(after.robots):
             return (
                 f"{clip}: frame {index} robots {sorted(after.robots)},"
-                f" baseline {sorted(before.robots)}",
+                f" reference {sorted(before.robots)}",
                 worst,
             )
         for name, position in after.robots.items():
@@ -612,9 +562,9 @@ def robot_problem(
 
 
 def command_problem(clip: str, reference: list[Command], got: list[Command]) -> str | None:
-    """The command furthest from the baseline, when it is past tolerance."""
+    """The command furthest from the reference, when it is past tolerance."""
     if len(reference) != len(got):
-        return f"{clip}: {len(got)} commands, baseline {len(reference)}"
+        return f"{clip}: {len(got)} commands, reference {len(reference)}"
     offsets = [after.offset_from(before) for before, after in zip(reference, got)]
     if not offsets or max(offsets) <= COMMAND_TOLERANCE:
         return None
@@ -642,9 +592,9 @@ def differing_topics(before: dict[str, str], after: dict[str, str]) -> list[str]
 def metric_problems(
     clip: str, got: dict[str, float], reference: dict[str, float], where: str
 ) -> list[str]:
-    """Each metric further than CROSS_CLASS_TOLERANCE from the reference."""
+    """Each metric further than METRIC_TOLERANCE from the reference."""
     problems = []
-    for metric, tolerance in CROSS_CLASS_TOLERANCE.items():
+    for metric, tolerance in METRIC_TOLERANCE.items():
         if abs(got[metric] - reference[metric]) > tolerance:
             problems.append(
                 f"{clip}: {metric} {got[metric]:.4f} vs {reference[metric]:.4f}"
@@ -653,7 +603,7 @@ def metric_problems(
     return problems
 
 
-def match_lockstep(clip: str, own: LockstepBaseline, got: Digest) -> tuple[list[str], list[str]]:
+def match_lockstep(clip: str, own: LockstepReference, got: Digest) -> tuple[list[str], list[str]]:
     """Exact hashes upstream of depth; depth-driven topics within the series tolerance."""
     problems: list[str] = []
     notes: list[str] = []
@@ -662,7 +612,7 @@ def match_lockstep(clip: str, own: LockstepBaseline, got: Digest) -> tuple[list[
     if exact:
         problems.append(f"{clip}: {len(differing)} topics differ: {', '.join(differing)}")
     elif differing and own.series is None:
-        problems.append(f"{clip}: {len(differing)} topics differ and the baseline has no series")
+        problems.append(f"{clip}: {len(differing)} topics differ and the reference has no series")
     elif differing and own.series is not None:
         series_issues, worst = series_problems(clip, own.series, got.series)
         problems += series_issues
@@ -674,26 +624,7 @@ def match_lockstep(clip: str, own: LockstepBaseline, got: Digest) -> tuple[list[
     if problems and differing:
         problems += [f"{clip}:   {line}" for line in metric_deltas(own.metrics, got.metrics)]
     if sorted(own.red_checks) != got.red_checks:
-        problems.append(f"{clip}: red checks {got.red_checks}, baseline {own.red_checks}")
-    return problems, notes
-
-
-def compare_lockstep(
-    clip: str, got: Digest, baselines: Baselines, machine: str
-) -> tuple[list[str], list[str]]:
-    """Problems and notes for one lockstep clip against the stored baselines."""
-    own = baselines.lockstep(machine, clip)
-    if own is not None:
-        return match_lockstep(clip, own, got)
-    others = baselines.lockstep_by_machine(clip)
-    if not others:
-        return [f"{clip}: no lockstep baseline for any machine class"], []
-    reference_class, reference = sorted(others.items())[0]
-    notes = [f"{clip}: no {machine} baseline; metrics checked against {reference_class}"]
-    problems = metric_problems(clip, got.metrics, reference.metrics, f"on {reference_class}")
-    new_red = sorted(set(got.red_checks) - set(reference.red_checks))
-    if new_red:
-        problems.append(f"{clip}: new red checks {new_red}")
+        problems.append(f"{clip}: red checks {got.red_checks}, reference {own.red_checks}")
     return problems, notes
 
 
@@ -761,22 +692,6 @@ def selected_clips(names: list[str] | None) -> list[Clip]:
     return [clip for clip in clips if clip.name in names]
 
 
-def lockstep_with_retry(
-    clip: Clip, run_dir: Path, baselines: Baselines, machine: str
-) -> tuple[Digest, list[str], list[str]]:
-    """One lockstep run, rerun once when it differs; both runs must differ to fail."""
-    got = digest_mcap(run_clip(clip, "lockstep", run_dir / clip.name), "lockstep")
-    problems, notes = compare_lockstep(clip.name, got, baselines, machine)
-    if not problems or baselines.lockstep(machine, clip.name) is None:
-        return got, problems, notes
-    retry = digest_mcap(run_clip(clip, "lockstep", run_dir / f"{clip.name}_retry"), "lockstep")
-    retry_problems, _ = compare_lockstep(clip.name, retry, baselines, machine)
-    if retry_problems:
-        return retry, problems + [f"{clip.name}: the rerun differs too"], notes
-    flake = f"{clip.name}: first run differed and the rerun matched: {problems[0]}"
-    return retry, [], notes + [flake]
-
-
 @dataclass
 class Nightly:
     """One nightly's lockstep digests, the reference later nightlies gate on."""
@@ -784,7 +699,7 @@ class Nightly:
     sha: str
     forgejo_run: int | None
     started_at: str
-    clips: dict[str, LockstepBaseline]
+    clips: dict[str, LockstepReference]
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -797,7 +712,7 @@ class Nightly:
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> Nightly:
         clips = {
-            name: LockstepBaseline.from_json(
+            name: LockstepReference.from_json(
                 entry, Series.from_json(entry["series"]) if "series" in entry else None
             )
             for name, entry in data["clips"].items()
@@ -805,12 +720,12 @@ class Nightly:
         return cls(data["sha"], data["forgejo_run"], data["started_at"], clips)
 
 
-def nightly_clip_json(entry: LockstepBaseline) -> dict[str, Any]:
+def nightly_clip_json(entry: LockstepReference) -> dict[str, Any]:
     series = {"series": entry.series.to_json()} if entry.series is not None else {}
     return entry.to_json() | series
 
 
-def changed_topics(reference: LockstepBaseline, got: Digest) -> list[str]:
+def changed_topics(reference: LockstepReference, got: Digest) -> list[str]:
     """Topics whose hash differs, less depth-driven ones whose series stays within tolerance."""
     differing = differing_topics(reference.hashes, got.hashes)
     upstream = [topic for topic in differing if topic not in DEPTH_DRIVEN_TOPICS]
@@ -876,7 +791,7 @@ def gate_nightly(
     """Two runs of one clip against each other, the previous run, and the one 7 runs back."""
     outcome = ClipOutcome(clip, "lockstep", first)
     if second is not None:
-        problems, notes = match_lockstep(clip, first.lockstep_baseline(), second)
+        problems, notes = match_lockstep(clip, first.lockstep_reference(), second)
         if problems:
             problems.insert(0, f"{clip}: its two runs disagree")
         _, worst = robot_problem(clip, first.series.robots, second.series.robots)
@@ -928,7 +843,7 @@ def check_clip(
     run_dir: Path,
     baselines: Baselines,
     machine: str,
-    history: list[Nightly] | None,
+    history: list[Nightly],
     runs: int = 2,
     app_root: Path = REPO_ROOT,
 ) -> ClipOutcome:
@@ -937,12 +852,7 @@ def check_clip(
         return ClipOutcome(
             clip.name, tier, got, compare_realtime(clip.name, got, baselines, machine)
         )
-    if history is not None:
-        return nightly_lockstep(clip, run_dir, history, runs, app_root)
-    got, problems, notes = lockstep_with_retry(clip, run_dir, baselines, machine)
-    own = baselines.lockstep(machine, clip.name)
-    topics = differing_topics(own.hashes, got.hashes) if own else []
-    return ClipOutcome(clip.name, tier, got, problems, notes, topics)
+    return nightly_lockstep(clip, run_dir, history, runs, app_root)
 
 
 def check(
@@ -952,13 +862,13 @@ def check(
     runs: int = 2,
     app_root: Path = REPO_ROOT,
 ) -> int:
-    """Replay each clip and gate it on the committed baseline, or on the runs in reference_dir."""
+    """Replay each clip: lockstep gated on the runs in reference_dir, real time on A/A bounds."""
     machine = machine_class()
     started_at = metrics_report.utc_now()
     baselines = load_baselines()
-    gated_on_runs = reference_dir is not None and tier == "lockstep"
-    history_path = nightly_file(machine, reference_dir or NIGHTLY_REFERENCE_DIR)
-    history = load_nightlies(history_path) if gated_on_runs else None
+    lockstep = tier == "lockstep"
+    history_path = nightly_file(machine, reference_dir or LOCAL_REFERENCE_DIR)
+    history = load_nightlies(history_path) if lockstep else []
     run_dir = new_run_dir(tier)
     print(f"playback {tier} on {machine}; output in {run_dir}", flush=True)
     outcomes: list[ClipOutcome] = []
@@ -976,7 +886,7 @@ def check(
     results = {o.clip: o.digest.to_json() for o in outcomes if o.digest is not None}
     (run_dir / "results.json").write_text(json.dumps(results, indent=2, sort_keys=True) + "\n")
     reference = None
-    if history is not None:
+    if lockstep:
         reference = metrics_report.Reference(
             previous=history[-1].sha if history else None,
             seven_back=history[-SEVEN_BACK].sha if len(history) >= SEVEN_BACK else None,
@@ -985,12 +895,12 @@ def check(
         tier=tier,
         machine_class=machine,
         started_at=started_at,
-        tolerances=dict(CROSS_CLASS_TOLERANCE),
+        tolerances=dict(METRIC_TOLERANCE),
         reference=reference,
         clips=[outcome.entry() for outcome in outcomes],
     ).write(run_dir)
-    if history is not None:
-        digests = {o.clip: o.digest.lockstep_baseline() for o in outcomes if o.digest is not None}
+    if lockstep:
+        digests = {o.clip: o.digest.lockstep_reference() for o in outcomes if o.digest is not None}
         sha = metrics_report.current_sha(app_root)
         save_nightly(history_path, Nightly(sha, metrics_report.forgejo_run(), started_at, digests))
         print(f"wrote reference {sha[:8]} to {history_path}", flush=True)
@@ -999,55 +909,31 @@ def check(
     return 1 if failed else 0
 
 
-def record_baseline(tier: str, names: list[str] | None = None, runs: int = AA_RUNS) -> int:
-    """Replay clips and write this machine class's baseline for a tier."""
+def record_baseline(names: list[str] | None = None, runs: int = AA_RUNS) -> int:
+    """Replay clips A/A and write this machine class's real-time bounds."""
     machine = machine_class()
     baselines = load_baselines()
-    run_dir = new_run_dir(tier)
-    repeats = 2 if tier == "lockstep" else runs
+    run_dir = new_run_dir("realtime")
     own = baselines.machine(machine)
-    failed = False
     for clip in selected_clips(names):
-        digests = [
-            digest_mcap(run_clip(clip, tier, run_dir / f"{clip.name}_{i}"), tier)
-            for i in range(repeats)
-        ]
-        if tier == "lockstep":
-            reference = digests[0].lockstep_baseline()
-            mismatches = [match_lockstep(clip.name, reference, d) for d in digests[1:]]
-            problems = [line for found, _ in mismatches for line in found]
-            if problems:
-                print(f"FAIL {clip.name}: two lockstep runs of the same code differ", flush=True)
-                for line in problems:
-                    print(f"     {line}", flush=True)
-                failed = True
-                continue
-            for _, notes in mismatches:
-                for line in notes:
-                    print(f"     {line}", flush=True)
-            own.lockstep[clip.name] = reference
-            metrics = reference.to_json()["metrics"]
-        else:
-            own.realtime[clip.name] = realtime_bounds(digests)
-            metrics = own.realtime[clip.name].to_json()["metrics"]
-        print(f"ok   {clip.name}: {json.dumps(metrics)}", flush=True)
+        digests = [replay(clip, "realtime", run_dir / f"{clip.name}_{i}") for i in range(runs)]
+        own[clip.name] = realtime_bounds(digests)
+        print(f"ok   {clip.name}: {json.dumps(own[clip.name].to_json()['metrics'])}", flush=True)
     save_baselines(baselines)
-    print(f"wrote {tier} baseline for {machine} to {BASELINE_FILE}")
-    return 1 if failed else 0
+    print(f"wrote realtime baseline for {machine} to {BASELINE_FILE}")
+    return 0
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="python -m auto_battlebot.verify.playback")
     actions = parser.add_subparsers(dest="action", required=True)
-    for name in ("check", "baseline"):
-        action = actions.add_parser(name)
-        action.add_argument("--tier", choices=TIERS, default="lockstep")
-        action.add_argument("--clip", action="append", help="Limit to these clips")
-    check_args = actions.choices["check"]
+    check_args = actions.add_parser("check")
+    check_args.add_argument("--tier", choices=TIERS, default="lockstep")
     check_args.add_argument(
         "--reference",
         type=Path,
-        help="Gate lockstep on the runs stored in this directory and append this one",
+        help=f"Lockstep gates on the runs stored here, then appends this one"
+        f" (default {LOCAL_REFERENCE_DIR})",
     )
     check_args.add_argument(
         "--nightly",
@@ -1057,14 +943,15 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help=f"--reference {NIGHTLY_REFERENCE_DIR}",
     )
     check_args.add_argument(
-        "--runs", type=int, choices=(1, 2), default=2, help="Runs per clip with --reference"
+        "--runs", type=int, choices=(1, 2), default=2, help="Lockstep runs per clip"
     )
     check_args.add_argument(
         "--app-root", type=Path, default=REPO_ROOT, help="Checkout whose build/ and config/ run"
     )
-    actions.choices["baseline"].add_argument(
-        "--runs", type=int, default=AA_RUNS, help="A/A runs for a realtime baseline"
-    )
+    baseline = actions.add_parser("baseline", help="Record this machine class's real-time bounds")
+    baseline.add_argument("--runs", type=int, default=AA_RUNS, help="A/A runs per clip")
+    for action in (check_args, baseline):
+        action.add_argument("--clip", action="append", help="Limit to these clips")
     actions.add_parser("machine")
     report = actions.add_parser("report", help="Build the report document from run directories")
     report.add_argument("--kind", choices=metrics_report.KINDS, default="nightly")
@@ -1143,7 +1030,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{binary} is missing; run scripts/build.sh", file=sys.stderr)
         return 2
     if args.action == "baseline":
-        return record_baseline(args.tier, args.clip, args.runs)
+        return record_baseline(args.clip, args.runs)
     return check(args.tier, args.clip, args.reference, args.runs, app_root)
 
 

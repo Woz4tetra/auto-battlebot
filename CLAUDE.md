@@ -88,7 +88,7 @@ scripts/verify                        # every suite, slow tests included (about 
 scripts/verify --fast                 # lint --quick first, then every suite without slow tests
 scripts/verify --changed a.cpp b.py   # only what these paths affect (--list to print them)
 scripts/verify --suite gtest          # only the named suites (gtest, pytest, synthetic, firmware, web)
-scripts/verify --playback             # lockstep clips, hashed against the baseline (about 2 min)
+scripts/verify --playback             # lockstep clips against this box's last run (about 2 min)
 scripts/verify --realtime             # real-time clips against A/A bounds (about 3 min)
 ```
 

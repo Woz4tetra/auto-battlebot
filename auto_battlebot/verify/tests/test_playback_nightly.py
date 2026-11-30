@@ -16,7 +16,7 @@ DEPTH_TOPIC = "/robot_markers"
 def digest(
     hashes: dict[str, str], x: float = 1.0, red: list[str] | None = None, **metrics: float
 ) -> playback.Digest:
-    values = {name: 0.5 for name in playback.CROSS_CLASS_TOLERANCE} | metrics
+    values = {name: 0.5 for name in playback.METRIC_TOLERANCE} | metrics
     got = playback.Digest(hashes=hashes, metrics=values, red_checks=red or [])
     got.series = playback.Series(
         robots=[playback.RobotFrame({"our_robot_1": playback.Position(x, 0.5)})],
@@ -26,7 +26,7 @@ def digest(
 
 
 def nightly(sha: str, got: playback.Digest, clip: str = "clip") -> playback.Nightly:
-    return playback.Nightly(sha, 1, "2026-11-29T03:00:00Z", {clip: got.lockstep_baseline()})
+    return playback.Nightly(sha, 1, "2026-11-29T03:00:00Z", {clip: got.lockstep_reference()})
 
 
 def test_first_nightly_runs_only_the_determinism_check() -> None:
@@ -148,7 +148,7 @@ def test_nightly_check_gates_on_the_reference_writes_a_new_one_and_a_clip_report
     ]
     report = metrics_report.ClipReport.read(run_dir)
     assert report.reference == metrics_report.Reference("aaaaaaaa", None)
-    assert report.tolerances == playback.CROSS_CLASS_TOLERANCE
+    assert report.tolerances == playback.METRIC_TOLERANCE
     (entry,) = report.clips
     assert (entry.gate, entry.differing_topics) == ("fail", ["/a"])
 

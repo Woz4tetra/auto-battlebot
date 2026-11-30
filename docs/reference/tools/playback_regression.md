@@ -1,18 +1,19 @@
 # Playback regression tiers
 
 `scripts/verify --playback` and `scripts/verify --realtime` replay fixed clips of the NHRL May
-eval recordings through the full app and compare the output MCAP with a stored baseline. The code
-is `auto_battlebot/verify/playback.py`; tests are `auto_battlebot/verify/tests/test_playback.py`.
+eval recordings through the full app. The lockstep tier gates each clip on the runs stored on this
+box; the real-time tier gates on committed A/A bounds. The code is
+`auto_battlebot/verify/playback.py`; tests are `auto_battlebot/verify/tests/test_playback.py` and
+`test_playback_nightly.py`.
 
 ## Commands
 
 ```bash
-scripts/verify --playback                 # build the app, lockstep clips against the baseline
+scripts/verify --playback                 # build the app, lockstep clips against this box's last run
 scripts/verify --realtime                 # build the app, real-time clips against A/A bounds
 scripts/verify --fast --playback          # lint and the fast suites, then the lockstep clips
 venv/bin/python -m auto_battlebot.verify.playback check --tier lockstep --clip sphinx
-venv/bin/python -m auto_battlebot.verify.playback baseline --tier lockstep
-venv/bin/python -m auto_battlebot.verify.playback baseline --tier realtime
+venv/bin/python -m auto_battlebot.verify.playback baseline       # real-time A/A bounds, 20 runs
 venv/bin/python -m auto_battlebot.verify.playback machine    # this box's machine class
 venv/bin/python -m auto_battlebot.verify.playback check --tier lockstep --nightly
 venv/bin/python -m auto_battlebot.verify.playback report --kind nightly   # into the spool
@@ -26,8 +27,8 @@ too, in parallel with the tier. Each clip's app log, scratch profile, and MCAP l
 run directory holds every clip's hashes and metrics, and `clips.json` holds each clip's entry
 for the report document.
 
-`baseline` writes `auto_battlebot/verify/playback_baselines.json`. `check` never writes it, so a
-baseline change always shows in the diff next to the code that caused it.
+`baseline` writes the real-time bounds to `auto_battlebot/verify/playback_baselines.json`. `check`
+never writes it, so a bounds change always shows in the diff next to the code that caused it.
 
 ## Clips
 
@@ -82,26 +83,17 @@ What remains is 23 topics per clip, including `/robot_markers`, `/nav_markers`, 
 `/keypoint_detections`, `/hazard_markers`, and the filter, navigation, and transmitter
 diagnostics.
 
-### Pass rule
+### Two runs agree
 
-- Same machine class: every topic upstream of the keypoint converter hashes equal to the
-  baseline, and the red liveness checks match.
-- The depth-driven topics (`DEPTH_DRIVEN_TOPICS`: the converter, filter, motion estimator, nav and
-  transmitter diagnostics, `/nav_markers`, `/robot_markers`) may differ in hash. They then pass
-  when the per-frame series stays within tolerance of the baseline's: the same robot names on
-  every frame, each robot within 1 mm (`POSITION_TOLERANCE_M`), and each `linear_out` and
-  `angular_out` within 0.001 (`COMMAND_TOLERANCE`). The report gives the largest robot move.
-- When a clip fails, it runs once more and passes only if the rerun matches; the report names the
-  flake.
-- Another machine class only: metrics within `CROSS_CLASS_TOLERANCE` of the first class that has
-  a baseline, and no new red checks. The report says which class it compared against.
-- Recording a lockstep baseline runs each clip twice under the same rule and fails a clip whose
-  two runs do not match.
+Two lockstep runs of the same code on one machine class agree when:
 
-The series live in `auto_battlebot/verify/playback_series/<machine class>.json`, one compact line
-per class, about 190 KB per clip: `/robot_markers` positions per frame and the transmitter
-commands, rounded to 6 decimals. A baseline recorded before the series existed has none, and any
-depth-driven difference against it fails.
+- every topic upstream of the keypoint converter hashes equal, and the red liveness checks match.
+- the depth-driven topics (`DEPTH_DRIVEN_TOPICS`: the converter, filter, motion estimator, nav and
+  transmitter diagnostics, `/nav_markers`, `/robot_markers`) hash equal, or their per-frame series
+  stays within tolerance: the same robot names on every frame, each robot within 1 mm
+  (`POSITION_TOLERANCE_M`), and each `linear_out` and `angular_out` within 0.001
+  (`COMMAND_TOLERANCE`). The series is the `/robot_markers` positions per frame and the
+  transmitter commands, rounded to 6 decimals.
 
 The machine class is `<arch>_sm<compute capability>_trt<major.minor>_zed<major.minor>`, for
 example `x86_64_sm89_trt10.14_zed5.5`. TensorRT engines and ZED depth are both tied to it.
@@ -117,32 +109,37 @@ topics absorbs that. Measurements:
 `docs/experiments/platform/2026-11-22_lockstep_playback_determinism.md`,
 `docs/experiments/platform/2026-11-28_lockstep_depth_drift_jetson.md`.
 
-## Nightly lockstep gate
+## Lockstep gate
 
-`scripts/verify --nightly --playback` passes `--nightly` to the lockstep check. It never reads the
-committed lockstep tier. It replays each clip twice and fails a clip on any of:
+`playback check --tier lockstep` replays each clip twice and fails a clip on any of:
 
-- its two runs disagreeing under the pass rule above (exact upstream hashes, 1 mm and 0.001 on
-  the depth-driven series),
-- a metric past `CROSS_CLASS_TOLERANCE` against the previous nightly,
-- the same against the nightly 7 runs back, so drift under the per-night step still trips,
-- a red check the previous nightly did not have,
+- its two runs disagreeing under the rule above,
+- a metric past `METRIC_TOLERANCE` against the previous stored run,
+- the same against the run 7 back, so drift under the per-run step still trips,
+- a red check the previous run did not have,
 - the app failing on the clip.
 
-The reference is `~/ci-data/playback_last/<machine class>.json`: the last 7 nightlies, oldest
-first, each with its sha, Forgejo run, start time, and per clip the topic hashes, metrics, red
-checks and the first run's series, about 600 KB per nightly for 3 clips. The check appends this nightly after every run, pass or fail, so an intended
-change turns one nightly red and the next compares against it. With no stored nightly for the
-machine class or the clip, only the two-run check gates.
+The reference is `<dir>/<machine class>.json`: the last 7 runs, oldest first, each with its sha, Forgejo run, start time, and per clip the topic hashes, metrics, red
+checks and the first run's series, about 600 KB per run for 3 clips. The check appends this run
+after every run, pass or fail, so an intended change turns one run red and the next compares
+against it. With no stored run for the machine class or the clip, only the two-run check gates.
 
-The log and `clips.json` list every topic whose hash differs from the previous nightly, with the
+| Caller | `<dir>` |
+| --- | --- |
+| `scripts/verify --nightly --playback` (`check --nightly`) | `~/ci-data/playback_last/` |
+| `scripts/verify --playback`, plain `check` | `data/verify/playback_last/` in the checkout |
+| `check --reference DIR` | `DIR` |
+
+A local run on a branch therefore compares against the last local run, usually `main`'s. To check
+a refactor, run `scripts/verify --playback` on `main`, then on the branch.
+
+The log and `clips.json` list every topic whose hash differs from the previous run, with the
 metric deltas, even when nothing crosses a tolerance. When only depth-driven topics differ and the
-series stays within tolerance of the previous nightly's, the list is empty, since depth noise
+series stays within tolerance of the previous run's, the list is empty, since depth noise
 changes those hashes between runs of the same code. `max_robot_move_um` is the largest robot
 move between the clip's two runs.
 
-`check --reference DIR` is the same gate on any directory of stored runs; `--nightly` is
-`--reference ~/ci-data/playback_last`. `--runs 1` replays each clip once and skips the two-run
+`--runs 1` replays each clip once and skips the two-run
 check. `--app-root DIR` runs `DIR/build/auto_battlebot` with `DIR` as its working directory, so
 the profile's `extends` resolves against that checkout's `config/` while this checkout's harness
 hashes and scores the output.
@@ -151,7 +148,7 @@ hashes and scores the output.
 
 `.forgejo/workflows/compare.yml` replays the lockstep clips at a PR's merge base, stores them in a
 fresh `compare_ref/`, then replays the head once and gates it on the base. `playback comment`
-posts one PR comment: a table of base and head values for each metric in `CROSS_CLASS_TOLERANCE`
+posts one PR comment: a table of base and head values for each metric in `METRIC_TOLERANCE`
 with `**over**` past tolerance, each clip's differing topics, new red checks, and the clips over
 the gate. Both documents go to the spool as `kind: compare`, `side: base` and `side: head`, with
 `base_sha` and `pr` set, and `metrics post` sends them. The run never fails on the gate.
@@ -160,7 +157,7 @@ the gate. Both documents go to the spool as `kind: compare`, `side: base` and `s
 
 `playback report` joins the `clips.json` of the newest run of each tier (or each `--run-dir`) into
 one document: `kind`, `side`, `sha`, `base_sha`, `pr`, `forgejo_run` (`GITHUB_RUN_NUMBER`),
-`machine_class`, `started_at` (the earliest tier start), `tolerances` (`CROSS_CLASS_TOLERANCE`),
+`machine_class`, `started_at` (the earliest tier start), `tolerances` (`METRIC_TOLERANCE`),
 `reference` (the previous and 7-back shas), and `clips`. Each clip entry has `clip`, `tier`,
 `metrics`, `red_checks`, `differing_topics`, `max_robot_move_um`, `gate` and `problems`. Without
 `--out` it writes the document to `~/ci-data/metrics_spool/`.
@@ -183,14 +180,14 @@ The clips run under the normal playback profile (`playback/<robot>_playback`: re
 | red checks | `/diagnostics/performance_monitor` entries at level 2 |
 
 The baseline holds each metric's min and max over 20 A/A runs of the same code (about 75 min on
-compute-1). Both metrics are
-better when lower, so a run fails only when a metric is above `max + m`, with
-`m = max(max - min, floor)`; the floors are 5 ms and 0.02. A red check no A/A run saw fails. Run it on an idle box: other GPU or CPU load moves
-latency more than any code change in the tier's range.
+compute-1). Both metrics are better when lower, so a run fails only when a metric is above
+`max + m`, with `m = max(max - min, floor)`; the floors are 5 ms and 0.02. A red check no A/A run
+saw fails. Run it on an idle box: other GPU or CPU load moves latency more than any code change in
+the tier's range.
 
 ## Metrics
 
-Both tiers record the same metrics; the cross-class check uses these:
+Both tiers record the same metrics; the lockstep gate uses these:
 
 | Metric | Definition |
 | --- | --- |

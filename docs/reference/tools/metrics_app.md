@@ -53,7 +53,9 @@ unique (forgejo_run, machine_class, side, started_at)
 ## Writing a report
 
 The writer token is an HS256 JWT `{"role": "metrics_writer"}` with no expiry, at
-`~ci/.config/auto-battlebot/metrics_token` on compute-1 (mode 600, owner `ci`).
+`~ci/.config/auto-battlebot/metrics_token` on compute-1 (mode 600, owner `ci`). Any job on compute-1 runs pushed
+code as `ci` and can read it, so a pushed branch could post a fake run. Each report carries its sha
+and Forgejo run, so a fake shows up as a point with no matching nightly.
 
 ```bash
 U='https://genericservername.tail291fd.ts.net/metrics-api/report?on_conflict=forgejo_run,machine_class,side,started_at'

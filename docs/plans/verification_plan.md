@@ -426,7 +426,8 @@ exact `scripts/verify --only <ids>` command.
 
 The repo is public, so no runner is attached to GitHub. A tailnet-only forge holds PRs and CI,
 and GitHub mirrors it (Q54).
-How CI works now: `ci/CLAUDE.md`. What is left: `docs/plans/forgejo_ci_plan.md`.
+How CI works now: `ci/CLAUDE.md` and `docs/reference/tools/playback_regression.md`. What is
+left: `docs/plans/pr_reviewer_plan.md`.
 
 **Forge.** Forgejo as a home-apps service on genericservername:
 
