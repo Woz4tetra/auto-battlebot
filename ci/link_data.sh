@@ -2,16 +2,79 @@
 set -euo pipefail
 
 data="$HOME/ci-data"
+venvs="$HOME/venvs"
+keep_venvs="${CI_KEEP_VENVS:-3}"
 
-ln -sfn "$HOME/venv" venv
+venv_key() {
+    {
+        cat pyproject.toml install/python_constraints.txt scripts/setup_python.sh \
+            install/install_python_environment.sh install/install_pytorch_jetson.sh \
+            install/install_platformio.sh
+        uname -m
+        sed -n 's/^VERSION_ID=//p' /etc/os-release
+        head -n 1 "${NV_TEGRA_RELEASE_FILE:-/etc/nv_tegra_release}" 2>/dev/null || true
+    } | sha256sum | cut -c1-16
+}
+
+build_venv() {
+    local dir="$1" log="$1.log"
+    echo "Building venv $(basename "$dir"); log in $log"
+    rm -rf "$dir"
+    if [ -d /usr/local/cuda ]; then
+        export PATH="/usr/local/cuda/bin:$PATH" CUDA_ROOT=/usr/local/cuda CPATH=/usr/local/cuda/include
+    fi
+    if ! AUTO_BATTLEBOT_VENV_DIR="$dir" scripts/setup_python.sh --no-recreate >"$log" 2>&1; then
+        tail -n 50 "$log"
+        rm -rf "$dir"
+        echo "venv build failed; $HOME/venv still points at the last good venv" >&2
+        return 1
+    fi
+    touch "$dir/.complete"
+}
+
+prune_venvs() {
+    local current="$1" dir kept=0
+    for dir in $(ls -1dt "$venvs"/*/ 2>/dev/null); do
+        dir="${dir%/}"
+        if [ "$dir" = "$current" ]; then
+            continue
+        fi
+        if [ ! -f "$dir/.complete" ] || [ "$kept" -ge "$((keep_venvs - 1))" ]; then
+            rm -rf "$dir" "$dir.log"
+        else
+            kept=$((kept + 1))
+        fi
+    done
+}
+
+link_venv() {
+    mkdir -p "$venvs"
+    local dir
+    dir="$venvs/$(venv_key)"
+    exec 9>"$venvs/.lock"
+    flock 9
+    if [ ! -f "$dir/.complete" ]; then
+        build_venv "$dir"
+    fi
+    touch "$dir"
+    ln -sfn "$dir" "$HOME/venv"
+    ln -sfn "$dir" venv
+    prune_venvs "$dir"
+    flock -u 9
+}
+
 rm -rf data/svo data/models third_party/foxglove
 mkdir -p data third_party
 ln -s "$data/svo" data/svo
 ln -s "$data/models" data/models
 ln -s "$data/third_party/foxglove" third_party/foxglove
-[ "${1:-}" = --data-only ] && exit 0
 
+if [ "${1:-}" = --data-only ]; then
+    ln -sfn "$HOME/venv" venv
+    exit 0
+fi
+
+link_venv
 venv/bin/pip install -q -e . --no-deps
 venv/bin/python -c "import auto_battlebot, sys; sys.exit(not auto_battlebot.__file__.startswith('$PWD'))"
-
 npm ci --prefix web --cache "$data/npm" --no-audit --no-fund
