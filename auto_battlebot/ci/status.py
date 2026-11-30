@@ -1,4 +1,4 @@
-"""Print a commit's combined Forgejo CI status; exit 0 success, 1 failure, 2 pending, 3 unknown."""
+"""Print a commit's Forgejo CI status: 0 success, 1 failure, 2 pending, 3 unknown, 4 unreachable."""
 
 from __future__ import annotations
 
@@ -13,13 +13,14 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from auto_battlebot.ci.field import GATEWAY_CODES, UNREACHABLE_HINT
 from auto_battlebot.compat import tomllib
 from auto_battlebot.json_types import JsonValue, ParsedValue, as_dict, as_list
 
 CONFIG_DIR = Path.home() / ".config" / "auto-battlebot"
 CONFIG_FILE = CONFIG_DIR / "forgejo.toml"
 TOKEN_FILE = CONFIG_DIR / "forgejo_token"
-SUCCESS, FAILURE, PENDING, UNKNOWN = 0, 1, 2, 3
+SUCCESS, FAILURE, PENDING, UNKNOWN, UNREACHABLE = 0, 1, 2, 3, 4
 WAIT_POLL_S = 30.0
 WAIT_LIMIT_S = 45 * 60.0
 STATE_CODES = {"success": SUCCESS, "warning": SUCCESS, "failure": FAILURE, "error": FAILURE}
@@ -95,6 +96,8 @@ def fetch_combined(forge: Forge, sha: str, timeout: float) -> Combined | None:
     except urllib.error.HTTPError as error:
         if error.code in (404, 422):
             return None
+        if error.code in GATEWAY_CODES:
+            raise ConnectionError(f"HTTP {error.code}") from error
         raise
 
 
@@ -114,8 +117,15 @@ def classify(sha: str, payload: Combined | None) -> Result:
 def check(forge: Forge, sha: str, timeout: float) -> Result:
     try:
         return classify(sha, fetch_combined(forge, sha, timeout))
-    except (OSError, ValueError) as error:
-        return Result(UNKNOWN, [f"Forgejo unreachable: {error}"])
+    except urllib.error.HTTPError as error:
+        return Result(UNKNOWN, [f"Forgejo answered HTTP {error.code}"])
+    except OSError as error:
+        return Result(
+            UNREACHABLE,
+            [f"Forgejo unreachable: {getattr(error, 'reason', error)}", UNREACHABLE_HINT],
+        )
+    except ValueError as error:
+        return Result(UNKNOWN, [f"Forgejo reply unreadable: {error}"])
 
 
 def wait(

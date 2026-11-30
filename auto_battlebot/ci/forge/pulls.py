@@ -1,14 +1,22 @@
-"""Pull requests and numbered branches: create, view, reply, and start a branch from an issue."""
+"""Pull requests and numbered branches: create, view, reply, start a branch, and field branches."""
 
 from __future__ import annotations
 
 import argparse
 import re
+import subprocess
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from auto_battlebot.ci.forge.api import Client, ForgeError, PullRequest, ReviewComment
+from auto_battlebot.ci.field import FIELD_PREFIX
+from auto_battlebot.ci.forge.api import (
+    Client,
+    ForgeError,
+    ForgeUnreachableError,
+    PullRequest,
+    ReviewComment,
+)
 from auto_battlebot.ci.forge.git import current_branch, git_out
 
 REPLY_PREFIX = "Claude: "
@@ -123,20 +131,87 @@ class Ticket:
         return f"## Problem\n\n{self.problem.strip()}\n\n## Acceptance criteria\n\n{checks}\n"
 
 
+def issue_title(slug: str) -> str:
+    return slug.replace("-", " ").capitalize()
+
+
+def create_branch(root: Path, branch: str, start: str, worktree: Path | None) -> None:
+    if worktree is None:
+        git_out(root, "switch", "-c", branch, "--no-track", start)
+    else:
+        git_out(root, "worktree", "add", "--no-track", "-b", branch, str(worktree), start)
+
+
+def fetch_main(root: Path) -> None:
+    try:
+        git_out(root, "fetch", "origin", "main")
+    except subprocess.CalledProcessError as error:
+        raise ForgeUnreachableError(
+            f"git fetch origin main failed: {error.stderr.strip()}"
+        ) from error
+
+
+def field_start(root: Path) -> str:
+    """origin/main as of the last fetch, so a field branch needs no network."""
+    try:
+        git_out(root, "rev-parse", "--verify", "-q", "origin/main")
+    except subprocess.CalledProcessError:
+        return "main"
+    return "origin/main"
+
+
 def cmd_branch_new(client: Client, args: argparse.Namespace, now: datetime) -> int:
     if not SLUG.fullmatch(args.slug):
         raise ForgeError(f"slug must be lowercase words joined by dashes: {args.slug!r}")
     ticket = Ticket(args.problem, args.criterion)
-    git_out(args.root, "fetch", "origin", args.base)
-    number, url = client.create_issue(args.slug.replace("-", " ").capitalize(), ticket.body())
+    if args.field:
+        branch = FIELD_PREFIX + args.slug
+        create_branch(args.root, branch, field_start(args.root), args.worktree)
+        git_out(args.root, "config", f"branch.{branch}.description", ticket.body())
+        print(branch)
+        print("Run `forge branch promote` on it once Forgejo is back.")
+        return 0
+    fetch_main(args.root)
+    number, url = client.create_issue(issue_title(args.slug), ticket.body())
     branch = branch_name(client.forge.branch_prefix, number, args.slug)
-    start = f"origin/{args.base}"
-    if args.worktree is None:
-        git_out(args.root, "switch", "-c", branch, "--no-track", start)
-    else:
-        git_out(args.root, "worktree", "add", "--no-track", "-b", branch, str(args.worktree), start)
+    create_branch(args.root, branch, "origin/main", args.worktree)
     print(branch)
     print(url)
+    return 0
+
+
+def field_branch(root: Path, name: str | None) -> str:
+    branch = name or current_branch(root)
+    if not branch.startswith(FIELD_PREFIX):
+        raise ForgeError(f"{branch} is not a {FIELD_PREFIX} branch")
+    return branch
+
+
+def cmd_branch_promote(client: Client, args: argparse.Namespace, now: datetime) -> int:
+    branch = field_branch(args.root, args.branch)
+    slug = branch[len(FIELD_PREFIX) :]
+    if args.problem is not None:
+        body = Ticket(args.problem, args.criterion or []).body()
+    else:
+        try:
+            body = git_out(args.root, "config", f"branch.{branch}.description")
+        except subprocess.CalledProcessError as error:
+            raise ForgeError(
+                f"{branch} has no stored ticket; pass --problem and --criterion"
+            ) from error
+    number, url = client.create_issue(issue_title(slug), body)
+    numbered = branch_name(client.forge.branch_prefix, number, slug)
+    git_out(args.root, "branch", "-m", branch, numbered)
+    print(numbered)
+    print(url)
+    return 0
+
+
+def cmd_branch_push_github(client: Client, args: argparse.Namespace, now: datetime) -> int:
+    branch = field_branch(args.root, None)
+    url = git_out(args.root, "remote", "get-url", "github")
+    subprocess.run(["git", "push", url, f"HEAD:refs/heads/{branch}"], cwd=args.root, check=True)
+    print(f"pushed {branch} to {url}")
     return 0
 
 

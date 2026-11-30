@@ -2,10 +2,34 @@
 set -u
 
 zero=0000000000000000000000000000000000000000
+numbered='^([^/]+/)?[0-9]+-[a-z0-9]+(-[a-z0-9]+)*$'
+remote_name="${1:-}"
+remote_url="${2:-}"
+forgejo_url="$(git remote get-url --push origin 2>/dev/null || true)"
+to_forgejo=false
+if [ "$remote_name" = origin ] || { [ -n "$forgejo_url" ] && [ "$remote_url" = "$forgejo_url" ]; }; then
+    to_forgejo=true
+fi
+
 pushes_commits=false
-while read -r _local_ref local_sha _remote_ref _remote_sha; do
-    [ "$local_sha" != "$zero" ] && pushes_commits=true
+refused=()
+while read -r _local_ref local_sha remote_ref _remote_sha; do
+    [ "$local_sha" = "$zero" ] && continue
+    pushes_commits=true
+    case "$remote_ref" in
+    refs/heads/*) branch="${remote_ref#refs/heads/}" ;;
+    *) continue ;;
+    esac
+    if $to_forgejo && ! [[ "$branch" =~ $numbered ]]; then
+        refused+=("$branch")
+    fi
 done
+
+if [ ${#refused[@]} -gt 0 ]; then
+    echo "pre-push: Forgejo takes only numbered branches (<prefix>/<issue>-<slug>), not: ${refused[*]}" >&2
+    echo "pre-push: start one with 'python -m auto_battlebot.ci.forge branch new', or 'forge branch promote' a field/ branch." >&2
+    exit 1
+fi
 $pushes_commits || exit 0
 
 root="$(git rev-parse --show-toplevel)"

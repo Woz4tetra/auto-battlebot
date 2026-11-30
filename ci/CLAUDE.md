@@ -1,8 +1,8 @@
 # CI
 
 Forgejo on genericservername holds every PR, review and CI run. GitHub is a public mirror with no
-runner. Forgejo is not kept highly available: when it is down, work stays on a local branch and
-pushes when it is back.
+runner. Forgejo is not kept highly available: when it is down, work goes on a `field/` branch
+(see `### When Forgejo is down` in the root `CLAUDE.md`).
 
 Topology diagram: `docs/diagrams/forgejo_ci_topology.svg`.
 
@@ -36,12 +36,15 @@ Topology diagram: `docs/diagrams/forgejo_ci_topology.svg`.
 git remote -v   # origin = forgejo:beb/auto-battlebot.git (fetch, push); github = fetch only, push DISABLED
 python -m auto_battlebot.ci.forge branch new <slug> --problem "<sentence>" --criterion "<check>"  # issue + branch <prefix>/<issue>-<slug> off origin/main
 python -m auto_battlebot.ci.forge branch new <slug> --problem ... --criterion ... -w .claude/worktrees/<name>  # same, in a new worktree
+python -m auto_battlebot.ci.forge branch new --field <slug> --problem ... --criterion ...  # Forgejo down: field/<slug>, no issue, no fetch
+python -m auto_battlebot.ci.forge branch promote [field/<slug>]  # open the stored issue, rename to <prefix>/<issue>-<slug>
+python -m auto_battlebot.ci.forge branch push-github  # push the current field/ branch to GitHub by URL
 python -m auto_battlebot.ci.forge pr create          # PR from the current branch into main, Closes #<issue>
 python -m auto_battlebot.ci.forge pr view --comments # current branch's PR, with review comments
 python -m auto_battlebot.ci.forge pr list
 python -m auto_battlebot.ci.forge run list
 python -m auto_battlebot.ci.forge run view [N|URL] --log-failed
-python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure, 2 pending, 3 unreachable or dirty
+python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure, 2 pending, 3 unknown or dirty, 4 unreachable
 ```
 
 - `forge` and `status` read `~/.config/auto-battlebot/forgejo.toml` (`url`, `repo`, and the
@@ -49,6 +52,13 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
   `write:repository` and `write:issue` token).
 - `branch new` writes the issue body as `## Problem` and an `## Acceptance criteria` checklist.
   Both flags are required; `--criterion` repeats.
+- `branch new` always starts from `origin/main` and has no base option.
+- `branch new --field` stores the issue body in `branch.<name>.description`; `promote` reads it
+  back, or takes `--problem` and `--criterion` instead. `push-github` pushes by the `github`
+  fetch URL because the remote's push URL is `DISABLED`. A GitHub-only `field/` branch is never
+  touched by `github-sync`, which deletes only branches it pushed itself.
+- Forgejo counts as unreachable on a connection error, a timeout, an HTTP 502, 503 or 504, or a
+  failed `git fetch origin main`.
 - `branch new` takes the branch number from the issue Forgejo creates, so two machines or agents
   starting branches at once never get the same number. Issues and PRs share one counter, so the
   PR number is never the branch number.
