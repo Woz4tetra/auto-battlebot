@@ -38,6 +38,7 @@
 | `firmware/` | Mk2 gyro, ESC and motor guard bench results (`espnow_link/`) |
 | `hardware/` | Mass properties, cage pack, drivetrain conversions, UPS |
 | `platform/` | Camera clocks and stamps, encoders, the GPU queue, status pacing |
+| `protobuf/` | Protobuf messaging gates (T1 toolchain round trip) |
 
 ## Where a new doc goes
 
