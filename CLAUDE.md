@@ -6,6 +6,43 @@ Area rules load when a session reads files there: `auto_battlebot/` (Python layo
 `include/` (C++), `training/` (GPU queue), `firmware/`, `tools/`, `ci/` (Forgejo, runners,
 mirror), `docs/` (full writing rules).
 
+## Branches and PRs
+
+Every branch starts from a Forgejo issue, experiment and throwaway branches included. Changes
+reach `main` only through a Forgejo PR, one PR per independent change.
+
+1. Open the issue and branch off `origin/main` in one step:
+   `python -m auto_battlebot.ci.forge branch new <slug> --problem "<sentence>" --criterion
+   "<check>" ... -w .claude/worktrees/<name>`. It names the branch `<prefix>/<issue>-<slug>`.
+   `--problem` is one sentence naming the problem, not the fix. Each `--criterion` is one
+   checkable condition for done (a test passes, a metric clears a number, a doc says X).
+2. Set up the worktree: `docs/guides/git_worktrees.md`.
+3. Push the branch, then open the PR with `python -m auto_battlebot.ci.forge pr create`, which
+   adds `Closes #<issue>` to the body.
+
+- Never create a branch with `git checkout -b`, `git switch -c`, `git worktree add -b`, or
+  `git branch <name>`. A PreToolUse hook (`auto_battlebot/ci/branch_guard.py`) blocks them for
+  any name outside `field/`, and `scripts/git-hooks/pre-push` refuses a push to Forgejo of any
+  branch not named `<prefix>/<issue>-<slug>`.
+- `gh` talks to GitHub, a read-only mirror, so never use it for PRs. Never merge a PR; the user
+  reviews and merges. `forge pr view --comments` reads the review comments.
+- When the user asks you to answer review comments, reply on the PR as well as in chat:
+  `forge pr reply <comment-id> "<body>"`, with the ID from `forge pr view --comments`. The
+  `forgejo.toml` token posts as the user, so the command starts every reply with `Claude: `.
+
+### When Forgejo is down
+
+`forge` and `ci.status` print `Forgejo unreachable` and the next step (`forge` exits 3,
+`ci.status` exits 4). Don't diagnose, restart, or ssh into the server unless the user asks.
+
+- Start work with `forge branch new --field <slug> --problem ... --criterion ...`. It makes
+  `field/<slug>` off the last-fetched `origin/main` with no network call and stores the ticket.
+  `touch ~/.auto-battlebot-field-mode` makes every `branch new` do this.
+- Run `scripts/lint` and `scripts/verify` in place of CI. Skip the `ci.status --wait` step.
+- Push to GitHub only when the user asks: `forge branch push-github`.
+- Once Forgejo is back: `forge branch promote` opens the stored issue and renames the branch to
+  its number, then push and `forge pr create` as usual.
+
 ## Build
 
 ```bash
@@ -115,24 +152,6 @@ mirror details: `ci/CLAUDE.md`.
 After a push the user asked for, run `python -m auto_battlebot.ci.status --wait HEAD` and report
 the result with the run URL. A red run reopens the task. Push only when asked.
 `python -m auto_battlebot.ci.forge run view --log-failed` prints the failed steps' logs.
-
-Worktree setup (venv, `build/` link, data links): `docs/guides/git_worktrees.md`.
-
-Changes reach `main` only through a Forgejo PR, one PR per independent change, on its own branch
-off `main`. Start the branch with `python -m auto_battlebot.ci.forge branch new <slug> --problem
-"<sentence>" --criterion "<check>" ...` (add `-w <path>` for a worktree): it opens an issue and
-names the branch `<prefix>/<issue>-<slug>`, so names never collide. Write the issue like a ticket:
-`--problem` is one sentence naming the problem the branch solves, not the fix, and each
-`--criterion` is one checkable condition for done (a test passes, a metric clears a number, a
-doc says X). Repeat `--criterion` for each. Push the branch, then open the PR with `python -m auto_battlebot.ci.forge pr
-create`, which adds `Closes #<issue>` to the body.
-`gh` talks to GitHub, a read-only mirror, so never use it for PRs. Never merge a PR; the user
-reviews and merges. `forge pr view --comments` reads the review comments.
-
-When the user asks you to answer review comments, reply on the PR as well as in chat:
-`forge pr reply <comment-id> "<body>"`, with the ID from `forge pr view --comments`. The
-`forgejo.toml` token posts as the user, so the command starts every reply with `Claude: `.
-
 ## Docs layout
 
 `docs/README.md` indexes every folder. A new doc goes in the first folder that fits:

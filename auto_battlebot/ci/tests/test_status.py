@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from auto_battlebot.ci import status
+from auto_battlebot.ci.field import UNREACHABLE_HINT
 from auto_battlebot.json_types import JsonValue
 
 SHA = "a" * 40
@@ -101,12 +102,15 @@ def test_an_unknown_sha_is_pending_with_a_push_hint(stub: Stub) -> None:
     assert result.code == status.PENDING and "pushed?" in result.lines[0]
 
 
-def test_a_slow_or_absent_forge_is_unknown(stub: Stub) -> None:
+def test_a_slow_or_absent_forge_is_unreachable_with_the_field_hint(stub: Stub) -> None:
     stub.delay_s = 1.0
     stub.routes[f"/api/v1/repos/beb/auto-battlebot/commits/{SHA}/status"] = combined("success")
-    assert status.check(forge(stub), SHA, timeout=0.2).code == status.UNKNOWN
+    slow = status.check(forge(stub), SHA, timeout=0.2)
+    assert slow.code == status.UNREACHABLE
     gone = status.Forge("http://127.0.0.1:9", "beb/auto-battlebot", None)
-    assert status.check(gone, SHA, timeout=1).code == status.UNKNOWN
+    refused = status.check(gone, SHA, timeout=1)
+    assert refused.code == status.UNREACHABLE
+    assert refused.lines[-1] == UNREACHABLE_HINT
 
 
 def test_wait_polls_until_the_state_settles() -> None:
