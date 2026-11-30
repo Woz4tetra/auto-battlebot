@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from auto_battlebot.verify import compare_comment
-from auto_battlebot.verify.metrics_report import ClipEntry, Report
+from auto_battlebot.verify.playback import compare_comment
+from auto_battlebot.verify.playback.metrics_report import ClipEntry, Report
 
 
 def side(

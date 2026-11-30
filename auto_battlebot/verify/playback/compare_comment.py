@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import os
 
-from auto_battlebot.ci.forge import CREATE_ISSUE_COMMENT, Client
+from auto_battlebot.ci.forge.api import CREATE_ISSUE_COMMENT, Client
 from auto_battlebot.ci.status import Forge, load_forge
-from auto_battlebot.verify.metrics_report import ClipEntry, Report
+from auto_battlebot.verify.playback.metrics_report import ClipEntry, Report
 
 HEADING = "Playback compare"
 

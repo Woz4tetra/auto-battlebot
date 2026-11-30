@@ -15,7 +15,7 @@ from typing import Any
 
 from auto_battlebot.config_profile import load_profile_toml
 from auto_battlebot.paths import REPO_ROOT
-from auto_battlebot.verify.playback import TIERS, gpu_tag, load_clips, tensorrt_tag
+from auto_battlebot.verify.playback.clips import TIERS, gpu_tag, load_clips, tensorrt_tag
 
 DEFAULT_CACHE = Path.home() / "ci-data" / "engines"
 YOLO_CLI = "training/yolo/convert_to_tensorrt.py"

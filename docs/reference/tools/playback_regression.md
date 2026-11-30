@@ -2,9 +2,19 @@
 
 `scripts/verify --playback` and `scripts/verify --realtime` replay fixed clips of the NHRL May
 eval recordings through the full app. The lockstep tier gates each clip on the runs stored on this
-box; the real-time tier gates on committed A/A bounds. The code is
-`auto_battlebot/verify/playback.py`; tests are `auto_battlebot/verify/tests/test_playback.py` and
-`test_playback_nightly.py`.
+box; the real-time tier gates on committed A/A bounds. The code is the
+`auto_battlebot/verify/playback/` package; tests are in `auto_battlebot/verify/playback/tests/`.
+
+| Module | Holds |
+| --- | --- |
+| `clips.py` | the clip catalog (`clips.toml`), machine class, scratch profiles, running the app |
+| `digest.py` | reading a clip's MCAP: topic hashes, metrics, red checks, series |
+| `lockstep.py` | the lockstep gate: two runs agree, previous and 7-back runs, the stored reference |
+| `realtime.py` | the real-time A/A bounds (`baselines.json`) and their check |
+| `check.py` | one tier's run over the selected clips, `results.json` and `clips.json` |
+| `metrics_report.py` | the report document, the spool, posting and `history` |
+| `compare_comment.py` | the compare PR comment |
+| `cli.py` | `python -m auto_battlebot.verify.playback` |
 
 ## Commands
 
@@ -27,12 +37,12 @@ too, in parallel with the tier. Each clip's app log, scratch profile, and MCAP l
 run directory holds every clip's hashes and metrics, and `clips.json` holds each clip's entry
 for the report document.
 
-`baseline` writes the real-time bounds to `auto_battlebot/verify/playback_baselines.json`. `check`
+`baseline` writes the real-time bounds to `auto_battlebot/verify/playback/baselines.json`. `check`
 never writes it, so a bounds change always shows in the diff next to the code that caused it.
 
 ## Clips
 
-`auto_battlebot/verify/playback_clips.toml` lists one 1,800-frame (60 s) clip per eval recording.
+`auto_battlebot/verify/playback/clips.toml` lists one 1,800-frame (60 s) clip per eval recording.
 The path and start frame come from `config/playback/recordings.toml`; a clip can set its own
 `start_frame`.
 

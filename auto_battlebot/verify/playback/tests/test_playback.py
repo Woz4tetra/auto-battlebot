@@ -9,9 +9,10 @@ from typing import Any
 import pytest
 
 from auto_battlebot.compat import tomllib
+from auto_battlebot.paths import REPO_ROOT
 from auto_battlebot.recording import mcap_io, mcap_write
-from auto_battlebot.verify import playback
 from auto_battlebot.verify.cli import parse_args
+from auto_battlebot.verify.playback import check, clips, digest, lockstep, metrics_report, realtime
 from auto_battlebot.verify.suites import playback_group
 
 pytestmark = pytest.mark.jetson
@@ -107,7 +108,7 @@ def test_canonical_diagnostics_drops_every_wall_time_field() -> None:
             "relay": section({"viz_dropped": 3, "y": 5}),
         }
     )
-    assert json.loads(playback.canonical_diagnostics(data)) == {
+    assert json.loads(digest.canonical_diagnostics(data)) == {
         "kept": {"level": 0, "message": "", "values": {"x": 1.0}},
         "relay": {"level": 0, "message": "", "values": {"y": 5}},
     }
@@ -117,7 +118,7 @@ def test_canonical_diagnostics_drops_every_wall_time_field() -> None:
             "relay": section({"viz_dropped": 8, "y": 5}),
         }
     )
-    assert playback.canonical_diagnostics(later) == playback.canonical_diagnostics(data)
+    assert digest.canonical_diagnostics(later) == digest.canonical_diagnostics(data)
 
 
 def test_topic_hashes_skip_wall_time_topics_and_catch_payload_changes() -> None:
@@ -129,78 +130,78 @@ def test_topic_hashes_skip_wall_time_topics_and_catch_payload_changes() -> None:
         ("/diagnostics/health", b"{}"),
         ("/diagnostics/foxglove_publisher", b"{}"),
     ]
-    hashes = playback.topic_hashes(base)
+    hashes = digest.topic_hashes(base)
     assert sorted(hashes) == ["/diagnostics/kalman", "/robot_markers"]
     noisy = [(t, b"other" if t in ("/log", "/status/system") else d) for t, d in base]
-    assert playback.topic_hashes(noisy) == hashes
+    assert digest.topic_hashes(noisy) == hashes
     changed = [
         (t, diag({"k": section({"v": 2})}) if t == "/diagnostics/kalman" else d) for t, d in base
     ]
-    assert playback.topic_hashes(changed)["/diagnostics/kalman"] != hashes["/diagnostics/kalman"]
+    assert digest.topic_hashes(changed)["/diagnostics/kalman"] != hashes["/diagnostics/kalman"]
     split = [("/robot_markers", b"ab"), ("/robot_markers", b"")]
     joined = [("/robot_markers", b"a"), ("/robot_markers", b"b")]
-    assert playback.topic_hashes(split) != playback.topic_hashes(joined)
+    assert digest.topic_hashes(split) != digest.topic_hashes(joined)
 
 
 def test_digest_reads_tracks_commands_liveness_and_drops(tmp_path: Path) -> None:
-    got = playback.digest_mcap(write_clip(tmp_path / "a.mcap", dropped_frame=10), "realtime")
+    got = digest.digest_mcap(write_clip(tmp_path / "a.mcap", dropped_frame=10), "realtime")
     metrics = got.metrics
     assert metrics["frames"] == FRAMES - 1
     assert metrics["our_coverage"] == 1.0
     assert metrics["opponent_coverage"] == pytest.approx(29 / 59)
-    minutes = (FRAMES - 1) / playback.CAMERA_FPS / 60.0
+    minutes = (FRAMES - 1) / digest.CAMERA_FPS / 60.0
     assert metrics["our_jumps_per_min"] == pytest.approx(1 / minutes)
     assert metrics["opponent_jumps_per_min"] == 0.0
     assert metrics["linear_mean_abs"] == pytest.approx(0.5)
     assert metrics["moving_fraction"] == 1.0
     assert metrics["frame_drop_rate"] == pytest.approx(1 / FRAMES)
     latencies = [float(i) for i in range(FRAMES) if i != 10]
-    assert metrics["latency_p95_ms"] == pytest.approx(playback.percentile(latencies, 0.95))
+    assert metrics["latency_p95_ms"] == pytest.approx(digest.percentile(latencies, 0.95))
     assert got.red_checks == ["camera_frames_link", "relay_publish_link"]
-    lockstep = playback.digest_mcap(tmp_path / "a.mcap", "lockstep")
-    assert lockstep.red_checks == ["camera_frames_link"]
+    lockstep_digest = digest.digest_mcap(tmp_path / "a.mcap", "lockstep")
+    assert lockstep_digest.red_checks == ["camera_frames_link"]
 
 
 def test_two_writes_of_one_clip_hash_identical_and_a_command_change_does_not(
     tmp_path: Path,
 ) -> None:
-    a = playback.digest_mcap(write_clip(tmp_path / "a.mcap"), "lockstep")
-    b = playback.digest_mcap(write_clip(tmp_path / "b.mcap"), "lockstep")
-    c = playback.digest_mcap(write_clip(tmp_path / "c.mcap", linear=0.6), "lockstep")
+    a = digest.digest_mcap(write_clip(tmp_path / "a.mcap"), "lockstep")
+    b = digest.digest_mcap(write_clip(tmp_path / "b.mcap"), "lockstep")
+    c = digest.digest_mcap(write_clip(tmp_path / "c.mcap", linear=0.6), "lockstep")
     assert a.hashes == b.hashes
     assert [t for t in a.hashes if a.hashes[t] != c.hashes[t]] == [
         "/diagnostics/playback_transmitter"
     ]
 
 
-def digest(hashes: dict[str, str], **metrics: float) -> playback.Digest:
-    base = {name: 0.5 for name in playback.METRIC_TOLERANCE}
+def make_digest(hashes: dict[str, str], **metrics: float) -> digest.Digest:
+    base = {name: 0.5 for name in lockstep.METRIC_TOLERANCE}
     base.update(metrics)
-    return playback.Digest(hashes=hashes, metrics=base, red_checks=[])
+    return digest.Digest(hashes=hashes, metrics=base, red_checks=[])
 
 
 DEPTH_TOPIC = "/robot_markers"
 
 
-def tracked(hashes: dict[str, str], x: float = 1.0, angular: float = 0.2) -> playback.Digest:
-    got = digest(hashes)
-    got.series = playback.Series(
+def tracked(hashes: dict[str, str], x: float = 1.0, angular: float = 0.2) -> digest.Digest:
+    got = make_digest(hashes)
+    got.series = digest.Series(
         robots=[
-            playback.RobotFrame({"our_robot_1": playback.Position(x, 0.5)}),
-            playback.RobotFrame({"our_robot_1": playback.Position(x, 0.6)}),
+            digest.RobotFrame({"our_robot_1": digest.Position(x, 0.5)}),
+            digest.RobotFrame({"our_robot_1": digest.Position(x, 0.6)}),
         ],
-        commands=[playback.Command(0.1, angular), playback.Command(0.1, angular)],
+        commands=[digest.Command(0.1, angular), digest.Command(0.1, angular)],
     )
     return got
 
 
-def reference(got: playback.Digest) -> playback.LockstepReference:
+def reference(got: digest.Digest) -> digest.LockstepReference:
     return got.lockstep_reference()
 
 
 def test_depth_driven_topics_pass_within_one_millimetre() -> None:
     stored = reference(tracked({"/a": "1", DEPTH_TOPIC: "1"}))
-    problems, notes = playback.match_lockstep(
+    problems, notes = lockstep.match_lockstep(
         "clip", stored, tracked({"/a": "1", DEPTH_TOPIC: "2"}, x=1.000004)
     )
     assert problems == []
@@ -211,11 +212,11 @@ def test_depth_driven_topics_pass_within_one_millimetre() -> None:
 
 def test_depth_driven_topics_fail_past_tolerance_or_without_a_series() -> None:
     stored = reference(tracked({"/a": "1", DEPTH_TOPIC: "1"}))
-    moved, _ = playback.match_lockstep(
+    moved, _ = lockstep.match_lockstep(
         "clip", stored, tracked({"/a": "1", DEPTH_TOPIC: "2"}, x=1.002)
     )
     assert moved[0] == "clip: frame 0 our_robot_1 moved 2.000 mm"
-    steered, _ = playback.match_lockstep(
+    steered, _ = lockstep.match_lockstep(
         "clip", stored, tracked({"/a": "1", DEPTH_TOPIC: "2"}, angular=0.21)
     )
     assert steered[0] == (
@@ -223,28 +224,28 @@ def test_depth_driven_topics_fail_past_tolerance_or_without_a_series() -> None:
     )
     bare = reference(tracked({"/a": "1", DEPTH_TOPIC: "1"}))
     bare.series = None
-    unmatched, _ = playback.match_lockstep("clip", bare, tracked({"/a": "1", DEPTH_TOPIC: "2"}))
+    unmatched, _ = lockstep.match_lockstep("clip", bare, tracked({"/a": "1", DEPTH_TOPIC: "2"}))
     assert unmatched[0] == "clip: 1 topics differ and the reference has no series"
 
 
 def test_an_upstream_topic_change_fails_even_with_a_matching_series() -> None:
     stored = reference(tracked({"/a": "1", DEPTH_TOPIC: "1"}))
-    problems, _ = playback.match_lockstep("clip", stored, tracked({"/a": "2", DEPTH_TOPIC: "2"}))
+    problems, _ = lockstep.match_lockstep("clip", stored, tracked({"/a": "2", DEPTH_TOPIC: "2"}))
     assert problems[0] == f"clip: 2 topics differ: /a, {DEPTH_TOPIC}"
-    problems, _ = playback.match_lockstep("clip", stored, tracked({DEPTH_TOPIC: "1"}))
+    problems, _ = lockstep.match_lockstep("clip", stored, tracked({DEPTH_TOPIC: "1"}))
     assert problems[0] == "clip: 1 topics differ: /a"
 
 
 def test_baselines_hold_only_the_realtime_tier(tmp_path: Path) -> None:
-    baselines = playback.Baselines()
-    baselines.machine("m")["clip"] = playback.realtime_bounds([realtime_digest(20.0, 0.1)])
-    playback.save_baselines(baselines, tmp_path / "b.json")
+    baselines = realtime.Baselines()
+    baselines.machine("m")["clip"] = realtime.realtime_bounds([realtime_digest(20.0, 0.1)])
+    realtime.save_baselines(baselines, tmp_path / "b.json")
     assert list(json.loads((tmp_path / "b.json").read_text())) == ["realtime"]
-    assert playback.load_baselines(tmp_path / "b.json") == baselines
+    assert realtime.load_baselines(tmp_path / "b.json") == baselines
 
 
-def realtime_digest(latency: float, drop: float, red: list[str] | None = None) -> playback.Digest:
-    return playback.Digest(
+def realtime_digest(latency: float, drop: float, red: list[str] | None = None) -> digest.Digest:
+    return digest.Digest(
         hashes={},
         metrics={"latency_p95_ms": latency, "frame_drop_rate": drop},
         red_checks=red or [],
@@ -253,62 +254,60 @@ def realtime_digest(latency: float, drop: float, red: list[str] | None = None) -
 
 def test_realtime_bounds_fail_only_above_the_aa_spread_plus_a_floor() -> None:
     runs = [realtime_digest(20.0, 0.0), realtime_digest(30.0, 0.01, ["imu_link"])]
-    bounds = playback.realtime_bounds(runs)
+    bounds = realtime.realtime_bounds(runs)
     assert bounds.metrics == {
-        "latency_p95_ms": playback.Bounds(20.0, 30.0),
-        "frame_drop_rate": playback.Bounds(0.0, 0.01),
+        "latency_p95_ms": realtime.Bounds(20.0, 30.0),
+        "frame_drop_rate": realtime.Bounds(0.0, 0.01),
     }
-    baselines = playback.Baselines()
+    baselines = realtime.Baselines()
     baselines.machine("m")["clip"] = bounds
-    assert playback.compare_realtime("clip", realtime_digest(39.9, 0.03), baselines, "m") == []
+    assert realtime.compare_realtime("clip", realtime_digest(39.9, 0.03), baselines, "m") == []
     assert (
-        playback.compare_realtime("clip", realtime_digest(1.0, 0.0, ["imu_link"]), baselines, "m")
+        realtime.compare_realtime("clip", realtime_digest(1.0, 0.0, ["imu_link"]), baselines, "m")
         == []
     )
-    slow = playback.compare_realtime("clip", realtime_digest(40.5, 0.0), baselines, "m")
+    slow = realtime.compare_realtime("clip", realtime_digest(40.5, 0.0), baselines, "m")
     assert len(slow) == 1 and "latency_p95_ms" in slow[0]
-    dropping = playback.compare_realtime("clip", realtime_digest(25.0, 0.05), baselines, "m")
+    dropping = realtime.compare_realtime("clip", realtime_digest(25.0, 0.05), baselines, "m")
     assert len(dropping) == 1 and "frame_drop_rate" in dropping[0]
-    red = playback.compare_realtime(
+    red = realtime.compare_realtime(
         "clip", realtime_digest(25.0, 0.0, ["crsf_link"]), baselines, "m"
     )
     assert red == ["clip: new red checks ['crsf_link']"]
-    assert playback.compare_realtime("clip", realtime_digest(25.0, 0.0), baselines, "other") == [
+    assert realtime.compare_realtime("clip", realtime_digest(25.0, 0.0), baselines, "other") == [
         "clip: no realtime baseline for other"
     ]
 
 
-def clip(name: str = "clip") -> playback.Clip:
-    return playback.Clip(name, "rec", "mrs_buff_mk3", 10, 0, Path("/x.svo2"))
+def clip(name: str = "clip") -> clips.Clip:
+    return clips.Clip(name, "rec", "mrs_buff_mk3", 10, 0, Path("/x.svo2"))
 
 
-def fake_runs(monkeypatch: pytest.MonkeyPatch, results: list[playback.Digest]) -> list[Path]:
+def fake_runs(monkeypatch: pytest.MonkeyPatch, results: list[digest.Digest]) -> list[Path]:
     calls: list[Path] = []
     queue = list(results)
 
-    def run_clip(
-        c: playback.Clip, tier: str, out_dir: Path, app_root: Path = playback.REPO_ROOT
-    ) -> Path:
+    def run_clip(c: clips.Clip, tier: str, out_dir: Path, app_root: Path = REPO_ROOT) -> Path:
         calls.append(out_dir)
         return out_dir
 
-    monkeypatch.setattr(playback, "run_clip", run_clip)
-    monkeypatch.setattr(playback, "digest_mcap", lambda path, tier: queue.pop(0))
+    monkeypatch.setattr(digest, "run_clip", run_clip)
+    monkeypatch.setattr(digest, "digest_mcap", lambda path, tier: queue.pop(0))
     return calls
 
 
 def test_clip_profile_extends_the_tier_profile_and_limits_frames(tmp_path: Path) -> None:
-    c = playback.Clip("clip", "rec", "mrs_buff_mk3", 1800, 3000, Path("/data/rec.svo2"))
-    lockstep = tomllib.loads(playback.clip_profile_text(c, "lockstep", tmp_path))
-    assert lockstep["extends"] == "playback/mrs_buff_mk3_lockstep"
-    assert lockstep["rgbd_camera"] == {
+    c = clips.Clip("clip", "rec", "mrs_buff_mk3", 1800, 3000, Path("/data/rec.svo2"))
+    lockstep_profile = tomllib.loads(clips.clip_profile_text(c, "lockstep", tmp_path))
+    assert lockstep_profile["extends"] == "playback/mrs_buff_mk3_lockstep"
+    assert lockstep_profile["rgbd_camera"] == {
         "svo_file_path": "/data/rec.svo2",
         "svo_start_frame": 3000,
         "svo_max_frames": 1800,
     }
-    assert lockstep["mcap"] == {"enable": True, "recordings_dir": str(tmp_path)}
-    realtime = tomllib.loads(playback.clip_profile_text(c, "realtime", tmp_path))
-    assert realtime["extends"] == "playback/mrs_buff_mk3_playback"
+    assert lockstep_profile["mcap"] == {"enable": True, "recordings_dir": str(tmp_path)}
+    realtime_profile = tomllib.loads(clips.clip_profile_text(c, "realtime", tmp_path))
+    assert realtime_profile["extends"] == "playback/mrs_buff_mk3_playback"
 
 
 def test_load_clips_takes_start_frames_from_the_catalog(tmp_path: Path) -> None:
@@ -322,30 +321,30 @@ def test_load_clips_takes_start_frames_from_the_catalog(tmp_path: Path) -> None:
         '[clips.one]\nrecording = "a"\nrobot = "r"\nframes = 10\n'
         '[clips.two]\nrecording = "b"\nrobot = "r"\nframes = 20\nstart_frame = 5\n'
     )
-    one, two = playback.load_clips(clips_file, catalog)
-    assert (one.start_frame, one.svo_path) == (700, playback.REPO_ROOT / "data/a.svo2")
+    one, two = clips.load_clips(clips_file, catalog)
+    assert (one.start_frame, one.svo_path) == (700, REPO_ROOT / "data/a.svo2")
     assert (two.start_frame, two.svo_path) == (5, Path("/abs/b.svo2"))
     clips_file.write_text('[clips.bad]\nrecording = "missing"\nrobot = "r"\nframes = 1\n')
     with pytest.raises(ValueError, match="unknown recording 'missing'"):
-        playback.load_clips(clips_file, catalog)
+        clips.load_clips(clips_file, catalog)
 
 
 def test_every_committed_clip_resolves_and_has_a_realtime_baseline() -> None:
-    clips = playback.load_clips()
-    assert len(clips) >= 3
-    for c in clips:
-        assert (playback.REPO_ROOT / "config" / f"{c.profile('lockstep')}.toml").exists()
-        assert (playback.REPO_ROOT / "config" / f"{c.profile('realtime')}.toml").exists()
-    stored = playback.load_baselines().machines
+    committed = clips.load_clips()
+    assert len(committed) >= 3
+    for c in committed:
+        assert (REPO_ROOT / "config" / f"{c.profile('lockstep')}.toml").exists()
+        assert (REPO_ROOT / "config" / f"{c.profile('realtime')}.toml").exists()
+    stored = realtime.load_baselines().machines
     assert stored, "no realtime baseline recorded"
     for machine, own in stored.items():
-        assert sorted(own) == sorted(c.name for c in clips), machine
+        assert sorted(own) == sorted(c.name for c in committed), machine
 
 
 def test_prune_keeps_the_newest_runs(tmp_path: Path) -> None:
     for name in ["2026-01-01_a", "2026-01-02_a", "2026-01-03_a"]:
         (tmp_path / name).mkdir()
-    playback.prune_runs(tmp_path, keep=2)
+    clips.prune_runs(tmp_path, keep=2)
     assert sorted(p.name for p in tmp_path.iterdir()) == ["2026-01-02_a", "2026-01-03_a"]
 
 
@@ -371,17 +370,17 @@ def test_baseline_records_realtime_bounds_over_the_aa_runs(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     calls = fake_runs(monkeypatch, [realtime_digest(20.0, 0.1), realtime_digest(22.0, 0.3)])
-    saved: list[playback.Baselines] = []
-    monkeypatch.setattr(playback, "machine_class", lambda: "m")
-    monkeypatch.setattr(playback, "selected_clips", lambda names: [clip()])
-    monkeypatch.setattr(playback, "new_run_dir", lambda tier: tmp_path)
-    monkeypatch.setattr(playback, "load_baselines", playback.Baselines)
-    monkeypatch.setattr(playback, "save_baselines", saved.append)
-    assert playback.record_baseline(runs=2) == 0
+    saved: list[realtime.Baselines] = []
+    monkeypatch.setattr(clips, "machine_class", lambda: "m")
+    monkeypatch.setattr(clips, "selected_clips", lambda names: [clip()])
+    monkeypatch.setattr(clips, "new_run_dir", lambda tier: tmp_path)
+    monkeypatch.setattr(realtime, "load_baselines", realtime.Baselines)
+    monkeypatch.setattr(realtime, "save_baselines", saved.append)
+    assert realtime.record_baseline(runs=2) == 0
     assert len(calls) == 2
     stored = saved[0].realtime("m", "clip")
     assert stored is not None and stored.runs == 2
-    assert stored.metrics["frame_drop_rate"] == playback.Bounds(0.1, 0.3)
+    assert stored.metrics["frame_drop_rate"] == realtime.Bounds(0.1, 0.3)
 
 
 def test_lockstep_check_defaults_to_the_local_reference(
@@ -390,10 +389,10 @@ def test_lockstep_check_defaults_to_the_local_reference(
     good = tracked({"/a": "1"})
     fake_runs(monkeypatch, [good, good])
     local = tmp_path / "playback_last"
-    monkeypatch.setattr(playback, "LOCAL_REFERENCE_DIR", local)
-    monkeypatch.setattr(playback, "machine_class", lambda: "m")
-    monkeypatch.setattr(playback, "selected_clips", lambda names: [clip()])
-    monkeypatch.setattr(playback, "new_run_dir", lambda tier: tmp_path)
-    monkeypatch.setattr(playback.metrics_report, "current_sha", lambda root=None: "abc12345")
-    assert playback.check("lockstep") == 0
-    assert [n.sha for n in playback.load_nightlies(local / "m.json")] == ["abc12345"]
+    monkeypatch.setattr(lockstep, "LOCAL_REFERENCE_DIR", local)
+    monkeypatch.setattr(clips, "machine_class", lambda: "m")
+    monkeypatch.setattr(clips, "selected_clips", lambda names: [clip()])
+    monkeypatch.setattr(clips, "new_run_dir", lambda tier: tmp_path)
+    monkeypatch.setattr(metrics_report, "current_sha", lambda root=None: "abc12345")
+    assert check.check("lockstep") == 0
+    assert [n.sha for n in lockstep.load_nightlies(local / "m.json")] == ["abc12345"]
