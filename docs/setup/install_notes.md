@@ -41,6 +41,17 @@ Ubuntu's `~/.profile` only adds `~/.local/bin` to `PATH` when the directory exis
 
 Ubuntu 24.04 carries `clang-*-18` in its own repos. Older releases do not, so apt.llvm.org is added for them. It publishes amd64 and arm64, which covers both the dev boxes and the Jetson.
 
+## protobuf
+
+`install/install_protobuf.sh` builds the protobuf release in `.protobuf-version` from source, with the abseil release that protobuf pins, into `/opt/protobuf-<version>`. The distro packages are 3.12 on Ubuntu 22.04 and 3.21 on 24.04, and those generate different code, the same problem `.llvm-version` solves for clang-format.
+
+- Both libraries build shared into `/opt/protobuf-<version>/lib`, where they find each other through protobuf's `$ORIGIN` runpath. A process that links `auto_battlebot_lib` must load one libprotobuf, and a static copy linked through a shared library lands on every executable's link line too.
+- Both build as C++20, the app's standard. abseil bakes the standard into the installed `absl/base/options.h` (`ABSL_OPTION_USE_STD_ORDERING 1` under C++20), and a C++17 build would use its own ordering types where C++20 callers expect `std::strong_ordering`.
+- The build runs 6 jobs under a 16 GB `systemd-run` scope when a user systemd session exists, and uncapped otherwise (the Docker build).
+- The Python runtime in `pyproject.toml` and `install/python_constraints.txt` is the same release: protobuf `36.2` is Python `7.36.2`. `install/tests/test_protobuf_pins.py` checks they agree.
+- `grpcio-tools` is pinned beside protobuf for nanopb. nanopb's PlatformIO script runs `pip install grpcio-tools` into PlatformIO's Python, which is the project venv, whenever `import grpc_tools` fails. An unpinned install pulls the newest `grpcio-tools`, and that raises protobuf past the pin. With the pin installed, the import succeeds and the script installs nothing. Pick a `grpcio-tools` whose protobuf range includes the pinned release.
+- A second run skips the build when `/opt/protobuf-<version>/bin/protoc` reports the pinned version. To upgrade, change `.protobuf-version`, `PROTOBUF_SHA256` in the script, both Python protobuf pins, and the `grpcio` and `grpcio-tools` pins.
+
 ## clang-tidy cache
 
 `install/install_clang_tidy_cache.sh` installs ctcache, pinned to commit `0c7fee26e09ae8a393ed7d56164102da118ab23a`. ctcache does not cut releases, and the hash it computes is part of our cache key, so an unpinned upgrade would quietly invalidate every entry.

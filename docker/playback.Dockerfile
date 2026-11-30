@@ -7,8 +7,8 @@
 #
 # Layers are ordered most-stable-first. Rebuild triggers are limited to
 # install/base_packages.txt, install/ubuntu_24_packages.txt, .llvm-version,
-# pyproject.toml, and the version pins below. Editing pyproject.toml rebuilds only the
-# trailing Python layer.
+# .protobuf-version, pyproject.toml, and the version pins below. Editing pyproject.toml
+# rebuilds only the trailing Python layer.
 #
 # The base matches the reference desktop exactly: ZED SDK 5.1, CUDA 13.0,
 # Ubuntu 24.04. Using the Stereolabs image avoids running the interactive ZED .run
@@ -96,6 +96,11 @@ RUN apt-get update \
     && source /install/install_llvm_toolchain.sh \
     && install_llvm_toolchain \
     && rm -rf /var/lib/apt/lists/*
+
+COPY .protobuf-version /
+COPY install/install_protobuf.sh /install/
+RUN source /install/install_protobuf.sh \
+    && install_protobuf
 
 # --- Layer 5: writable paths for an arbitrary UID -----------------------------------
 # run_playback.sh passes --user "$(id -u):$(id -g)" so build artifacts land in the bind

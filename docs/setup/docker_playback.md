@@ -27,6 +27,7 @@ Rebuild the image only when one of these changes:
 - `install/base_packages.txt`
 - `install/ubuntu_24_packages.txt`
 - `.llvm-version`
+- `.protobuf-version`
 - the `TENSORRT_VERSION` pin or base image in `docker/playback.Dockerfile`
 
 The `FetchContent` dependency tree (tomlplusplus, CLI11, magic_enum, spdlog) lands
