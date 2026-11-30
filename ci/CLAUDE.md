@@ -90,7 +90,8 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
   - `.complete` marks a finished build. A directory without it is deleted and rebuilt; a failed
     build is deleted and fails the step.
   - `~ci/venv` points at the last venv a job used. The 3 most recently used venvs stay
-    (`CI_KEEP_VENVS`); older ones and failed builds are deleted, about 3 GB each.
+    (`CI_KEEP_VENVS`); older ones and failed builds are deleted. A venv is 2.8 GB on compute-1
+    and 13 GB on megamind. The first builds took about 2 min and 8 min.
   - Never edit a venv under `~ci/venvs/` by hand: the key would no longer describe it.
 
 ## What each run tests
