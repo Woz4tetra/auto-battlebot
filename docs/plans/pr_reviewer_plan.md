@@ -5,8 +5,8 @@ replaces the `verifier` agent and the Stop hook, which were removed 2026-11-28 (
 Q55). This plan fixes the interfaces; the build is a later work package.
 
 - **Trigger.** A `/review` comment on a PR. `.forgejo/workflows/review.yml` listens on
-  `issue_comment` (`created`) and skips any comment that does not start with `/review`. No push
-  trigger: reviews run only when I ask.
+  `pull_request_comment` (`created`) and skips any comment that does not start with `/review`.
+  No push trigger: reviews run only when I ask.
 - **Where it runs.** Claude reviews run on the `review` runner on genericservername, which stays
   free while megamind trains or runs CI, and the Claude API does not need megamind. Local-model
   reviews run on the `x86` runner on megamind, next to the GPU.
@@ -28,15 +28,18 @@ Q55). This plan fixes the interfaces; the build is a later work package.
 
 ## Comment trigger behaviour
 
-Probe results from `review.yml` on Forgejo 17 (issue #39, PR #40):
+Probe results from `review.yml` on Forgejo 17 (issues #39 and #43):
 
 - Which workflow file runs: `main`'s. A `/review probe` comment on PR #40 (comment 199,
   2026-11-30), whose branch adds `review.yml`, started no run within 60 s; only push run 106
   appeared. A PR cannot change the reviewer that reviews it, and `review.yml` changes take effect
   only after merge.
-- Event name a PR comment fires (`issue_comment` or `pull_request_comment`): pending. The probe
-  listens on both and echoes `github.event_name`; the first `/review` after PR #40 merges answers
-  it, and the unused trigger gets dropped.
+- Event name: both. `/review` on PR #42 (comment 242, 2026-11-30) started run 121
+  (`issue_comment`) and run 122 (`pull_request_comment`) 8 s apart, so listening on both reviews
+  every PR twice. `review.yml` listens on `pull_request_comment` only.
+- Both runs read `main`'s `review.yml` (`ref=refs/heads/main`, c3eef67c), got `number=42` and the
+  comment body, ran `claude --version` (2.1.323) on the `review` runner, and fetched
+  `refs/pull/42/head` (7aa726c) over `http://forgejo:3000`.
 
 ## Backends
 

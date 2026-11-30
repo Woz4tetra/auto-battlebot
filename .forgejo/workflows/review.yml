@@ -1,7 +1,5 @@
 name: review
 on:
-  issue_comment:
-    types: [created]
   pull_request_comment:
     types: [created]
 jobs:
@@ -15,12 +13,11 @@ jobs:
           REF: ${{ github.ref }}
           SHA: ${{ github.sha }}
           NUMBER: ${{ github.event.issue.number }}
-          IS_PR: ${{ github.event.issue.pull_request != null }}
           BODY: ${{ github.event.comment.body }}
           AUTHOR: ${{ github.event.comment.user.login }}
         run: |
           echo "event=$EVENT ref=$REF sha=$SHA"
-          echo "number=$NUMBER is_pr=$IS_PR author=$AUTHOR"
+          echo "number=$NUMBER author=$AUTHOR"
           echo "body=$BODY"
           claude --version
       - name: checkout PR head
