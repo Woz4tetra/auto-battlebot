@@ -25,13 +25,15 @@ Q55). This plan fixes the interfaces; the build is a later work package.
 
 ## Comment trigger behaviour
 
-Probe results from `review.yml` on Forgejo 17 (issue #39):
+Probe results from `review.yml` on Forgejo 17 (issue #39, PR #40):
 
-- Event name a PR comment fires: pending.
-- Which workflow file runs (PR head or `main`): pending.
-
-If `main`'s copy runs, a PR cannot change the reviewer that reviews it, and `review.yml` changes
-take effect only after merge.
+- Which workflow file runs: `main`'s. A `/review probe` comment on PR #40 (comment 199,
+  2026-11-30), whose branch adds `review.yml`, started no run within 60 s; only push run 106
+  appeared. A PR cannot change the reviewer that reviews it, and `review.yml` changes take effect
+  only after merge.
+- Event name a PR comment fires (`issue_comment` or `pull_request_comment`): pending. The probe
+  listens on both and echoes `github.event_name`; the first `/review` after PR #40 merges answers
+  it, and the unused trigger gets dropped.
 
 ## Backends
 
