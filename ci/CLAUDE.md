@@ -76,10 +76,23 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
   build from that tree, so its `config/` applies. Base runs first and writes `compare_ref/`; head
   is gated on it with `--runs 1`. Neither side's gate fails the run. Start it from Actions >
   compare > Run workflow.
-- `ci/link_data.sh` links `~ci/venv`, `~ci/ci-data/{svo,models,third_party/foxglove}` into the
+- `ci/link_data.sh` links `~ci/ci-data/{svo,models,third_party/foxglove}` and a venv into the
   checkout, re-points the venv's editable install at it (`pip install -e . --no-deps`), and runs
-  `npm ci --prefix web` with a cache in `~ci/ci-data/npm`. Rebuild `~ci/venv` with
-  `scripts/setup_python.sh` when `pyproject.toml` changes.
+  `npm ci --prefix web` with a cache in `~ci/ci-data/npm`. `--data-only` links `~ci/venv` and
+  builds nothing.
+- Venvs live in `~ci/venvs/<key>`. The key is the first 16 hex of a sha256 over `pyproject.toml`,
+  `install/python_constraints.txt`, `scripts/setup_python.sh`, the three `install/` scripts it
+  sources, `uname -m`, the `/etc/os-release` `VERSION_ID`, and the first line of
+  `/etc/nv_tegra_release`. A pin change gets its own venv, so it never changes another branch's.
+  - A missing key runs `scripts/setup_python.sh --no-recreate` with `AUTO_BATTLEBOT_VENV_DIR`
+    set to that path, under `flock ~ci/venvs/.lock`, with the output in `~ci/venvs/<key>.log`.
+    A full build downloads torch, so it adds minutes to that job.
+  - `.complete` marks a finished build. A directory without it is deleted and rebuilt; a failed
+    build is deleted and fails the step.
+  - `~ci/venv` points at the last venv a job used. The 3 most recently used venvs stay
+    (`CI_KEEP_VENVS`); older ones and failed builds are deleted. A venv is 2.8 GB on compute-1
+    and 13 GB on megamind. The first builds took about 2 min and 8 min.
+  - Never edit a venv under `~ci/venvs/` by hand: the key would no longer describe it.
 
 ## What each run tests
 
@@ -156,9 +169,9 @@ Jobs run any pushed code, so `ci` reaches Forgejo and the public internet and no
   `genericservername:443`. megamind has no tag (it would drop my own access), so only nftables
   confines it there.
 - megamind: `ci-egress.service` (oneshot, before `forgejo-runner.service`) loads the table;
-  `/etc/hosts` maps `genericservername.tail291fd.ts.net` to `100.97.149.90` (no MagicDNS); build
-  `~ci/venv` with `PATH`, `CUDA_ROOT` and `CPATH` at `/usr/local/cuda` or pycuda fails on
-  `cuda.h`.
+  `/etc/hosts` maps `genericservername.tail291fd.ts.net` to `100.97.149.90` (no MagicDNS).
+  `ci/link_data.sh` builds venvs with `PATH`, `CUDA_ROOT` and `CPATH` at `/usr/local/cuda`, or
+  pycuda fails on `cuda.h`.
 - HIL never runs in CI: the CI Jetson has no route to the robot network and HIL needs someone
   driving the robot. It stays a dev-box command.
 
