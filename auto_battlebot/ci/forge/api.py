@@ -9,6 +9,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import TypeAlias
 
+from auto_battlebot.ci.field import GATEWAY_CODES
 from auto_battlebot.ci.status import Forge
 from auto_battlebot.json_types import JsonValue, ParsedTable, ParsedValue, as_dict, as_int, as_list
 
@@ -18,6 +19,10 @@ Query: TypeAlias = "dict[str, QueryValue]"
 
 class ForgeError(Exception):
     """An API call that Forgejo answered with an error."""
+
+
+class ForgeUnreachableError(ForgeError):
+    """Forgejo did not answer: the host, the proxy, or the container is down."""
 
 
 @dataclass(frozen=True)
@@ -297,9 +302,14 @@ class Client:
                 reply: bytes = response.read()
                 return reply
         except urllib.error.HTTPError as error:
+            if error.code in GATEWAY_CODES:
+                raise ForgeUnreachableError(f"{self.forge.url}: HTTP {error.code}") from error
             raise ForgeError(
                 f"HTTP {error.code} on {route}: {api_message(error.read())}"
             ) from error
+        except OSError as error:
+            reason = getattr(error, "reason", error)
+            raise ForgeUnreachableError(f"{self.forge.url}: {reason}") from error
 
     def json(
         self,
