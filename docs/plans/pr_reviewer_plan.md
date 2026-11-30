@@ -45,11 +45,10 @@ gathering and the review post are shared steps.
 
 ### Claude Code on genericservername
 
-- `review-runner` is a container in its own compose project, `~/review-runner/` on
-  genericservername, built from `ci/review_runner.Dockerfile` (node 22, forgejo-runner 13.2.2,
-  Claude Code 2.1.323) with `ci/review_runner.compose.yml`. Label `review:host`, `capacity: 1`,
-  20 min timeout, 2 CPUs and 4 GB.
-- It joins `home-apps_default` and talks to Forgejo at `http://forgejo:3000`. The tailnet URL
+- `review-runner` is a service in the home-apps stack (`~/home-apps/review-runner/`), since any
+  Forgejo repo can use it: node 22, forgejo-runner 13.2.2, Claude Code 2.1.323. Label
+  `review:host`, `capacity: 1`, 20 min timeout, 2 CPUs and 4 GB.
+- It talks to Forgejo at `http://forgejo:3000`. The tailnet URL
   times out from a bridge container. Jobs read `FORGEJO_INTERNAL_URL` from the runner's `envs`
   for checkout and API calls, since `github.server_url` is the tailnet URL.
 - The job runs
@@ -69,9 +68,10 @@ gathering and the review post are shared steps.
 - `/review local` runs on the `x86` runner. Its first step runs
   `training/gpu_queue.py status --json`. If a training job holds the GPU, it posts a PR comment
   that names the running job and suggests `/review claude`, then exits 0.
-- The model is served on the A6000 by vLLM or llama.cpp `llama-server` as its own systemd unit,
-  bound to `127.0.0.1`. `ci_egress` accepts `lo` and drops RFC 1918, so a server on megamind's LAN
-  address is unreachable from `ci`. The unit stops while training holds the GPU.
+- Start with the model home-apps already serves on megamind: vLLM with Gemma 4 31B (FP8) behind
+  `vlm-gate` on port 8001 (`~/home-apps/megamind/README.md`). The job reaches it at
+  `http://127.0.0.1:8001`, which `ci_egress` allows on `lo`; megamind's LAN address is dropped.
+  `vlm-gate` sleeps the model after a day idle, so the first review after that waits for a load.
 - opencode reads an OpenAI-compatible provider entry from `~ci/.config/opencode/` and runs as
   `opencode run "<prompt>"` in the checkout.
 
@@ -88,7 +88,7 @@ gathering and the review post are shared steps.
 1. List the 33 skipped tests in a nightly x86 pytest run (`pytest -rs` on the `x86` runner) and
    confirm the `gpu` tests ran. Nightly run 92 (ff5d9932) logged 1202 passed, 33 skipped, without
    the reasons.
-2. Register `review-runner` and start it (`ci/CLAUDE.md`, Machines), then merge PR #40 and post
+2. Register `review-runner` and start it (`~/home-apps/review-runner/README.md`), then merge PR #40 and post
    `/review` to settle the event name.
 3. Create the bot account and the `REVIEW_BOT_TOKEN` and `ANTHROPIC_API_KEY` secrets.
 4. Build the Claude Code job in `review.yml`.

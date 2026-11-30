@@ -10,7 +10,7 @@ Topology diagram: `docs/diagrams/forgejo_ci_topology.svg`.
 
 | Box | Role | Access |
 | --- | --- | --- |
-| genericservername | Forgejo 17 (`home-apps-forgejo`), `github-sync`, `review` runner (`review-runner`) | `ssh genericservername`; compose project in `~/home-apps` |
+| genericservername | Forgejo 17 (`home-apps-forgejo`), `github-sync`, `review-runner` | `ssh genericservername`; compose project in `~/home-apps` |
 | auto-battlebot-compute-1 | `jetson` runner, user `ci` | `ssh -i ~/.ssh/auto-battlebot-compute-1 ben@auto-battlebot-compute-1` |
 | megamind | `x86` runner, user `ci` | |
 
@@ -24,16 +24,11 @@ Topology diagram: `docs/diagrams/forgejo_ci_topology.svg`.
 - Runner v13 has no `register`: Site administration > Actions > Runners > Create new runner gives
   a UUID and token for `~ci/runner/config.yml`. `POST /repos/beb/auto-battlebot/actions/runners`
   with a `name` returns the same pair for a repo-level runner.
-- `review-runner` on genericservername: a container in its own compose project in
-  `~/review-runner/` (`compose.yml` is `ci/review_runner.compose.yml`, beside
-  `ci/review_runner.Dockerfile`), on the `home-apps_default` network, label `review:host`, 20 min
-  timeout. `data/config.yml` (mode 600) points at `http://forgejo:3000/` and sets
-  `FORGEJO_INTERNAL_URL` for jobs. The tailnet URL times out from a bridge container. Deploy:
-  ```bash
-  scp ci/review_runner.Dockerfile genericservername:review-runner/
-  scp ci/review_runner.compose.yml genericservername:review-runner/compose.yml
-  ssh genericservername 'cd ~/review-runner && docker compose up -d --build'
-  ```
+- `review-runner` (`home-apps-review-runner`) on genericservername: a service in the home-apps
+  stack, since any Forgejo repo can use it. Dockerfile, config and deploy steps:
+  `~/home-apps/review-runner/README.md`. Label `review:host`, Claude Code CLI, 20 min timeout,
+  reaches Forgejo at `http://forgejo:3000` and passes jobs `FORGEJO_INTERNAL_URL`. The tailnet
+  URL times out from a bridge container.
 
 ## Remotes and PRs
 
