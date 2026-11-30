@@ -75,6 +75,35 @@ gathering and the review post are shared steps.
 - opencode reads an OpenAI-compatible provider entry from `~ci/.config/opencode/` and runs as
   `opencode run "<prompt>"` in the checkout.
 
+## Forgejo infrastructure moves to home-apps
+
+Anything a future Forgejo repo could use lives in `~/home-apps` (`Woz4tetra/home-apps`), beside
+Forgejo itself. auto-battlebot keeps only what its own workflows run. `review-runner` moved first
+(PR #40).
+
+| From (auto-battlebot) | To (home-apps) |
+| --- | --- |
+| `ci/forgejo-runner.service` | `forgejo-runner/forgejo-runner.service` |
+| `ci/forgejo-runner-x86-limits.conf` | `forgejo-runner/forgejo-runner-x86-limits.conf` |
+| `ci/github_sync.Dockerfile` | `github-sync/Dockerfile` (already a copy there) |
+| `auto_battlebot/ci/github_sync.py` and `auto_battlebot/ci/tests/test_github_sync.py` | `github-sync/` (`FORGEJO_REPO` already parameterizes the repo) |
+| `ci/CLAUDE.md` "Runner isolation" (`ci_egress.nft`, tailnet grant), "GitHub mirror", "Forgejo setup" | `forgejo-runner/README.md`, `github-sync/README.md`, the home-apps README Forgejo row |
+
+- Stays in auto-battlebot: `.forgejo/workflows/`, `ci/link_data.sh`, `ci/build_engines.sh`,
+  `ci/tests/`, `auto_battlebot/ci/forge/`, `auto_battlebot/ci/status.py`, and the parts of
+  `ci/CLAUDE.md` about this repo's workflows, venvs, CI data and test matrix.
+- `forgejo-runner/` holds the host-mode runner pieces for megamind and compute-1: the unit, the
+  x86 limits drop-in, the `ci_egress.nft` table (today only on the hosts), and an install script
+  that creates `ci` before loading the table. It never runs on genericservername; home-apps
+  `deploy/` stays for the genericservername stack.
+- `ci/CLAUDE.md` keeps the Machines table with one line per box pointing at the home-apps README
+  for setup, so agents in this repo still find the runners.
+- github-sync moves with its test. home-apps has no Python test runner yet, so add `pytest` in
+  `github-sync/` or keep the test here against a vendored copy; pick one when the move starts.
+- One PR per repo: the home-apps commit adds the files, then an auto-battlebot PR deletes them and
+  rewrites the doc paths. Deploys keep working throughout, since every box already reads its copy
+  from the host, not from the auto-battlebot checkout.
+
 ## Open questions
 
 - For the reviewer build: which open-weight model, how it handles a diff larger than its context,
@@ -92,5 +121,6 @@ gathering and the review post are shared steps.
    `/review` to settle the event name.
 3. Create the bot account and the `REVIEW_BOT_TOKEN` and `ANTHROPIC_API_KEY` secrets.
 4. Build the Claude Code job in `review.yml`.
-5. Pick the open-weight model and serving stack, then add the megamind job with its GPU-busy
+5. Move the Forgejo infrastructure files to home-apps (section above), home-apps first.
+6. Point opencode at the megamind vLLM endpoint, then add the megamind job with its GPU-busy
    reply.
