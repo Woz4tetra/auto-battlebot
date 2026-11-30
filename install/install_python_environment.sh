@@ -73,7 +73,7 @@ install_python_environment() {
 
     echo "Project root: $PROJECT_ROOT"
 
-    local VENV_DIR="$PROJECT_ROOT/venv"
+    local VENV_DIR="${AUTO_BATTLEBOT_VENV_DIR:-$PROJECT_ROOT/venv}"
 
     local REQUIRED_MAJOR=3
     local REQUIRED_MINOR
