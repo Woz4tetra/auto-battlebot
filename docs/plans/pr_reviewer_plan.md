@@ -5,15 +5,18 @@ replaces the `verifier` agent and the Stop hook, which were removed 2026-11-28 (
 Q55). This plan fixes the interfaces; the build is a later work package.
 
 - **Trigger.** A `/review` comment on a PR. `.forgejo/workflows/review.yml` listens on
-  `issue_comment` (`created`) and skips any comment that does not start with `/review`. The job
-  runs on the `x86` runner on megamind, so it gets the runner's `ci` user, `ci_egress` rules and
-  capped slice with no new service. No push trigger: reviews run only when I ask.
+  `issue_comment` (`created`) and skips any comment that does not start with `/review`. No push
+  trigger: reviews run only when I ask.
+- **Where it runs.** Claude reviews run on the `review` runner on genericservername, which stays
+  free while megamind trains or runs CI, and the Claude API does not need megamind. Local-model
+  reviews run on the `x86` runner on megamind, next to the GPU.
 - **Arguments.** Text after `/review` passes to the reviewer: `/review claude` or `/review local`
   picks the backend, and any other words narrow the scope (`/review src/navigation/`). A bare
   `/review` uses the default backend over the whole diff.
 - **Input.** The PR diff, the base and head shas, the PR description, and the root and
-  per-directory `CLAUDE.md` files the diff touches. The job checks out `refs/pull/<n>/head` and may
-  run `scripts/verify --changed` there. It never pushes.
+  per-directory `CLAUDE.md` files the diff touches. The job checks out `refs/pull/<n>/head`. The
+  megamind job may run `scripts/verify --changed` there; the genericservername job has no venv and
+  only reads files. Neither pushes.
 - **Output.** One Forgejo review per run, with inline comments anchored to file and line, through
   `POST /repos/{owner}/{repo}/pulls/{index}/reviews`. Agents read them with
   `forge pr view --comments`. Review state `COMMENT`, never `APPROVE` or `REQUEST_CHANGES`, so the
@@ -37,38 +40,40 @@ Probe results from `review.yml` on Forgejo 17 (issue #39, PR #40):
 
 ## Backends
 
-Both backends run inside the same job. The agent CLI changes; checkout, diff gathering and the
-review post stay the same.
+The two backends run as separate jobs in `review.yml`, gated on the command text. Checkout, diff
+gathering and the review post are shared steps.
 
-### Claude Code
+### Claude Code on genericservername
 
-- Install the Claude Code CLI into `~ci` on megamind and run it headless:
-  `claude -p "<prompt>" --output-format json --allowedTools "Read,Grep,Glob,Bash(scripts/verify:*)"`.
-  `--allowedTools` limits it to reading the checkout and running verify, so it cannot push or call
-  the Forgejo API itself.
-- Store the API key as the repo secret `ANTHROPIC_API_KEY` and pass it in `env`. The job never
-  writes it to disk.
-- `api.anthropic.com` is on the public internet, which `ci_egress` already allows on 443.
+- `review-runner` is a container in its own compose project, `~/review-runner/` on
+  genericservername, built from `ci/review_runner.Dockerfile` (node 22, forgejo-runner 13.2.2,
+  Claude Code 2.1.323) with `ci/review_runner.compose.yml`. Label `review:host`, `capacity: 1`,
+  20 min timeout, 2 CPUs and 4 GB.
+- It joins `home-apps_default` and talks to Forgejo at `http://forgejo:3000`. The tailnet URL
+  times out from a bridge container. Jobs read `FORGEJO_INTERNAL_URL` from the runner's `envs`
+  for checkout and API calls, since `github.server_url` is the tailnet URL.
+- The job runs
+  `claude -p "<prompt>" --output-format json --allowedTools "Read,Grep,Glob"`, so the agent reads
+  the checkout and cannot run code, push, or call the Forgejo API.
+- The API key is the repo secret `ANTHROPIC_API_KEY`, passed in `env` and never written to disk.
 - `anthropic/claude-code-action` does not work: it calls the GitHub API for PR context and
-  comments. Call the CLI directly and post through the Forgejo API.
+  comments.
 - The agent returns findings as JSON (file, line, body); a Python step converts them into the
   review payload, so the model never formats Forgejo API calls.
-- Costs API credits per run, so it stays on demand only.
+- The workflow comes from `main`, and the agent cannot execute PR code, so a PR cannot run
+  commands in this container. The container can still reach the LAN through Docker's NAT; add an
+  egress rule before the job runs anything from the checkout.
 
-### Open-weight model on megamind
+### opencode on megamind
 
-- Serve the model on the A6000 with an OpenAI-compatible server (vLLM or llama.cpp `llama-server`),
+- `/review local` runs on the `x86` runner. Its first step runs
+  `training/gpu_queue.py status --json`. If a training job holds the GPU, it posts a PR comment
+  that names the running job and suggests `/review claude`, then exits 0.
+- The model is served on the A6000 by vLLM or llama.cpp `llama-server` as its own systemd unit,
   bound to `127.0.0.1`. `ci_egress` accepts `lo` and drops RFC 1918, so a server on megamind's LAN
-  address is unreachable from the `ci` user.
-- Point opencode at it with an OpenAI-compatible provider entry in `~ci/.config/opencode/`, and
-  run `opencode run "<prompt>"` in the checkout.
-- The server runs as its own systemd unit, not inside the job, so model load time (minutes for a
-  30B-class model) is paid once.
-- The A6000 is shared with training. Before starting, the job checks
-  `training/gpu_queue.py status --json` and posts a "GPU busy, retry later" comment instead of
-  waiting while a training job runs. The serving unit stops while training holds the GPU.
-- opencode also supports the Anthropic provider, so one harness could drive both backends. Pick
-  between opencode-for-both and `claude -p` for Claude when the build starts.
+  address is unreachable from `ci`. The unit stops while training holds the GPU.
+- opencode reads an OpenAI-compatible provider entry from `~ci/.config/opencode/` and runs as
+  `opencode run "<prompt>"` in the checkout.
 
 ## Open questions
 
@@ -83,6 +88,9 @@ review post stay the same.
 1. List the 33 skipped tests in a nightly x86 pytest run (`pytest -rs` on the `x86` runner) and
    confirm the `gpu` tests ran. Nightly run 92 (ff5d9932) logged 1202 passed, 33 skipped, without
    the reasons.
-2. Create the bot account and the `REVIEW_BOT_TOKEN` and `ANTHROPIC_API_KEY` secrets.
-3. Build the Claude Code backend in `review.yml` first, since it needs no model serving.
-4. Pick the open-weight model and serving stack, then add the local backend.
+2. Register `review-runner` and start it (`ci/CLAUDE.md`, Machines), then merge PR #40 and post
+   `/review` to settle the event name.
+3. Create the bot account and the `REVIEW_BOT_TOKEN` and `ANTHROPIC_API_KEY` secrets.
+4. Build the Claude Code job in `review.yml`.
+5. Pick the open-weight model and serving stack, then add the megamind job with its GPU-busy
+   reply.

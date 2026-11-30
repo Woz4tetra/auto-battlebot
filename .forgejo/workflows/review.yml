@@ -7,7 +7,7 @@ on:
 jobs:
   probe:
     if: ${{ startsWith(github.event.comment.body, '/review') }}
-    runs-on: x86
+    runs-on: review
     steps:
       - name: event
         env:
@@ -22,3 +22,15 @@ jobs:
           echo "event=$EVENT ref=$REF sha=$SHA"
           echo "number=$NUMBER is_pr=$IS_PR author=$AUTHOR"
           echo "body=$BODY"
+          claude --version
+      - name: checkout PR head
+        env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number }}
+        run: |
+          git -c init.defaultBranch=main init -q .
+          git -c http.extraHeader="Authorization: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)" \
+            fetch -q --depth=1 "$FORGEJO_INTERNAL_URL/$REPO.git" "refs/pull/$NUMBER/head"
+          git checkout -q --detach FETCH_HEAD
+          git log --oneline -1

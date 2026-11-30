@@ -10,7 +10,7 @@ Topology diagram: `docs/diagrams/forgejo_ci_topology.svg`.
 
 | Box | Role | Access |
 | --- | --- | --- |
-| genericservername | Forgejo 17 (`home-apps-forgejo`), `github-sync` | `ssh genericservername`; compose project in `~/home-app` |
+| genericservername | Forgejo 17 (`home-apps-forgejo`), `github-sync`, `review` runner (`review-runner`) | `ssh genericservername`; compose project in `~/home-apps` |
 | auto-battlebot-compute-1 | `jetson` runner, user `ci` | `ssh -i ~/.ssh/auto-battlebot-compute-1 ben@auto-battlebot-compute-1` |
 | megamind | `x86` runner, user `ci` | |
 
@@ -22,7 +22,18 @@ Topology diagram: `docs/diagrams/forgejo_ci_topology.svg`.
 - compute-1: JetPack 6.2.1 (R36.4.4), CUDA 12.6, TensorRT 10.3, ZED SDK 5.2.3. `ci` is in the
   `zed` group (`/usr/local/zed` is `ben:zed 0770`).
 - Runner v13 has no `register`: Site administration > Actions > Runners > Create new runner gives
-  a UUID and token for `~ci/runner/config.yml`.
+  a UUID and token for `~ci/runner/config.yml`. `POST /repos/beb/auto-battlebot/actions/runners`
+  with a `name` returns the same pair for a repo-level runner.
+- `review-runner` on genericservername: a container in its own compose project in
+  `~/review-runner/` (`compose.yml` is `ci/review_runner.compose.yml`, beside
+  `ci/review_runner.Dockerfile`), on the `home-apps_default` network, label `review:host`, 20 min
+  timeout. `data/config.yml` (mode 600) points at `http://forgejo:3000/` and sets
+  `FORGEJO_INTERNAL_URL` for jobs. The tailnet URL times out from a bridge container. Deploy:
+  ```bash
+  scp ci/review_runner.Dockerfile genericservername:review-runner/
+  scp ci/review_runner.compose.yml genericservername:review-runner/compose.yml
+  ssh genericservername 'cd ~/review-runner && docker compose up -d --build'
+  ```
 
 ## Remotes and PRs
 
@@ -187,12 +198,12 @@ Jobs run any pushed code, so `ci` reaches Forgejo and the public internet and no
   catches up. Other branches push with `--force-with-lease`. It deletes only GitHub branches it
   recorded in `/data/sync_state.json`; GitHub-only branches (`amro/playback`) stay.
 - No GitHub ruleset. The only way left to diverge is GitHub's web UI; don't edit or merge there.
-- Files in `~/home-app/github-sync/`: `sync.env` (`FORGEJO_TOKEN` read-only, `WEBHOOK_SECRET`),
+- Files in `~/home-apps/github-sync/`: `sync.env` (`FORGEJO_TOKEN` read-only, `WEBHOOK_SECRET`),
   `github_deploy_key`, `Dockerfile` (copy of `ci/github_sync.Dockerfile`), `github_sync.py`,
   `data/`. Deploy a change:
   ```bash
-  scp auto_battlebot/ci/github_sync.py genericservername:home-app/github-sync/github_sync.py
-  ssh genericservername 'cd ~/home-app && docker compose up -d --build github-sync'
+  scp auto_battlebot/ci/github_sync.py genericservername:home-apps/github-sync/github_sync.py
+  ssh genericservername 'cd ~/home-apps && docker compose up -d --build github-sync'
   ssh genericservername 'docker logs home-apps-github-sync'
   ```
 - Fork PRs on GitHub: read the whole diff first (`.forgejo/workflows/`, `scripts/`, `install/`,
@@ -204,7 +215,7 @@ Jobs run any pushed code, so `ci` reaches Forgejo and the public internet and no
 - Compose env beyond the defaults: SQLite, `ROOT_URL` with `/forgejo/`, `SSH_DOMAIN` and
   `SSH_PORT=2222`, `DISABLE_REGISTRATION`, `REQUIRE_SIGNIN_VIEW`, `actions ENABLED`,
   `DEFAULT_PRIVATE=private`, `webhook ALLOWED_HOST_LIST=github-sync`. Data in
-  `~/home-app/forgejo/data`, no backup: the dev box and GitHub hold the code.
+  `~/home-apps/forgejo/data`, no backup: the dev box and GitHub hold the code.
 - Caddy: `redir /forgejo /forgejo/ 301` and `handle_path /forgejo/*` to `forgejo:3000` with
   `flush_interval -1` (live logs) and a 200 MB body limit.
 - Forgejo has its own login; the home-apps passcode does not cover it.
