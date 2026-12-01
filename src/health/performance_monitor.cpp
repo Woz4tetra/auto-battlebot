@@ -91,8 +91,11 @@ PerformanceCheck link_check(MonitorLink link) {
 PerformanceMonitor::PerformanceMonitor(PerformanceMonitorConfiguration config)
     : config_(std::move(config)) {}
 
-void PerformanceMonitor::add_link_events(MonitorLink link, uint64_t count) {
-    pushed_[index_of(link)].fetch_add(count, std::memory_order_relaxed);
+void PerformanceMonitor::add_link_events(MonitorLink link, double now, uint64_t count) {
+    const size_t i = index_of(link);
+    last_event_s_[i].store(now, std::memory_order_relaxed);
+    has_event_[i].store(true, std::memory_order_relaxed);
+    pushed_[i].fetch_add(count, std::memory_order_release);
 }
 
 void PerformanceMonitor::set_link_total(MonitorLink link, uint64_t total) {
@@ -143,11 +146,14 @@ PerformanceMonitor::LinkLimits PerformanceMonitor::limits(MonitorLink link) cons
 
 void PerformanceMonitor::update_link(MonitorLink link, double now) {
     LinkState &state = links_[index_of(link)];
+    const size_t i = index_of(link);
     const uint64_t total =
-        state.source ? state.source() : pushed_[index_of(link)].load(std::memory_order_relaxed);
+        state.source ? state.source() : pushed_[i].load(std::memory_order_acquire);
     if (total == state.total) return;
     state.total = total;
-    state.last_change_s = now;
+    state.last_change_s = !state.source && has_event_[i].load(std::memory_order_relaxed)
+                              ? last_event_s_[i].load(std::memory_order_relaxed)
+                              : now;
     if (state.expected) state.samples.emplace_back(now, total);
 }
 
@@ -163,7 +169,7 @@ std::optional<double> PerformanceMonitor::link_rate(const LinkState &state, doub
 }
 
 double PerformanceMonitor::link_age(const LinkState &state, double now) const {
-    return now - state.last_change_s.value_or(state.expected_since);
+    return std::max(0.0, now - state.last_change_s.value_or(state.expected_since));
 }
 
 void PerformanceMonitor::record_tick(const MonitorTick &tick) {

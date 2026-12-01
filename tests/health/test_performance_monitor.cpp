@@ -87,7 +87,7 @@ TEST(PerformanceMonitorLinkTest, SeverityChangeStartsANewWarning) {
     ASSERT_EQ(find_active(monitor, PerformanceCheck::CAMERA_FRAMES_LINK)->severity,
               WarningSeverity::RED);
     for (double t = 4.0; t < 9.0; t += 0.01) {
-        if (std::fmod(t, 0.2) < 0.01) monitor.add_link_events(MonitorLink::CAMERA_FRAMES);
+        if (std::fmod(t, 0.2) < 0.01) monitor.add_link_events(MonitorLink::CAMERA_FRAMES, t);
         monitor.evaluate(t);
     }
     const auto slow = find_active(monitor, PerformanceCheck::CAMERA_FRAMES_LINK);
@@ -124,13 +124,30 @@ TEST(PerformanceMonitorLinkTest, SlowButAliveLinkWarnsInsteadOfGoingRed) {
     PerformanceMonitor monitor(config);
     monitor.set_link_expected(MonitorLink::CAMERA_FRAMES, true, 0.0);
     for (double t = 0.0; t < 8.0; t += 0.01) {
-        if (std::fmod(t, 0.2) < 0.01) monitor.add_link_events(MonitorLink::CAMERA_FRAMES);
+        if (std::fmod(t, 0.2) < 0.01) monitor.add_link_events(MonitorLink::CAMERA_FRAMES, t);
         monitor.evaluate(t);
     }
     const auto warning = find_active(monitor, PerformanceCheck::CAMERA_FRAMES_LINK);
     ASSERT_TRUE(warning);
     EXPECT_EQ(warning->severity, WarningSeverity::WARN);
     EXPECT_NEAR(warning->values.at("rate_hz"), 5.0, 0.5);
+}
+
+TEST(PerformanceMonitorLinkTest, PushedLinkAgeCountsFromTheEventNotTheEvaluate) {
+    PerformanceMonitor monitor(PerformanceMonitorConfiguration{});
+    monitor.set_link_expected(MonitorLink::CAMERA_FRAMES, true, 0.0);
+    monitor.add_link_events(MonitorLink::CAMERA_FRAMES, 1.00);
+    monitor.evaluate(1.09);
+    const auto age_at = [&monitor](double now) {
+        for (const LinkStatus &status : monitor.link_status(now)) {
+            if (status.link == MonitorLink::CAMERA_FRAMES) return status.age_s;
+        }
+        return -1.0;
+    };
+    EXPECT_NEAR(age_at(1.10), 0.10, 1e-9);
+    monitor.add_link_events(MonitorLink::CAMERA_FRAMES, 1.12);
+    monitor.evaluate(1.19);
+    EXPECT_NEAR(age_at(1.20), 0.08, 1e-9);
 }
 
 TEST(PerformanceMonitorLinkTest, UnconfiguredLinkNeverWarns) {
