@@ -485,9 +485,10 @@ add_custom_command(TARGET auto_battlebot POST_BUILD
     COMMENT "Creating symlink to data directory"
 )
 
-set(CMAKE_INSTALL_RPATH "\$ORIGIN/../lib;\$ORIGIN/../lib64")
+set(AUTO_BATTLEBOT_PROTOBUF_LIBDIR "/opt/protobuf-${AUTO_BATTLEBOT_PROTOBUF_VERSION}/lib")
+set(CMAKE_INSTALL_RPATH "\$ORIGIN/../lib;\$ORIGIN/../lib64;${AUTO_BATTLEBOT_PROTOBUF_LIBDIR}")
 set(CMAKE_INSTALL_RPATH_USE_LINK_PATH FALSE)
-set_target_properties(auto_battlebot PROPERTIES INSTALL_RPATH "\$ORIGIN/../lib;\$ORIGIN/../lib64")
+set_target_properties(auto_battlebot auto_battlebot_lib PROPERTIES INSTALL_RPATH "\$ORIGIN/../lib;\$ORIGIN/../lib64;${AUTO_BATTLEBOT_PROTOBUF_LIBDIR}")
 
 install(TARGETS auto_battlebot auto_battlebot_lib viz_relay
     RUNTIME DESTINATION bin
