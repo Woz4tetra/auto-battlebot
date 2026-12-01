@@ -46,7 +46,7 @@ void ControlLoop::set_performance_monitor(std::shared_ptr<PerformanceMonitor> mo
 
 void ControlLoop::note_camera_frame() {
     camera_frame_seen_.store(true);
-    if (monitor_) monitor_->add_link_events(MonitorLink::CAMERA_FRAMES);
+    if (monitor_) monitor_->add_link_events(MonitorLink::CAMERA_FRAMES, clock_->now());
 }
 
 void ControlLoop::pump_input() {
@@ -60,7 +60,7 @@ void ControlLoop::pump_input() {
 bool ControlLoop::take_init_button_press() { return init_button_latched_.exchange(false); }
 
 void ControlLoop::submit_measurement(ControlMeasurement measurement) {
-    if (monitor_) monitor_->add_link_events(MonitorLink::PERCEPTION);
+    if (monitor_) monitor_->add_link_events(MonitorLink::PERCEPTION, clock_->now());
     std::lock_guard<std::mutex> lock(mutex_);
     pending_measurement_ = std::move(measurement);
 }
@@ -237,7 +237,7 @@ void ControlLoop::monitor_cycle(double now, const RobotDescriptionsStamped *robo
     monitor_->set_link_expected(MonitorLink::FILTER, field_ready, now);
     monitor_->set_link_expected(MonitorLink::RELAY_PUBLISH,
                                 monitor_->has_link_source(MonitorLink::RELAY_PUBLISH), now);
-    if (field_ready) monitor_->add_link_events(MonitorLink::FILTER);
+    if (field_ready) monitor_->add_link_events(MonitorLink::FILTER, now);
     for (MonitorLink link : report.links) {
         switch (link) {
             case MonitorLink::TRANSMIT:

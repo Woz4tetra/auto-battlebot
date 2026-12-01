@@ -9,6 +9,7 @@
 #include <stdexcept>
 
 #include "remote/field_projection.hpp"
+#include "time/loop_pacer.hpp"
 #include "time_utils.hpp"
 
 namespace auto_battlebot {
@@ -540,20 +541,14 @@ int Runner::run() {
     const auto loop_duration = paced ? std::chrono::microseconds(static_cast<int64_t>(
                                            1000000.0 / runner_config_.max_loop_rate_hz))
                                      : std::chrono::microseconds(0);
-    auto prev_time = std::chrono::steady_clock::now();
+    LoopPacer pacer(loop_duration, std::chrono::steady_clock::now());
 
     while (true) {
-        auto current_time = std::chrono::steady_clock::now();
-
         if (paced) {
-            auto remaining_time = loop_duration - (current_time - prev_time);
-            if (remaining_time.count() < 0) {
-                diagnostics_logger_->debug("",
-                                           {{"loop_duration_exceeded_ms", -to_ms(remaining_time)}});
-            }
-            std::this_thread::sleep_for(remaining_time);
+            const LoopPacer::Slot slot = pacer.next(std::chrono::steady_clock::now());
+            diagnostics_logger_->debug("", {{"loop_duration_exceeded_ms", to_ms(slot.overrun)}});
+            std::this_thread::sleep_until(slot.start_at);
         }
-        prev_time = current_time;
 
         const auto tick_start = std::chrono::steady_clock::now();
         if (!tick()) {
