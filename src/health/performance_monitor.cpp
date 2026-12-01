@@ -151,9 +151,7 @@ void PerformanceMonitor::update_link(MonitorLink link, double now) {
         state.source ? state.source() : pushed_[i].load(std::memory_order_acquire);
     if (total == state.total) return;
     state.total = total;
-    state.last_change_s = !state.source && has_event_[i].load(std::memory_order_relaxed)
-                              ? last_event_s_[i].load(std::memory_order_relaxed)
-                              : now;
+    state.last_change_s = now;
     if (state.expected) state.samples.emplace_back(now, total);
 }
 
@@ -168,8 +166,14 @@ std::optional<double> PerformanceMonitor::link_rate(const LinkState &state, doub
     return static_cast<double>(state.total - baseline) / config_.window_s;
 }
 
-double PerformanceMonitor::link_age(const LinkState &state, double now) const {
-    return std::max(0.0, now - state.last_change_s.value_or(state.expected_since));
+double PerformanceMonitor::link_age(MonitorLink link, double now) const {
+    const size_t i = index_of(link);
+    const LinkState &state = links_[i];
+    double since = state.last_change_s.value_or(state.expected_since);
+    if (!state.source && has_event_[i].load(std::memory_order_relaxed)) {
+        since = std::max(state.expected_since, last_event_s_[i].load(std::memory_order_relaxed));
+    }
+    return std::max(0.0, now - since);
 }
 
 void PerformanceMonitor::record_tick(const MonitorTick &tick) {
@@ -234,7 +238,7 @@ void PerformanceMonitor::check_links(double now, std::vector<CheckResult> &firin
         const LinkState &state = links_[static_cast<size_t>(i)];
         if (!state.expected || now - state.expected_since < config_.link_grace_s) continue;
         const LinkLimits limit = limits(link);
-        const double age = link_age(state, now);
+        const double age = link_age(link, now);
         const std::string name = lower(magic_enum::enum_name(link));
         if (age > limit.max_age_s) {
             firing.push_back({link_check(link),
@@ -468,7 +472,8 @@ std::vector<LinkStatus> PerformanceMonitor::link_status(double now) const {
     for (int i = 0; i < kMonitorLinkCount; ++i) {
         const LinkState &state = links_[static_cast<size_t>(i)];
         out.push_back({static_cast<MonitorLink>(i), state.expected, state.total,
-                       link_rate(state, now), state.expected ? link_age(state, now) : 0.0});
+                       link_rate(state, now),
+                       state.expected ? link_age(static_cast<MonitorLink>(i), now) : 0.0});
     }
     return out;
 }

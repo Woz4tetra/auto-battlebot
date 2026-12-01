@@ -152,7 +152,7 @@ class PerformanceMonitor {
     LinkLimits limits(MonitorLink link) const;
     void update_link(MonitorLink link, double now);
     std::optional<double> link_rate(const LinkState &state, double now) const;
-    double link_age(const LinkState &state, double now) const;
+    double link_age(MonitorLink link, double now) const;
     void check_links(double now, std::vector<CheckResult> &firing) const;
     void check_ticks(double now, std::vector<CheckResult> &firing) const;
     void check_phantoms(double now, std::vector<CheckResult> &firing) const;

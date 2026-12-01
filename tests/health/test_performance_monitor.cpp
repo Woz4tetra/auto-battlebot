@@ -148,6 +148,8 @@ TEST(PerformanceMonitorLinkTest, PushedLinkAgeCountsFromTheEventNotTheEvaluate) 
     monitor.add_link_events(MonitorLink::CAMERA_FRAMES, 1.12);
     monitor.evaluate(1.19);
     EXPECT_NEAR(age_at(1.20), 0.08, 1e-9);
+    monitor.add_link_events(MonitorLink::CAMERA_FRAMES, 1.21);
+    EXPECT_NEAR(age_at(1.22), 0.01, 1e-9);
 }
 
 TEST(PerformanceMonitorLinkTest, UnconfiguredLinkNeverWarns) {
