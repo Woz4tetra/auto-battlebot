@@ -12,6 +12,7 @@
 
 #include "foxglove_adapters/common.hpp"
 #include "rgbd_camera/camera_calibration.hpp"
+#include "rgbd_camera/fault_zed_one_device.hpp"
 #include "rgbd_camera/zed_device.hpp"
 #include "rgbd_camera/zed_one_device.hpp"
 #include "tensorrt_inference/pinned_mat_allocator.hpp"
@@ -367,11 +368,12 @@ void ZedOneRgbCamera::apply_settings(const CameraSettings &settings) {
         std::lock_guard<std::mutex> lock(settings_mutex_);
         limits = settings_state_->limits;
     }
+    static const bool nudge_enabled = !ZedOneFaults::from_env().no_nudge;
     auto set = [this](sl::VIDEO_SETTINGS setting, int value, const CameraSettingRange &range,
                       bool nudge = true) {
         if (!range.supported) return;
         const int clamped = std::clamp(value, range.min, range.max);
-        if (nudge && range.max > range.min) {
+        if (nudge && nudge_enabled && range.max > range.min) {
             device_->set_setting(setting, clamped == range.max ? clamped - 1 : clamped + 1);
         }
         const sl::ERROR_CODE result = device_->set_setting(setting, clamped);

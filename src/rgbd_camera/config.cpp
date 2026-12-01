@@ -11,6 +11,7 @@
 #include "rgbd_camera/sim_rgbd_camera.hpp"
 #include "rgbd_camera/video_playback_camera.hpp"
 #ifdef BUILD_WITH_ZED
+#include "rgbd_camera/fault_zed_one_device.hpp"
 #include "rgbd_camera/zed_one_rgb_camera.hpp"
 #include "rgbd_camera/zed_rgbd_camera.hpp"
 #include "rgbd_camera/zed_svo_playback_camera.hpp"
@@ -70,8 +71,20 @@ std::shared_ptr<RgbdCameraInterface> make_rgbd_camera(
         return std::make_shared<ZedSvoPlaybackCamera>(
             config_cast<ZedSvoPlaybackCameraConfiguration>(config));
     } else if (config.type == "ZedOneRgbCamera") {
+        std::unique_ptr<ZedOneDevice> device = std::make_unique<ZedOneDevice>();
+        const ZedOneFaults faults = ZedOneFaults::from_env();
+        if (faults.any()) {
+            spdlog::warn(
+                "[ZedOneRgbCamera] Fault injection: open_fails={} open_hang_s={} "
+                "grab_hang_after={} grab_hang_s={} no_nudge={}",
+                faults.open_fails, faults.open_hang_s, faults.grab_hang_after, faults.grab_hang_s,
+                faults.no_nudge);
+        }
+        if (faults.wraps_device()) {
+            device = std::make_unique<FaultZedOneDevice>(std::move(device), faults);
+        }
         return std::make_shared<ZedOneRgbCamera>(config_cast<ZedOneRgbCameraConfiguration>(config),
-                                                 std::move(mcap_recorder));
+                                                 std::move(mcap_recorder), std::move(device));
 #endif
     } else if (config.type == "VideoPlaybackCamera") {
         return std::make_shared<VideoPlaybackCamera>(
