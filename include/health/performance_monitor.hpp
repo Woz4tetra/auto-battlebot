@@ -95,7 +95,7 @@ class PerformanceMonitor {
    public:
     explicit PerformanceMonitor(PerformanceMonitorConfiguration config);
 
-    void add_link_events(MonitorLink link, uint64_t count = 1);
+    void add_link_events(MonitorLink link, double now, uint64_t count = 1);
     void set_link_total(MonitorLink link, uint64_t total);
     void set_link_source(MonitorLink link, std::function<uint64_t()> source);
     bool has_link_source(MonitorLink link) const;
@@ -152,7 +152,7 @@ class PerformanceMonitor {
     LinkLimits limits(MonitorLink link) const;
     void update_link(MonitorLink link, double now);
     std::optional<double> link_rate(const LinkState &state, double now) const;
-    double link_age(const LinkState &state, double now) const;
+    double link_age(MonitorLink link, double now) const;
     void check_links(double now, std::vector<CheckResult> &firing) const;
     void check_ticks(double now, std::vector<CheckResult> &firing) const;
     void check_phantoms(double now, std::vector<CheckResult> &firing) const;
@@ -163,6 +163,8 @@ class PerformanceMonitor {
 
     PerformanceMonitorConfiguration config_;
     std::array<std::atomic<uint64_t>, kMonitorLinkCount> pushed_{};
+    std::array<std::atomic<double>, kMonitorLinkCount> last_event_s_{};
+    std::array<std::atomic<bool>, kMonitorLinkCount> has_event_{};
     std::array<LinkState, kMonitorLinkCount> links_{};
     std::deque<TickRecord> ticks_;
     std::map<std::string, double> still_large_since_;

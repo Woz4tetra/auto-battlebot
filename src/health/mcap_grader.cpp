@@ -103,14 +103,14 @@ class Replay {
     void handle(std::string_view topic, double t, std::string_view payload) {
         advance_to(t);
         if (topic == kFrameMeta || (topic == kVideo && !has_frame_meta_)) {
-            monitor_.add_link_events(MonitorLink::CAMERA_FRAMES);
+            monitor_.add_link_events(MonitorLink::CAMERA_FRAMES, t);
         } else if (topic == kDetections) {
             if (!has_system_) initialized_ = true;
-            monitor_.add_link_events(MonitorLink::PERCEPTION);
+            monitor_.add_link_events(MonitorLink::PERCEPTION, t);
         } else if (topic == kSystem) {
             handle_system(parse(payload));
         } else if (topic == kTracks) {
-            monitor_.add_link_events(MonitorLink::FILTER);
+            monitor_.add_link_events(MonitorLink::FILTER, t);
             handle_tracks(t, parse(payload));
         } else if (topic == kTelemetry) {
             handle_telemetry(t, parse(payload));
@@ -124,9 +124,9 @@ class Replay {
         } else if (topic == kOpenTxDiagnostics) {
             for_each_fresh_subsection(parse(payload), [&](const std::string &name, const json &s) {
                 if (kCrsfSubsections.count(name) != 0) {
-                    monitor_.add_link_events(MonitorLink::CRSF_TELEMETRY);
+                    monitor_.add_link_events(MonitorLink::CRSF_TELEMETRY, t);
                 } else if (name == "send") {
-                    monitor_.add_link_events(MonitorLink::TRANSMIT);
+                    monitor_.add_link_events(MonitorLink::TRANSMIT, t);
                 } else if (name == "switch_states") {
                     const json values = s.value("values", json::object());
                     if (const auto on = number(values, "autonomy_enabled")) {
@@ -254,10 +254,10 @@ class Replay {
 
     void handle_telemetry(double t, const json &message) {
         if (!message.is_object()) return;
-        monitor_.add_link_events(MonitorLink::ESPNOW);
+        monitor_.add_link_events(MonitorLink::ESPNOW, t);
         const bool upside_down = boolean(message, "is_upside_down", false);
         if (const auto yaw_rate = number(message, "yaw_rate")) {
-            monitor_.add_link_events(MonitorLink::IMU);
+            monitor_.add_link_events(MonitorLink::IMU, t);
             const double cw = *yaw_rate * std::numbers::pi / 180.0;
             imu_sum_ += upside_down ? cw : -cw;
             ++imu_count_;
@@ -265,7 +265,7 @@ class Replay {
         if (const auto seq = number(message, "espnow_seq")) {
             const auto value = static_cast<uint64_t>(*seq);
             if (last_espnow_seq_ && value != *last_espnow_seq_) {
-                monitor_.add_link_events(MonitorLink::TRANSMIT);
+                monitor_.add_link_events(MonitorLink::TRANSMIT, t);
             }
             last_espnow_seq_ = value;
         }
