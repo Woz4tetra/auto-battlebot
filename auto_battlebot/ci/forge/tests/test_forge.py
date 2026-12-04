@@ -499,6 +499,10 @@ def issue_stub(stub: Forgejo, number: int) -> None:
     }
 
 
+def upstream_of(root: Path, branch: str) -> str:
+    return run_git(root, "for-each-ref", "--format=%(upstream)", f"refs/heads/{branch}")
+
+
 def test_branch_new_opens_an_issue_and_branches_off_origin_main(
     stub: Forgejo, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -517,10 +521,9 @@ def test_branch_new_opens_an_issue_and_branches_off_origin_main(
     assert stub.posts == [(f"{REPO}/issues", {"title": "Adds a feature", "body": body})]
     assert run_git(root, "branch", "--show-current") == "benw/17-adds-a-feature"
     assert run_git(root, "rev-parse", "HEAD") == run_git(root, "rev-parse", "origin/main")
-    upstream = run_git(
-        root, "for-each-ref", "--format=%(upstream)", "refs/heads/benw/17-adds-a-feature"
+    assert (
+        upstream_of(root, "benw/17-adds-a-feature") == "refs/remotes/origin/benw/17-adds-a-feature"
     )
-    assert upstream == ""
     out = capsys.readouterr().out.splitlines()
     assert out == ["benw/17-adds-a-feature", "https://forge/issues/17"]
 
@@ -535,6 +538,7 @@ def test_branch_new_adds_a_worktree_without_a_prefix(stub: Forgejo, tmp_path: Pa
     pulls.cmd_branch_new(stub.client(), args, NOW)
     assert run_git(tree, "branch", "--show-current") == "5-fix-it"
     assert run_git(root, "branch", "--show-current") == "main"
+    assert upstream_of(root, "5-fix-it") == "refs/remotes/origin/5-fix-it"
 
 
 @pytest.mark.parametrize("slug", ["Adds-Feature", "adds_feature", "x-", "a--b", ""])
@@ -673,6 +677,7 @@ def test_branch_new_field_branches_without_a_request_or_fetch(
     stored = run_git(root, "config", "branch.field/hotfix.description")
     assert stored.startswith("## Problem\n\nThe thing is broken.")
     assert capsys.readouterr().out.splitlines()[0] == "field/hotfix"
+    assert upstream_of(root, "field/hotfix") == ""
 
 
 def test_promote_opens_the_stored_ticket_and_numbers_the_branch(
@@ -689,6 +694,7 @@ def test_promote_opens_the_stored_ticket_and_numbers_the_branch(
     assert isinstance(title_body, dict) and title_body["title"] == "Hotfix"
     assert str(title_body["body"]).startswith("## Problem\n\nThe thing is broken.")
     assert run_git(root, "branch", "--show-current") == "benw/41-hotfix"
+    assert upstream_of(root, "benw/41-hotfix") == "refs/remotes/origin/benw/41-hotfix"
 
 
 def test_promote_refuses_a_numbered_branch(stub: Forgejo, tmp_path: Path) -> None:
