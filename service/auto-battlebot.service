@@ -2,7 +2,8 @@
 Description=Auto BattleBot autonomous robot control
 # After= only, never Requires= or ExecStartPre=: the app must start whether or not the relay is
 # up. It connects to the relay's unix socket on its own and reconnects when the relay restarts.
-After=network.target viz-relay.service
+After=network.target viz-relay.service driver_zed_loader.service zed_x_daemon.service nvargus-daemon.service
+Wants=driver_zed_loader.service zed_x_daemon.service nvargus-daemon.service
 
 [Service]
 Type=simple
