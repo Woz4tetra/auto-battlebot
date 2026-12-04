@@ -99,6 +99,19 @@ def cmd_pr_create(client: Client, args: argparse.Namespace, now: datetime) -> in
     return 0
 
 
+def cmd_pr_edit(client: Client, args: argparse.Namespace, now: datetime) -> int:
+    body = args.body
+    if args.body_file is not None:
+        body = args.body_file.read_text()
+    if args.title is None and body is None:
+        raise ForgeError("give --title, --body or --body-file")
+    number = args.number
+    if number is None:
+        number = pr_for_branch(client, current_branch(args.root)).number
+    print(client.edit_pull(number, args.title, body).html_url)
+    return 0
+
+
 def link_issue(head: str, body: str) -> str:
     """The PR body with `Closes #N` appended when the branch is `<prefix>/<N>-<slug>`."""
     match = NUMBERED_BRANCH.search(head)

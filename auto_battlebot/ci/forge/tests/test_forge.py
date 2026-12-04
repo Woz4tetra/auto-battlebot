@@ -22,54 +22,69 @@ NOW = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
 Route: TypeAlias = "JsonValue | tuple[int, str] | Callable[[dict[str, list[str]]], str]"
 
 
+class StubHandler(BaseHTTPRequestHandler):
+    """Answers from the `Forgejo` instance the server was made with."""
+
+    server: StubServer
+
+    def do_GET(self) -> None:
+        stub = self.server.stub
+        parsed = urllib.parse.urlsplit(self.path)
+        query = urllib.parse.parse_qs(parsed.query)
+        stub.queries.append((parsed.path, query))
+        body = stub.routes.get(parsed.path)
+        if callable(body):
+            body = body(query)
+        if body is None:
+            self.reply(404, b'{"message":"not found"}', "application/json")
+        elif isinstance(body, tuple):
+            self.reply(body[0], json.dumps({"message": body[1]}).encode(), "text/json")
+        elif isinstance(body, str):
+            self.reply(200, body.encode(), "text/plain")
+        else:
+            self.reply(200, json.dumps(body).encode(), "application/json")
+
+    def do_POST(self) -> None:
+        stub = self.server.stub
+        path = urllib.parse.urlsplit(self.path).path
+        sent = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        stub.writes[self.command].append((path, sent))
+        body = stub.routes.get((self.command, path))
+        if isinstance(body, tuple):
+            self.reply(body[0], json.dumps({"message": body[1]}).encode(), "text/json")
+        else:
+            self.reply(201, json.dumps(body).encode(), "application/json")
+
+    def do_PATCH(self) -> None:
+        self.do_POST()
+
+    def reply(self, code: int, data: bytes, kind: str) -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, format: str, *args: str | int) -> None:
+        pass
+
+
+class StubServer(ThreadingHTTPServer):
+    def __init__(self, stub: Forgejo) -> None:
+        super().__init__(("127.0.0.1", 0), StubHandler)
+        self.stub = stub
+
+
 class Forgejo:
-    """A stub Forgejo: GET routes keyed by path, answering JSON, text, or an error code."""
+    """A stub Forgejo: routes keyed by GET path or (method, path), answering JSON, text, errors."""
 
     def __init__(self) -> None:
         self.routes: dict[str | tuple[str, str], Route] = {}
         self.queries: list[tuple[str, dict[str, list[str]]]] = []
         self.posts: list[tuple[str, JsonValue]] = []
-        stub = self
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_GET(self) -> None:
-                parsed = urllib.parse.urlsplit(self.path)
-                query = urllib.parse.parse_qs(parsed.query)
-                stub.queries.append((parsed.path, query))
-                body = stub.routes.get(parsed.path)
-                if callable(body):
-                    body = body(query)
-                if body is None:
-                    self.reply(404, b'{"message":"not found"}', "application/json")
-                elif isinstance(body, tuple):
-                    self.reply(body[0], json.dumps({"message": body[1]}).encode(), "text/json")
-                elif isinstance(body, str):
-                    self.reply(200, body.encode(), "text/plain")
-                else:
-                    self.reply(200, json.dumps(body).encode(), "application/json")
-
-            def do_POST(self) -> None:
-                path = urllib.parse.urlsplit(self.path).path
-                stub.posts.append(
-                    (path, json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
-                )
-                body = stub.routes.get(("POST", path))
-                if isinstance(body, tuple):
-                    self.reply(body[0], json.dumps({"message": body[1]}).encode(), "text/json")
-                else:
-                    self.reply(201, json.dumps(body).encode(), "application/json")
-
-            def reply(self, code: int, data: bytes, kind: str) -> None:
-                self.send_response(code)
-                self.send_header("Content-Type", kind)
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-
-            def log_message(self, format: str, *args: str | int) -> None:
-                pass
-
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.patches: list[tuple[str, JsonValue]] = []
+        self.writes = {"POST": self.posts, "PATCH": self.patches}
+        self.server = StubServer(self)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
@@ -346,6 +361,41 @@ def test_pr_create_reports_forgejo_errors(stub: Forgejo, tmp_path: Path) -> None
     args = cli.parser().parse_args(["pr", "create", "-t", "T", "--root", str(root)])
     with pytest.raises(api.ForgeError, match="HTTP 409.*already exists"):
         pulls.cmd_pr_create(stub.client(), args, NOW)
+
+
+def test_pr_edit_patches_only_the_given_fields_of_the_numbered_pr(
+    stub: Forgejo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    stub.routes[("PATCH", f"{REPO}/pulls/7")] = pull(7, "agent/x")
+    args = cli.parser().parse_args(["pr", "edit", "7", "-b", "new body"])
+    assert pulls.cmd_pr_edit(stub.client(), args, NOW) == 0
+    assert stub.patches == [(f"{REPO}/pulls/7", {"body": "new body"})]
+    assert capsys.readouterr().out.strip() == "https://forge/pulls/7"
+
+
+def test_pr_edit_defaults_to_the_current_branch_and_reads_a_body_file(
+    stub: Forgejo, tmp_path: Path
+) -> None:
+    (tmp_path / "repo").mkdir()
+    root = branch_repo(tmp_path / "repo", ["one"])
+    body_file = tmp_path / "body.md"
+    body_file.write_text("## Summary\n\nfrom a file\n")
+    stub.routes[f"{REPO}/pulls"] = [pull(4, "other"), pull(5, "agent/x")]
+    stub.routes[("PATCH", f"{REPO}/pulls/5")] = pull(5, "agent/x")
+    args = cli.parser().parse_args(
+        ["pr", "edit", "-t", "T", "-F", str(body_file), "--root", str(root)]
+    )
+    assert pulls.cmd_pr_edit(stub.client(), args, NOW) == 0
+    assert stub.patches == [
+        (f"{REPO}/pulls/5", {"title": "T", "body": "## Summary\n\nfrom a file\n"})
+    ]
+
+
+def test_pr_edit_refuses_an_empty_edit(stub: Forgejo) -> None:
+    args = cli.parser().parse_args(["pr", "edit", "7"])
+    with pytest.raises(api.ForgeError, match="--title"):
+        pulls.cmd_pr_edit(stub.client(), args, NOW)
+    assert stub.patches == []
 
 
 def test_pr_list_lines_and_query(stub: Forgejo, capsys: pytest.CaptureFixture[str]) -> None:

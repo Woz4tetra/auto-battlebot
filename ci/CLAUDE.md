@@ -41,6 +41,7 @@ python -m auto_battlebot.ci.forge branch promote [field/<slug>]  # open the stor
 python -m auto_battlebot.ci.forge branch push-github  # push the current field/ branch to GitHub by URL
 python -m auto_battlebot.ci.forge pr create          # PR from the current branch into main, Closes #<issue>
 python -m auto_battlebot.ci.forge pr view --comments # current branch's PR, with review comments
+python -m auto_battlebot.ci.forge pr edit [N] -t <title> -b <body> | -F <file>  # change a PR's title or body, default: current branch's PR
 python -m auto_battlebot.ci.forge pr list
 python -m auto_battlebot.ci.forge run list
 python -m auto_battlebot.ci.forge run view [N|URL] --log-failed

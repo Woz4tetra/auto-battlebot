@@ -52,6 +52,7 @@ CREATE_PULL = Endpoint("POST", "/pulls")
 
 
 PULL = Endpoint("GET", "/pulls/{index}")
+EDIT_PULL = Endpoint("PATCH", "/pulls/{index}")
 
 
 CREATE_ISSUE = Endpoint("POST", "/issues")
@@ -80,6 +81,7 @@ ENDPOINTS = (
     PULLS,
     CREATE_PULL,
     PULL,
+    EDIT_PULL,
     CREATE_ISSUE,
     ISSUE_COMMENTS,
     CREATE_ISSUE_COMMENT,
@@ -344,6 +346,14 @@ class Client:
     def create_pull(self, base: str, head: str, title: str, body: str) -> PullRequest:
         fields: JsonValue = {"base": base, "head": head, "title": title, "body": body}
         return PullRequest.from_api(self.json(CREATE_PULL, body=fields))
+
+    def edit_pull(self, number: int, title: str | None, body: str | None) -> PullRequest:
+        fields: dict[str, JsonValue] = {}
+        if title is not None:
+            fields["title"] = title
+        if body is not None:
+            fields["body"] = body
+        return PullRequest.from_api(self.json(EDIT_PULL, body=fields, index=number))
 
     def create_issue(self, title: str, body: str) -> tuple[int, str]:
         issue = as_dict(self.json(CREATE_ISSUE, body={"title": title, "body": body}), "issue")
