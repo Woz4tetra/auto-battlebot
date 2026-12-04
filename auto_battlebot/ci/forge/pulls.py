@@ -155,6 +155,12 @@ def create_branch(root: Path, branch: str, start: str, worktree: Path | None) ->
         git_out(root, "worktree", "add", "--no-track", "-b", branch, str(worktree), start)
 
 
+def track_same_name(root: Path, branch: str) -> None:
+    """Point the branch at origin/<branch>, which its first push creates."""
+    git_out(root, "config", f"branch.{branch}.remote", "origin")
+    git_out(root, "config", f"branch.{branch}.merge", f"refs/heads/{branch}")
+
+
 def fetch_main(root: Path) -> None:
     try:
         git_out(root, "fetch", "origin", "main")
@@ -188,6 +194,7 @@ def cmd_branch_new(client: Client, args: argparse.Namespace, now: datetime) -> i
     number, url = client.create_issue(issue_title(args.slug), ticket.body())
     branch = branch_name(client.forge.branch_prefix, number, args.slug)
     create_branch(args.root, branch, "origin/main", args.worktree)
+    track_same_name(args.root, branch)
     print(branch)
     print(url)
     return 0
@@ -215,6 +222,7 @@ def cmd_branch_promote(client: Client, args: argparse.Namespace, now: datetime) 
     number, url = client.create_issue(issue_title(slug), body)
     numbered = branch_name(client.forge.branch_prefix, number, slug)
     git_out(args.root, "branch", "-m", branch, numbered)
+    track_same_name(args.root, numbered)
     print(numbered)
     print(url)
     return 0
