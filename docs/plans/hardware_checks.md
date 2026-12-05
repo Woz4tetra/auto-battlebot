@@ -47,7 +47,6 @@ None of these were flashed. Verified by native PlatformIO tests or compile only.
 
 | # | Change | Commit | Check |
 | --- | --- | --- | --- |
-| 23 | Synthgen retyped (`SceneState`, `ScenePoses`, `MountPoses`, `CameraSample`, enums); `hue_jitter_degrees` removed | `e3ee9c45`, `c17b6616`, `d81ad494`, `867875c2`, `0afa0a93` | Same render: images, labels and manifests byte-identical or the differences explained |
 | 24 | `semantic_train.py` drops `seed_worker` | `764e5e8b` | Two short seeded training runs reproduce |
 | 25 | GPU queue moved to `auto_battlebot/gpu_queue.py`, `training/gpu_queue.py` is an entry point | `be3a4302` | On megamind, after the next pull: restart the queue worker, `status` and one `submit` work |
 
@@ -128,12 +127,6 @@ No access to this hardware as of 2026-12-03. Move a row back when the hardware i
 | 65 | `FileStreamReader::read` no longer syncs the stream per chunk; `~TrtEngine` has no stream sync | `ca60b054` | JetPack 7 Jetson (TensorRT 10.7 or newer; the ZED Box and compute-1 run 10.3, which compiles the V1 reader without this sync): load the production engines (`TrtEngine::load`) and replay one recording; detections match the previous build |
 | 66 | FFmpeg on JetPack 7 lacks libx264, so `h264_backend` keeps x264enc | existing | Jetson JP7: `ffmpeg -encoders | grep libx264`. If present, drop the x264enc backend |
 | 67 | Install scripts split into tested functions (`install_opencv.sh`, `install_python_environment.sh`, `install_pytorch_jetson.sh`, `check_jetson_orin.sh`, `install_jetson_stability.sh`) | `54946b33` | Jetson JP7: run `scripts/install_jetson.sh` end to end; it finishes, `import cv2, tensorrt, torch` works in the venv, and `cgroup_disable=memory` is added only on the 5.15 kernel |
-
-### Next fab order
-
-| # | Change | Commit | Check (device, steps, pass) |
-| --- | --- | --- | --- |
-| 68 | Mk2 PCB: GND_STITCH vias and the R3 strip keep-out removed; VBATT neck gate `check_vbatt_neck.py` in `make_fab.sh` | `21d99b0c` | Before the next fab order: re-run `flow.sh mk2` and `make_fab.sh`; the routed board loses the stitch vias, the neck gate passes, and the placement gate (C3, TP3, TP4 edge clearance; C3, TP8, TP10, H1, H2 in the B keep-out, failing before this run) is resolved |
 
 ### Spare box
 
