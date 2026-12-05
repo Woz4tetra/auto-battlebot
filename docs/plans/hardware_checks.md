@@ -29,11 +29,10 @@ None of these were flashed. Verified by native PlatformIO tests or compile only.
 | 6 | ESP-NOW: enabling with SA already on ramps from standstill | `b9acf394` | Wheels off the ground: SA on with a nonzero linear command; output ramps at `max_motor_rpm_per_s`, no jump. Repeat SA off and on |
 | 8 | Mk2 `MotorGuard::update` split into six helpers | `e96d4512` | Bench, wheels off: wedge one wheel so it cannot turn, full throttle for 0.5 s; the stall flag sets on that side. Guard scale and HOT passed; thermal trip (70 °C modelled rise) unchecked |
 | 10 | DShot: `dshot_bit_ns()`, derived `TICK_NS`, `build_packet` in `erpm_decode`, `Esc::deinit` | `c5cd01d5`, `e96d4512` | Arm, spin both ESCs low, read eRPM, disarm; no CRC errors, stop on deinit |
-| 11 | `i2c_bus::scan` refused while armed; tuning save moved into the store | `c5cd01d5` | Scan disarmed and armed, change tuning armed; no scan or flash write while armed |
-| 12 | ESP-NOW link counters atomic; `ota_should_abort` extracted | `c5cd01d5` | Pair and unpair work; an OTA aborts when the robot is armed mid-transfer |
-| 13 | Diagnostics form validation `tuning::first_invalid_field` | `c5cd01d5` | Robot AP page: good value applies, bad or unknown field gets 400 with nothing applied |
+| 11 | `i2c_bus::scan` refused while armed; tuning save moved into the store | `c5cd01d5` | Disarmed scan passed 2026-12-05 (found 0x28, 0x45). Armed: scan and change tuning; no scan or flash write while armed |
+| 12 | ESP-NOW link counters atomic; `ota_should_abort` extracted | `c5cd01d5` | Pair and unpair passed 2026-12-05. An OTA aborts when the robot is armed mid-transfer |
 | 14 | JSON, telemetry and `espnow_protocol.h` field renames, OTA enums | `f05de2d1`, `8d625706` | Mk2 diagnostics page: gauges all fill |
-| 17 | Mk2 USB log drain, INA238 id check, CRSF encode helpers | `8d7a886a`, `c5cd01d5` | USB log lines complete, VBAT reads, CRSF frames decode |
+| 17 | Mk2 USB log drain, INA238 id check, CRSF encode helpers | `8d7a886a`, `c5cd01d5` | VBAT passed 2026-12-05 (16.77 V). USB log lines complete, CRSF frames decode |
 | 18 | Mk2 WiFi manager renames | `8d7a886a` | Join and save a network from the AP page |
 
 ## Host tools and install
@@ -41,7 +40,7 @@ None of these were flashed. Verified by native PlatformIO tests or compile only.
 | # | Change | Commit | Check (device, steps, pass) |
 | --- | --- | --- | --- |
 | 20 | ESP32 USB ports opened through `open_esp32_serial()` (DTR and RTS high before open); `usb_dashboard.py` moved from DTR high, RTS low to both high | `08c92764` | Robot on USB: `usb_dashboard.py` connects without resetting the chip; `espnow_diag.py` and `espnow_ota.py` as before |
-| 21 | `blheli32` renames (`switch_from_msp`, `FieldKind`, `ESC_PINS`) | `1ce9d72d`, `a44ad268`, `188e6e32` | Mk2 over USB and WiFi: `blheli32.py read` and `backup` decode both ESCs. Do not `write` first |
+| 21 | `blheli32` renames (`switch_from_msp`, `FieldKind`, `ESC_PINS`) | `1ce9d72d`, `a44ad268`, `188e6e32` | WiFi passed 2026-12-05: 7 of 8 reads and one `backup` decoded both ESCs; the first read after boot failed `init flash: got 0 of 9 bytes`. Mk2 over USB: `blheli32.py read` and `backup` decode both ESCs. Do not `write` first |
 | 22 | `espnow_diag.py`, `otx_tool.py`, `espnow_ota.py` typed and renamed | `b75e5994`, `e96d4512` | Dongle capture and one OTA to a robot complete |
 
 ## Needs a real run, no hardware
@@ -66,19 +65,19 @@ Workarounds from `docs/plans/workaround_ledger.md` whose last check needs hardwa
 | 31 | Dongle diag web page Space keydown/keyup and visibilitychange stop | existing | Dongle diag page in a browser: holding Space drives, releasing stops; switching tabs while held stops the robot |
 | 32 | DShot `rmt_reserved_channels` | existing | Mk2 running DShot and the NeoPixel together: channels differ and eRPM replies decode while the NeoPixel animates |
 | 33 | Mk2 firmware refactors: `armed_guard`, `ina238_id::begin_sequence`, `erpm_decode::decode_capture`, `wifi_types`, `SendGate` | `c9f36551` | Flash Mk2 and the dongle: WiFi, dongle dump and tuning writes are refused while armed; VBAT reads; eRPM decodes on both ESCs; ESP-NOW link pairs and drives |
-| 34 | **Mk2 `main.cpp` loop gating moved into `lib/drive_gate`** (loop mode, trip clear, OTA and erase gating, ESP-NOW arm input, SA substitution, flip and tail-first signs, guarded mix) | `32312698` | **Bench, wheels off the ground, before any drive.** Disarmed: no output. Armed, flip MIDDLE: forward stick drives forward, steer turns the right way. Flip UP: inverted drive. Flip DOWN: auto-steer follows the sensed side. Radio off while armed: outputs stop. ESC tuning owns the ESCs: no drive. SA with fresh ESP-NOW: substitution drives |
+| 34 | **Mk2 `main.cpp` loop gating moved into `lib/drive_gate`** (loop mode, trip clear, OTA and erase gating, ESP-NOW arm input, SA substitution, flip and tail-first signs, guarded mix) | `32312698` | **Bench, wheels off the ground, before any drive.** Disarmed: no output. Armed, flip MIDDLE: forward stick drives forward, steer turns the right way. Flip UP: inverted drive. Flip DOWN: auto-steer follows the sensed side. Radio off while armed: outputs stop. SA with fresh ESP-NOW: substitution drives |
 | 35 | Mk2 upload `board_upload.*` options | existing | Mk2 over USB-Serial/JTAG: `pio run -e local -t upload` enters the bootloader with no BOOT press |
 | 36 | `scripts/coredump` reads offset and size from `partitions.csv` | `32312698` | Mk2 after a crash: `scripts/coredump /dev/mr_stabs` reads 0x310000/0x10000 and prints a backtrace |
-| 37 | ESC config RX threshold, open-drain TX routing, tuning idle release (`lib/esc_tuning_plan`) | `32312698` | Mk2 + ESCs: tuning reads succeed; with frames flowing for 60 s the ESCs stay held, then release 60 s after the last frame |
-| 38 | ESP-NOW channel-change peer re-add and 6M rate; `is_dongle` during pair rewrite | existing | Mk2 + dongle: change channel, packets keep flowing at rate; pair and unpair while streaming, no dongle rejected mid-rewrite |
+| 37 | ESC config RX threshold, open-drain TX routing, tuning idle release (`lib/esc_tuning_plan`) | `32312698` | Reads, idle release (60 to 65 s) and drive after leaving tuning passed 2026-12-05. Mk2 + ESCs: with frames flowing for 60 s in one tuning session, the ESCs stay held |
+| 38 | ESP-NOW channel-change peer re-add and 6M rate; `is_dongle` during pair rewrite | existing | 2026-12-05: 17 pair and unpair ops while streaming (about 700 dongle frames each) rejected none, but `rx_rejected` reached 3 from the dongle's MAC over the session. `publish_allowed()` zeroes `allowed_count` before the rewrite. Mk2 + dongle: change channel, packets keep flowing at rate; find what rejected those 3 frames |
 | 39 | `disableLoopWDT()` during OTA, `delay(10)` at ESC wake | existing | Mk2: ArduinoOTA upload completes without a watchdog reset; power on, no ESC glitch at startup |
-| 40 | VBAT `ina238_sampler`, I2C scan watchdog hook (`lib/i2c_scan`) | `32312698` | Mk2: VBAT reads with the INA238 fitted and NaN without it; I2C scan from the dashboard completes without a watchdog reset |
+| 40 | VBAT `ina238_sampler`, I2C scan watchdog hook (`lib/i2c_scan`) | `32312698` | VBAT with the INA238 fitted and the scan passed 2026-12-05. Mk2: VBAT reads NaN with the INA238 removed |
 | 41 | **BNO055 samples read as two error-checked 12-byte register reads (`lib/bno055_decode`)** instead of four `getEvent` calls that zero-filled on a failed read | `fbd2dffc` | Mk2 bench: yaw_rate, up/down and heading_rate match the old firmware within noise while spinning the board by hand; with SDA pulled, `lost_count` increments and `last_error` shows the I2C status, then recovers. If it passes, the per-sample CHIP_ID read can go |
 | 42 | BNO055 gyro unwrap resets on reconnect | existing | Mk2: spin at about 200 dps, drop the sensor power or SDA so it reconnects, hold still; first yaw_rate under 5 dps, no `gyro_disagree` jump |
 | 43 | `/status` built as one ArduinoJson document (`lib/status_doc`) | `fbd2dffc` | Mk2 diagnostics page: every panel fills, I2C "Devices found" lists the BNO055, rates show one decimal |
 | 44 | USB bridge task pinned to core 1 | existing | Mk2 over USB-Serial/JTAG: stream 10 kB with the task on core 0 (expect 2 to 5 lost per 10 kB) and core 1 (expect 0) |
 | 45 | USB bridge ROM log hook `ets_install_putc2` routes `log_e()` through `usb_framing::push_log_char` | `17056e2c` | Mk2 on USB with `usb_dashboard.py` streaming: trigger a burst of `log_e()`; no 0x1e frame is split by ROM log bytes, CRC errors stay at 0 |
-| 46 | ESP-NOW `pair()` decision through `lib/pair_decision` (armed refusal, multicast, exists, full) | `53b977f2` | Mk2 + dongle or diag UI: disarmed pair gives PAIR_OK and survives a power cycle; unpair survives a power cycle; armed pair gives PAIR_ARMED and stores nothing |
+| 46 | ESP-NOW `pair()` decision through `lib/pair_decision` (armed refusal, multicast, exists, full) | `53b977f2` | Disarmed PAIR_OK, PAIR_EXISTS, PAIR_BAD_MAC (multicast) and PAIR_NOT_FOUND passed 2026-12-05. Mk2: a pair and an unpair each survive a power cycle; armed pair gives PAIR_ARMED and stores nothing |
 | 47 | Dashboard silence watchdog and handshake timeout (`connection.ts`) | `53b977f2` | iPad Safari on the dashboard: kill and restart the app; the page reconnects without a refresh and the handshake never sticks |
 | 48 | JetPack 6 pinned to 6.2.1 (R36.4): `check_jetson_orin.sh` rejects every other R36 release, `install_zed_sdk.sh` installs on L4T 36.4 only | `33a76425`, then the 6.2.1 pin | compute-1 (R36.4.4): `scripts/install_jetson_ci.sh` completes and `check_jetson_orin` prints R36. |
 
