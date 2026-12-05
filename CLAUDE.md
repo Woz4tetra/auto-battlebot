@@ -17,8 +17,10 @@ reach `main` only through a Forgejo PR, one PR per independent change.
    `--problem` is one sentence naming the problem, not the fix. Each `--criterion` is one
    checkable condition for done (a test passes, a metric clears a number, a doc says X).
 2. Set up the worktree: `docs/guides/git_worktrees.md`.
-3. Push the branch, then open the PR with `python -m auto_battlebot.ci.forge pr create`, which
-   adds `Closes #<issue>` to the body.
+3. Once the change is committed and `scripts/lint` and `scripts/verify --changed` pass, push the
+   branch and open the PR with `python -m auto_battlebot.ci.forge pr create`, which adds
+   `Closes #<issue>` to the body. Don't wait to be asked. Say in the PR body what is not yet run
+   (a hardware check, a replay).
 
 - Never create a branch with `git checkout -b`, `git switch -c`, `git worktree add -b`, or
   `git branch <name>`. A PreToolUse hook (`auto_battlebot/ci/branch_guard.py`) blocks them for
@@ -148,8 +150,9 @@ failure. Run `scripts/lint` to apply the fixes, commit, and push again. `git pus
 skips it; use that only when the user asks. Review happens on the Forgejo PR. CI, forge and
 mirror details: `ci/CLAUDE.md`.
 
-After a push the user asked for, run `python -m auto_battlebot.ci.status --wait HEAD` and report
-the result with the run URL. A red run reopens the task. Push only when asked.
+After a push, run `python -m auto_battlebot.ci.status --wait HEAD` and report the result with the
+run URL. A red run reopens the task. Push a `<prefix>/<issue>-<slug>` branch to Forgejo without
+asking; push to `main` or to GitHub only when the user asks.
 `python -m auto_battlebot.ci.forge run view --log-failed` prints the failed steps' logs.
 ## Docs layout
 
