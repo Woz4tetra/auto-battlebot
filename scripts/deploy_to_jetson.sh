@@ -8,7 +8,7 @@ Deploy source files (respecting .gitignore) and the data/models/ directory to a 
 Only changed files are transferred; files absent on the host are deleted on the remote.
 
 Usage:
-  scripts/deploy_to_jetson.sh [[USER@]HOST] [--skip-service-restart -s] [--sync-only -n]
+  scripts/deploy_to_jetson.sh [[USER@]HOST] [--skip-service-restart -s] [--sync-only -n] [--debug]
 
 Configuration (env vars, all optional):
   JETSON_HOST  - hostname or IP of the Jetson (default: jetson)
@@ -30,6 +30,8 @@ Options:
                           Use it for a first deploy too: on a box with no build/ yet the
                           camera profile step is skipped and the box's install script is named
                           (e.g. scripts/install_zed_box.sh or scripts/install_jetson_ci.sh)
+  --debug                 Build Debug (BUILD_DEBUG ON, no tests) in build-debug/ on the box and
+                          install it. The next deploy without --debug installs Release again
 
 Examples:
   scripts/deploy_to_jetson.sh
@@ -37,6 +39,7 @@ Examples:
   scripts/deploy_to_jetson.sh user@auto-battlebot-compute-2.local --sync-only
   scripts/deploy_to_jetson.sh --skip-service-restart
   scripts/deploy_to_jetson.sh --sync-only
+  scripts/deploy_to_jetson.sh user@auto-battlebot-compute-2 --debug
   JETSON_HOST=ubuntu JETSON_USER=ubuntu scripts/deploy_to_jetson.sh
 EOF
 }
@@ -49,6 +52,7 @@ JETSON_HOST="${JETSON_HOST:-jetson}"
 JETSON_PATH="${JETSON_PATH:-~/auto-battlebot}"
 SKIP_SERVICE_RESTART=0
 SYNC_ONLY=0
+BUILD_ARGS=""
 
 for arg in "$@"; do
     case "$arg" in
@@ -57,6 +61,9 @@ for arg in "$@"; do
             ;;
         --sync-only|-n)
             SYNC_ONLY=1
+            ;;
+        --debug)
+            BUILD_ARGS="--debug"
             ;;
         --help|-h)
             usage
@@ -287,9 +294,9 @@ remote_build_and_install() {
     echo "Running remote build/install on ${JETSON_HOST}..."
     if [ "$SKIP_SERVICE_RESTART" -eq 1 ]; then
         echo "Skipping service restart as requested."
-        ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "bash -lc 'cd ${JETSON_PATH} && scripts/build_and_install.sh'"
+        ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "bash -lc 'cd ${JETSON_PATH} && scripts/build_and_install.sh ${BUILD_ARGS}'"
     else
-        ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "bash -lc 'cd ${JETSON_PATH} && service/build_and_install_service.sh'"
+        ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "bash -lc 'cd ${JETSON_PATH} && service/build_and_install_service.sh ${BUILD_ARGS}'"
     fi
 }
 remote_build_and_install

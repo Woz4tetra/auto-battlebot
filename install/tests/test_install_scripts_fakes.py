@@ -444,3 +444,29 @@ def test_zed_sdk_installs_only_on_l4t_36_4(
         assert "ZED_SDK_Tegra_L4T36.4_v5.2.3" in curls[0]
     else:
         assert "JetPack 6.2.1" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("arg", "build_dir", "cmake_flags"),
+    [
+        ("", "build", "-DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DBUILD_DEBUG=OFF"),
+        ("--debug", "build-debug", "-DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=OFF -DBUILD_DEBUG=ON"),
+        ("--test", "build-test", "-DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON -DBUILD_DEBUG=ON"),
+    ],
+)
+def test_build_cpp_project_picks_the_build_dir_and_flags_for_each_mode(
+    sandbox: Sandbox, arg: str, build_dir: str, cmake_flags: str
+) -> None:
+    project = sandbox.root / "project"
+    (project / "install").mkdir(parents=True)
+    shutil.copy(ROOT / "install/build_cpp_project.sh", project / "install")
+    sandbox.fake("cmake", "touch Makefile")
+    sandbox.fake("make")
+    result = sandbox.run(
+        f"source {project}/install/build_cpp_project.sh\n"
+        f'build_cpp_project {arg}\necho "BUILT_DIR=$BUILT_DIR"\n'
+    )
+    assert result.returncode == 0, result.stderr
+    assert f"BUILT_DIR={project / build_dir}" in result.stdout
+    cmake_call = next(c for c in sandbox.calls() if c.startswith("cmake "))
+    assert cmake_flags in cmake_call
