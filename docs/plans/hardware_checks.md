@@ -129,4 +129,3 @@ No access to this hardware as of 2026-12-03. Move a row back when the hardware i
 | # | Change | Commit | Check (device, steps, pass) |
 | --- | --- | --- | --- |
 | 69 | `install_udev_rules.sh`, `install_dashboard_network.sh`, `rename_legacy_services.sh` split into functions | `0de5a7dd`, `62705c08`, `c141a688` | Jetson or spare box: symlinks `/dev/mr_stabs`, `/dev/espnow_dongle` appear; nmcli and nftables install; legacy units rename with states kept |
-| 71 | Venv `auto_battlebot.pth` writer removed (modules moved into `auto_battlebot/`) | `be3a4302` | Re-run the venv install on each box, or delete the `logo` and `training/synthetic` lines from the existing `auto_battlebot.pth`; scripts and tests still run |
