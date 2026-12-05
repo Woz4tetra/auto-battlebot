@@ -47,7 +47,6 @@ None of these were flashed. Verified by native PlatformIO tests or compile only.
 
 | # | Change | Commit | Check |
 | --- | --- | --- | --- |
-| 24 | `semantic_train.py` drops `seed_worker` | `764e5e8b` | Two short seeded training runs reproduce |
 
 ## Ledger rows that need a device
 
