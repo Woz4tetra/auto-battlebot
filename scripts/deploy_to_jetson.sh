@@ -47,6 +47,7 @@ EOF
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
+source "$SCRIPT_DIR/jetson_ssh.sh"
 
 JETSON_HOST="${JETSON_HOST:-jetson}"
 JETSON_PATH="${JETSON_PATH:-~/auto-battlebot}"
@@ -74,38 +75,13 @@ for arg in "$@"; do
             usage
             exit 1
             ;;
-        *@*)
-            JETSON_USER="${arg%%@*}"
-            JETSON_HOST="${arg#*@}"
-            ;;
         *)
-            JETSON_HOST="$arg"
+            set_jetson_target "$arg"
             ;;
     esac
 done
 
-if [ -z "${JETSON_KEY:-}" ] && [ -f "$HOME/.ssh/${JETSON_HOST%%.*}" ]; then
-    JETSON_KEY="$HOME/.ssh/${JETSON_HOST%%.*}"
-fi
-SSH_OPTS=()
-if [ -n "${JETSON_KEY:-}" ]; then
-    SSH_OPTS=(-i "$JETSON_KEY" -o IdentitiesOnly=yes)
-    echo "Using key ${JETSON_KEY}"
-fi
-
-if [ -z "${JETSON_USER:-}" ]; then
-    CANDIDATE_USERS=("$(ssh -G "$JETSON_HOST" 2>/dev/null | awk '$1 == "user" { print $2; exit }')" ben user)
-    JETSON_USER="${CANDIDATE_USERS[0]}"
-    if [ -n "${JETSON_KEY:-}" ]; then
-        for candidate in "${CANDIDATE_USERS[@]}"; do
-            if ssh "${SSH_OPTS[@]}" -o BatchMode=yes -o ConnectTimeout=5 \
-                "${candidate}@${JETSON_HOST}" true 2>/dev/null; then
-                JETSON_USER="$candidate"
-                break
-            fi
-        done
-    fi
-fi
+resolve_jetson_ssh
 SSH_TARGET="${JETSON_USER}@${JETSON_HOST}"
 REMOTE_DEST="${SSH_TARGET}:${JETSON_PATH}"
 RSYNC_SSH="ssh${JETSON_KEY:+ -i '${JETSON_KEY}' -o IdentitiesOnly=yes}"

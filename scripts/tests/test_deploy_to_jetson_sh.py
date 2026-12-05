@@ -32,6 +32,7 @@ def run_deploy(
     (project / "config").mkdir()
     (project / "config" / "profiles.toml").write_text("")
     shutil.copy(REPO / "scripts" / "deploy_to_jetson.sh", project / "scripts")
+    shutil.copy(REPO / "scripts" / "jetson_ssh.sh", project / "scripts")
     (project / "src.txt").write_text("code\n")
     (project / ".gitignore").write_text(gitignore)
     (project / "ignored.txt").write_text("local\n")
