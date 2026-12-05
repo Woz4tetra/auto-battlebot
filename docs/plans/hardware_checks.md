@@ -15,7 +15,7 @@ lock-down batches changed comments, names and docs only and added no rows.
 | Config reshape: `from` section files, `[plant]` in `config/robots/`, renamed keys rejected, `init_button_channel` unset, `esp32_host` IPv4 only | `61a04cb1`, `52a5faf5`, `91f3b071` | Jetson: start each deployed profile (mr_stabs_mk2 ESP-NOW and OpenTX); no "renamed to" error, init button off, control feels unchanged |
 | Navigation in m/s, sticks from the plant in `PlantCommandShaper`; MotionProfile retuned to per-robot m/s values; hazard barrier braking in m/s; `velocity_saturation_limit` and `deadzone` moved to `[command_shaper]` | `e31f3b43`, `a0fb0321`, `d301eca7`, `6244144a` | Mk3 on OpenTX and Mk2 on ESP-NOW, guard plates on: drive MotionProfile attack and run-away bouts; terminal approach, wall reverse and steer feel match the pre-change build, the barrier stops short of a hole, and `/status/sticks` never exceeds the saturation limit |
 | Track existence is the only lost signal: tracks erased past `max_position_sigma_m` (1.0 m), zero velocity after `max_coast_s` (0.2 s), shared opponent coast | `0b75bb84` | Live ZED session with both robots: occlude each robot for 0.5 s and 2 s; it drops off the dashboard top-down after the sigma limit and reappears on the next detection, and the RL policy does not drive at a frozen spinning ghost |
-| `PerformanceMonitor` in the control loop: per-link liveness, rolling checks, `/diagnostics/performance_monitor` | uncommitted (2026-11-21) | Jetson, Mk2 `mr_stabs_mk2_fid_zed_box`: start a session; every expected link reads OK in the diagnostics tab and the 250 Hz loop's rate and latency match the previous build. Unplug the ESP-NOW dongle with autonomy on: `espnow_link` goes red (ERROR) within 3.5 s and the banner shows it; replug, it clears. `systemctl stop viz-relay`: `relay_publish_link` goes red. Then `scripts/verify_mcap` on the session's MCAP agrees with what the dashboard showed |
+| `PerformanceMonitor` in the control loop: per-link liveness, rolling checks, `/diagnostics/performance_monitor` | uncommitted (2026-11-21) | Jetson, Mk2 `mr_stabs_mk2_fid_zed_box`: start a session; every expected link reads OK in the diagnostics tab and the 250 Hz loop's rate and latency match the previous build. Unplug the ESP-NOW dongle with autonomy on: `espnow_link` goes red (ERROR) within 3.5 s and the banner shows it; replug, it clears. `systemctl stop viz-relay`: `relay_publish_link` goes red. Then `scripts/verify_mcap` on the session's MCAP agrees with what the dashboard showed and runs `phantom_track` (the 2026-10-25 MCAPs predate the opponent sigma topic) |
 
 ## Robot firmware and radio link
 
@@ -43,7 +43,6 @@ None of these were flashed. Verified by native PlatformIO tests or compile only.
 | Change | Commit | Check (device, steps, pass) |
 | --- | --- | --- |
 | ESP32 USB ports opened through `open_esp32_serial()` (DTR and RTS high before open); `usb_dashboard.py` moved from DTR high, RTS low to both high | `08c92764` | Robot on USB: `usb_dashboard.py` connects without resetting the chip; `espnow_diag.py` and `espnow_ota.py` as before |
-| `deploy_to_jetson.sh`, `download_recordings.sh`, `build.sh` restructured | `0de5a7dd`, `557cc305`, `4bf60e4b` | Deploy, `--sync-only`, download recordings; service restarts with the chosen profile |
 | `blheli32` renames (`switch_from_msp`, `FieldKind`, `ESC_PINS`) | `1ce9d72d`, `a44ad268`, `188e6e32` | Mk2 over USB and WiFi: `blheli32.py read` and `backup` decode both ESCs. Do not `write` first |
 | `espnow_diag.py`, `otx_tool.py`, `espnow_ota.py` typed and renamed | `b75e5994`, `e96d4512` | Dongle capture and one OTA to a robot complete |
 
@@ -54,7 +53,6 @@ None of these were flashed. Verified by native PlatformIO tests or compile only.
 | Synthgen retyped (`SceneState`, `ScenePoses`, `MountPoses`, `CameraSample`, enums); `hue_jitter_degrees` removed | `e3ee9c45`, `c17b6616`, `d81ad494`, `867875c2`, `0afa0a93` | Same render: images, labels and manifests byte-identical or the differences explained |
 | `semantic_train.py` drops `seed_worker` | `764e5e8b` | Two short seeded training runs reproduce |
 | GPU queue moved to `auto_battlebot/gpu_queue.py`, `training/gpu_queue.py` is an entry point | `be3a4302` | On megamind, after the next pull: restart the queue worker, `status` and one `submit` work |
-| `scripts/verify_mcap` on the 2026-10-25 Mk2 RL sessions (WP-V08) | uncommitted (2026-11-21) | Pull `auto_battlebot_mr_stabs_mk2_fid_rl_zed_box_2026-10-25_*.mcap` from the ZED Box (on neither the laptop nor megamind), run `scripts/verify_mcap` on all three; 22-09 shows `calibration` (8.4% outside the box), the later two show `phantom_track` on `neutral_robot_1` |
 
 ## Ledger rows that need a device
 
@@ -63,13 +61,11 @@ Workarounds from `docs/plans/workaround_ledger.md` whose last check needs hardwa
 | Change | Commit | Check (device, steps, pass) |
 | --- | --- | --- |
 | NVJPG plugin installs next to `libauto_battlebot_lib.so` (CMakeLists.txt) | `8ad8c7a4` | Jetson, Release build with `HAVE_NVJPG` ON: plugin sits beside `libauto_battlebot_lib.so`, `scripts/check_no_nvjpeg_link.sh` passes, JPEG encoder loads the plugin |
-| nlohmann `DOWNLOAD_EXTRACT_TIMESTAMP` gated on CMake >= 3.24 | `8ad8c7a4` | compute-1 (JetPack 6, CMake 3.22): clean `cmake` configure succeeds |
 | ZED sources build with `-U_DEBUG` only, no forced `-O2 -DNDEBUG`, in debug builds | `8ad8c7a4` | ZED box, debug build: camera opens and streams at full rate |
 | FFmpeg on JetPack 7 lacks libx264, so `h264_backend` keeps x264enc | existing | Jetson JP7: `ffmpeg -encoders | grep libx264`. If present, drop the x264enc backend |
 | Pending-open cancel in `rgbd_camera_interface` | existing | ZED X One failed 2026-12-01: cancel waits out the open (#56). ZED 2i or ZED X One: cancel during open returns cleanly and the next open succeeds |
 | ZED X One lens model left as pinhole (`zed_one_rgb_camera.hpp:24`) | existing | ZED X One: once `CameraCalibration` supports the rational plus thin-prism model, record raw frames and compare |
 | Install scripts split into tested functions (`install_opencv.sh`, `install_python_environment.sh`, `install_pytorch_jetson.sh`, `check_jetson_orin.sh`, `install_jetson_stability.sh`) | `54946b33` | Jetson JP7 and compute-1 (JP6): run `scripts/install_jetson.sh` end to end; it finishes, `import cv2, tensorrt, torch` works in the venv, and `cgroup_disable=memory` is added only on the 5.15 kernel |
-| Kiosk unit gets the numeric login uid in `XDG_RUNTIME_DIR` (`build_and_install_service.sh`) | `ed6b8f25` | Jetson with a desktop, after install: `systemctl show dashboard-kiosk -p Environment` shows `XDG_RUNTIME_DIR=/run/user/<login uid>`; gsettings in `enable_kiosk.sh` works |
 | `with_display.sh` waits for the X socket (`X_WAIT_SECONDS`) | `ed6b8f25` | Boot the Jetson: `journalctl -u dashboard-kiosk` shows a display found, not "no X server" |
 | `download_recordings.sh` first-download fix (`FILENAME == ARGV[1]`) and missing-dir loop removed | `ed6b8f25` | Fresh laptop with an empty local index: `scripts/download_recordings.sh` downloads every remote recording from the Jetson |
 | Dongle upload options (`use_1200bps_touch=no`, `wait_for_upload_port=no`, `before_reset=usb_reset`) | existing | QT Py S3 dongle: upload with default options stalls; with the pinned options it flashes and boots |
