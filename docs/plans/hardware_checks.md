@@ -27,19 +27,14 @@ None of these were flashed. Verified by native PlatformIO tests or compile only.
 | # | Change | Commit | Check (device, steps, pass) |
 | --- | --- | --- | --- |
 | 6 | ESP-NOW: enabling with SA already on ramps from standstill | `b9acf394` | Wheels off the ground: SA on with a nonzero linear command; output ramps at `max_motor_rpm_per_s`, no jump. Repeat SA off and on |
-| 7 | ESP-NOW `espnow_round_trip_us` extracted; telemetry fields renamed | `58c2780c` | Dongle linked: health log `min_round_trip_us` is a few ms, not wrapped |
-| 8 | Mk2 `MotorGuard::update` split into six helpers | `e96d4512` | Bench, wheels off: drive, hard reverse, stall one wheel; guard scale, stall flags and thermal trip as before |
-| 9 | `YawController` capture and `heading_dt_s` extracted | `e96d4512`, `8d7a886a` | Turn and hold heading at throttle and idle; captures and settles as before |
+| 8 | Mk2 `MotorGuard::update` split into six helpers | `e96d4512` | Bench, wheels off: wedge one wheel so it cannot turn, full throttle for 0.5 s; the stall flag sets on that side. Guard scale and HOT passed; thermal trip (70 °C modelled rise) unchecked |
 | 10 | DShot: `dshot_bit_ns()`, derived `TICK_NS`, `build_packet` in `erpm_decode`, `Esc::deinit` | `c5cd01d5`, `e96d4512` | Arm, spin both ESCs low, read eRPM, disarm; no CRC errors, stop on deinit |
 | 11 | `i2c_bus::scan` refused while armed; tuning save moved into the store | `c5cd01d5` | Scan disarmed and armed, change tuning armed; no scan or flash write while armed |
-| 12 | ESP-NOW link counters atomic; `ota_should_abort` extracted | `c5cd01d5` | Pair and run several minutes; counters move, pair and unpair work, OTA aborts when armed or silent |
+| 12 | ESP-NOW link counters atomic; `ota_should_abort` extracted | `c5cd01d5` | Pair and unpair work; an OTA aborts when the robot is armed mid-transfer |
 | 13 | Diagnostics form validation `tuning::first_invalid_field` | `c5cd01d5` | Robot AP page: good value applies, bad or unknown field gets 400 with nothing applied |
-| 14 | JSON, telemetry and `espnow_protocol.h` field renames, OTA enums | `f05de2d1`, `8d625706` | Diagnostics page gauges all fill; Jetson parses `vbat`, `yaw_rate`, `motor_*` |
-| 15 | Dongle `CommandRepeater`, ack-rate LED at 90%, silence LED rename, ping buffer `AIR_MAX_FRAME` | `f05de2d1`, `e96d4512`, `8d625706` | Dongle and robot: repeats during 100 ms Jetson silence, LED red after 500 ms robot silence, degraded colour under 90% ack |
-| 16 | Dongle `scripts/upload` defaults to `/dev/espnow_dongle` | `764e5e8b` | Robot and dongle both plugged in: the script flashes the dongle |
+| 14 | JSON, telemetry and `espnow_protocol.h` field renames, OTA enums | `f05de2d1`, `8d625706` | Mk2 diagnostics page: gauges all fill |
 | 17 | Mk2 USB log drain, INA238 id check, CRSF encode helpers | `8d7a886a`, `c5cd01d5` | USB log lines complete, VBAT reads, CRSF frames decode |
 | 18 | Mk2 WiFi manager renames | `8d7a886a` | Join and save a network from the AP page |
-| 19 | Mk2 sends `MSG_FIRMWARE_INFO` (protocol version, `FIRMWARE_BUILD` git hash) once a second; `firmware_build.py` pre-script | uncommitted (2026-11-21) | Flash the Mk2 (dongle unchanged, it forwards any frame type): the Jetson logs `espnow_transmitter` `firmware` with the flashed hash and protocol 1, and `performance_monitor` raises no `firmware_protocol`. Telemetry rate stays 100 Hz |
 
 ## Host tools and install
 
@@ -90,6 +85,12 @@ Workarounds from `docs/plans/workaround_ledger.md` whose last check needs hardwa
 ## Won't do
 
 No access to this hardware as of 2026-12-03. Move a row back when the hardware is available.
+
+### Dongle with a NeoPixel
+
+| # | Change | Commit | Check (device, steps, pass) |
+| --- | --- | --- | --- |
+| 15 | Dongle ack-rate LED at 90%, silence LED rename | `f05de2d1`, `e96d4512`, `8d625706` | Dongle with a NeoPixel and robot: LED red after 500 ms robot silence, degraded colour under 90% ack |
 
 ### EdgeTX radio with the Mk3 receiver
 
