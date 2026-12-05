@@ -20,6 +20,7 @@ struct PerformanceMonitorConfiguration {
 
     double camera_frames_min_rate_hz = 10.0;
     double camera_frames_max_age_s = 0.5;
+    double field_init_max_silence_s = 1.5;
     double perception_min_rate_hz = 10.0;
     double perception_max_age_s = 0.5;
     double filter_min_rate_hz = 10.0;
@@ -60,6 +61,7 @@ struct PerformanceMonitorConfiguration {
         PARSE_FIELD(min_window_ticks)
         PARSE_FIELD_DOUBLE(camera_frames_min_rate_hz)
         PARSE_FIELD_DOUBLE(camera_frames_max_age_s)
+        PARSE_FIELD_DOUBLE(field_init_max_silence_s)
         PARSE_FIELD_DOUBLE(perception_min_rate_hz)
         PARSE_FIELD_DOUBLE(perception_max_age_s)
         PARSE_FIELD_DOUBLE(filter_min_rate_hz)
