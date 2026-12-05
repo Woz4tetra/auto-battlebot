@@ -9,6 +9,8 @@
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "health/mcap_grader.hpp"
 
@@ -58,7 +60,16 @@ struct Session {
     int outside_every = 0;
     double opponent_sigma_m = 0.05;
     std::optional<int> guard_state;
+    std::optional<double> field_init_s;
+    std::vector<std::pair<double, double>> frame_gaps;
 };
+
+bool in_gap(const Session &session, double t) {
+    for (const auto &[from, to] : session.frame_gaps) {
+        if (t >= from && t < to) return true;
+    }
+    return false;
+}
 
 json diagnostics(const std::string &subsection, const json &values) {
     return {{subsection, {{"level", 0}, {"message", ""}, {"held", false}, {"values", values}}}};
@@ -78,14 +89,16 @@ std::filesystem::path write_session(const std::string &name, const Session &sess
     int tracks = 0;
     for (int i = 0; i <= 20 * 60; ++i) {
         const double t = i / 60.0;
-        if (i % 2 == 0) {
+        const bool initialized = !session.field_init_s || t >= *session.field_init_s;
+        if (i % 2 == 0 && !in_gap(session, t)) {
             writer.write("/camera/frame_meta", t, {{"video_frame_index", i / 2}});
-            writer.write("/keypoint_detections", t, json::object());
+            if (initialized) writer.write("/keypoint_detections", t, json::object());
         }
         if (i % 2 == 0) {
-            writer.write(
-                "/status/system", t,
-                {{"initialized", true}, {"autonomy_enabled", true}, {"autonomy_switch_on", true}});
+            writer.write("/status/system", t,
+                         {{"initialized", initialized},
+                          {"autonomy_enabled", true},
+                          {"autonomy_switch_on", true}});
             json opentx = diagnostics("send", {{"channel_a_val", 0}});
             if (session.crsf_telemetry) {
                 opentx.update(diagnostics("link_statistics", {{"up_lq", 100}}));
@@ -184,6 +197,44 @@ TEST(McapGraderTest, ThermalTripInEspNowTelemetryIsRed) {
     EXPECT_EQ(trip->severity, WarningSeverity::RED);
     EXPECT_EQ(find(grade, PerformanceCheck::ESPNOW_LINK), nullptr) << format_grade(grade);
     EXPECT_EQ(find(grade, PerformanceCheck::IMU_LINK), nullptr) << format_grade(grade);
+}
+
+TEST(McapGraderTest, CameraSilenceWhileTheFieldInitializesIsANote) {
+    Session session;
+    session.field_init_s = 5.0;
+    session.frame_gaps = {{5.0 - 0.65, 5.0}};
+    const auto path = write_session("field_init", session);
+    const McapGrade grade = grade_mcap(path, PerformanceMonitorConfiguration{});
+    std::filesystem::remove(path);
+    const std::string report = format_grade(grade);
+    EXPECT_EQ(find(grade, PerformanceCheck::CAMERA_FRAMES_LINK), nullptr) << report;
+    EXPECT_FALSE(grade.red()) << report;
+    EXPECT_NE(report.find("while the field initialized"), std::string::npos) << report;
+}
+
+TEST(McapGraderTest, CameraSilenceLongerThanFieldInitAllowsIsRed) {
+    Session session;
+    session.field_init_s = 5.0;
+    session.frame_gaps = {{5.0 - 2.0, 5.0}};
+    const auto path = write_session("long_field_init", session);
+    const McapGrade grade = grade_mcap(path, PerformanceMonitorConfiguration{});
+    std::filesystem::remove(path);
+    const PerformanceWarning *camera = find(grade, PerformanceCheck::CAMERA_FRAMES_LINK);
+    ASSERT_NE(camera, nullptr) << format_grade(grade);
+    EXPECT_EQ(camera->severity, WarningSeverity::RED);
+}
+
+TEST(McapGraderTest, CameraSilenceAwayFromFieldInitIsRed) {
+    Session session;
+    session.field_init_s = 5.0;
+    session.frame_gaps = {{12.0, 12.65}};
+    const auto path = write_session("gap_after_init", session);
+    const McapGrade grade = grade_mcap(path, PerformanceMonitorConfiguration{});
+    std::filesystem::remove(path);
+    const PerformanceWarning *camera = find(grade, PerformanceCheck::CAMERA_FRAMES_LINK);
+    ASSERT_NE(camera, nullptr) << format_grade(grade);
+    EXPECT_EQ(camera->severity, WarningSeverity::RED);
+    EXPECT_GT(camera->start_s, 12.0);
 }
 
 }  // namespace
