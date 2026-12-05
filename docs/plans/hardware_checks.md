@@ -60,7 +60,6 @@ Workarounds from `docs/plans/workaround_ledger.md` whose last check needs hardwa
 
 | Change | Commit | Check (device, steps, pass) |
 | --- | --- | --- |
-| ZED sources build with `-U_DEBUG` only, no forced `-O2 -DNDEBUG`, in debug builds | `8ad8c7a4` | ZED box, debug build: camera opens and streams at full rate |
 | FFmpeg on JetPack 7 lacks libx264, so `h264_backend` keeps x264enc | existing | Jetson JP7: `ffmpeg -encoders | grep libx264`. If present, drop the x264enc backend |
 | Pending-open cancel in `rgbd_camera_interface` | existing | ZED X One failed 2026-12-01: cancel waits out the open (#56). ZED 2i or ZED X One: cancel during open returns cleanly and the next open succeeds |
 | ZED X One lens model left as pinhole (`zed_one_rgb_camera.hpp:24`) | existing | ZED X One: once `CameraCalibration` supports the rational plus thin-prism model, record raw frames and compare |
