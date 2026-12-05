@@ -37,6 +37,44 @@ find_system_tensorrt_dist_packages() {
     return 0
 }
 
+find_system_opencv_packages() {
+    local python_ver="$1" prefix="${2:-/usr/local}"
+    local candidate
+    for candidate in "${prefix}/lib/python${python_ver}/dist-packages" \
+        "${prefix}/lib/python${python_ver}/site-packages"; do
+        if [ -d "$candidate/cv2" ]; then
+            echo "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+link_system_opencv_into_venv() {
+    local venv_dir="$1" python_ver="$2" prefix="${3:-/usr/local}"
+    local opencv_packages
+    if ! opencv_packages=$(find_system_opencv_packages "$python_ver" "$prefix"); then
+        echo "Error: no cv2 under ${prefix}/lib/python${python_ver}." >&2
+        echo "Run install_opencv with --python-bindings before install_python_environment." >&2
+        return 1
+    fi
+    echo "Jetson: replacing the opencv-python wheel with the CUDA OpenCV in $opencv_packages..."
+    "$venv_dir/bin/pip" uninstall -y opencv-python
+    echo "$opencv_packages" >"$venv_dir/lib/python${python_ver}/site-packages/jetson_system_opencv.pth"
+    if ! env -u PYTHONPATH "$venv_dir/bin/python" -c '
+import sys, cv2
+expected = sys.argv[1]
+info = cv2.getBuildInformation()
+assert cv2.__file__.startswith(expected + "/"), f"cv2 loads from {cv2.__file__}, not {expected}"
+assert any(line.split()[:3] == ["NVIDIA", "CUDA:", "YES"] for line in info.splitlines()), "cv2 has no CUDA"
+assert any(line.split()[:2] == ["GStreamer:", "YES"] for line in info.splitlines()), "cv2 has no GStreamer"
+print(f"cv2 {cv2.__version__} from {cv2.__file__}: CUDA and GStreamer")
+' "$opencv_packages"; then
+        echo "Error: the venv cannot import the CUDA OpenCV from $opencv_packages." >&2
+        return 1
+    fi
+}
+
 pip_install_project_keeping_torch() {
     local project_root="$1"
     local torch_ver torch_constraint=""
@@ -187,6 +225,9 @@ JETSON_ACTIVATE_EOF
     echo "Installing project dependencies from pyproject.toml..."
     if [ -f /etc/nv_tegra_release ]; then
         pip_install_project_keeping_torch "$PROJECT_ROOT"
+        if [ "$(get_l4t_major)" = "36" ]; then
+            link_system_opencv_into_venv "$VENV_DIR" "$REQUIRED_MAJOR.$REQUIRED_MINOR" || return 1
+        fi
     else
         pip install -e "$PROJECT_ROOT" -c "$PROJECT_ROOT/install/python_constraints.txt"
     fi
