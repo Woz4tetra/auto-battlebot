@@ -21,6 +21,7 @@ def run_list(tmp_path: Path, remote_files: list[str], local_files: list[str] = (
     project = tmp_path / "project"
     (project / "scripts").mkdir(parents=True)
     shutil.copy(REPO / "scripts" / "download_recordings.sh", project / "scripts")
+    shutil.copy(REPO / "scripts" / "jetson_ssh.sh", project / "scripts")
     for rel in local_files:
         (project / rel).parent.mkdir(parents=True, exist_ok=True)
         (project / rel).write_text("")

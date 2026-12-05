@@ -1,29 +1,70 @@
 #!/bin/bash
 set -euo pipefail
 
+usage() {
+    cat <<'EOF'
+Build mr_stabs_mk2 here and flash it over ESP-NOW. The robot must be disarmed.
+
+Usage:
+  scripts/ota [[user@]host]   through the dongle on host, over ssh (default host: jetson)
+  scripts/ota --local [PORT]  through a dongle on this machine (default /dev/espnow_dongle)
+
+Both stop auto-battlebot while flashing if it is running on the dongle's machine, and start it
+again afterward.
+
+Env, same as scripts/deploy_to_jetson.sh:
+  JETSON_HOST  host when none is given (default: jetson)
+  JETSON_USER  ssh user (default: detected: ssh config user, ben, user)
+  JETSON_KEY   ssh private key (default: ~/.ssh/<host> if it exists, domain stripped)
+  JETSON_PATH  repo on the host (default: ~/auto-battlebot)
+
+Examples:
+  scripts/ota auto-battlebot-compute-2.local
+  scripts/ota user@192.168.50.183
+  scripts/ota --local
+EOF
+}
+
 BASE_DIR=$(realpath "$(dirname "$0")")
 REPO_DIR=$(realpath "${BASE_DIR}/../../..")
-cd "${BASE_DIR}/.."
-
-platformio run -e local
-IMAGE=.pio/build/local/firmware.bin
-
-if [ "${1:-}" = "--local" ]; then
-    exec "${REPO_DIR}/venv/bin/python" scripts/espnow_ota.py "$IMAGE" \
-        --port "${2:-/dev/espnow_dongle}"
-fi
+source "${REPO_DIR}/scripts/jetson_ssh.sh"
 
 JETSON_HOST="${JETSON_HOST:-jetson}"
 JETSON_PATH="${JETSON_PATH:-~/auto-battlebot}"
-if [ -z "${JETSON_KEY:-}" ] && [ -f "$HOME/.ssh/${JETSON_HOST%%.*}" ]; then
-    JETSON_KEY="$HOME/.ssh/${JETSON_HOST%%.*}"
+LOCAL_PORT=""
+
+case "${1:-}" in
+    -h|--help)
+        usage
+        exit 0
+        ;;
+    --local)
+        LOCAL_PORT="${2:-/dev/espnow_dongle}"
+        ;;
+    -*)
+        echo "Unknown option: $1" >&2
+        usage >&2
+        exit 1
+        ;;
+    "") ;;
+    *)
+        set_jetson_target "$1"
+        ;;
+esac
+
+cd "${BASE_DIR}/.."
+platformio run -e local
+IMAGE=.pio/build/local/firmware.bin
+
+if [ -n "$LOCAL_PORT" ]; then
+    exec "${REPO_DIR}/venv/bin/python" scripts/espnow_ota.py "$IMAGE" \
+        --port "$LOCAL_PORT" --manage-service
 fi
-SSH_OPTS=()
-if [ -n "${JETSON_KEY:-}" ]; then
-    SSH_OPTS+=(-i "$JETSON_KEY" -o IdentitiesOnly=yes)
-fi
-TARGET="${JETSON_USER:+${JETSON_USER}@}${JETSON_HOST}"
+
+resolve_jetson_ssh
+TARGET="${JETSON_USER}@${JETSON_HOST}"
 REMOTE_IMAGE=/tmp/mr_stabs_mk2_firmware.bin
+echo "Flashing through the dongle on ${TARGET}"
 
 scp "${SSH_OPTS[@]}" "$IMAGE" "${TARGET}:${REMOTE_IMAGE}"
 ssh -t "${SSH_OPTS[@]}" "$TARGET" \
