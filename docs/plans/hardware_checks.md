@@ -57,7 +57,6 @@ Workarounds from `docs/plans/workaround_ledger.md` whose last check needs hardwa
 | --- | --- | --- | --- |
 | 26 | Pending-open cancel in `rgbd_camera_interface` | existing | ZED X One failed 2026-12-01: cancel waits out the open (#56). ZED 2i or ZED X One: cancel during open returns cleanly and the next open succeeds |
 | 27 | ZED X One lens model left as pinhole (`zed_one_rgb_camera.hpp:24`) | existing | ZED X One: once `CameraCalibration` supports the rational plus thin-prism model, record raw frames and compare |
-| 28 | Install scripts split into tested functions (`install_opencv.sh`, `install_python_environment.sh`, `install_pytorch_jetson.sh`, `check_jetson_orin.sh`, `install_jetson_stability.sh`) | `54946b33` | compute-1 (JP6): run `scripts/install_jetson.sh` end to end; it finishes, `import cv2, tensorrt, torch` works in the venv, and `cgroup_disable=memory` is added only on the 5.15 kernel |
 | 29 | Dongle upload options (`use_1200bps_touch=no`, `wait_for_upload_port=no`, `before_reset=usb_reset`) | existing | QT Py S3 dongle: upload with default options stalls; with the pinned options it flashes and boots |
 | 30 | Dongle USB TX FIFO reset decision `usb_tx_action` | `c9f36551` | Dongle + host: stop reading the port for 5 s, resume; then replug USB. Telemetry resumes within 1 s both times, no dongle reboot |
 | 31 | Dongle diag web page Space keydown/keyup and visibilitychange stop | existing | Dongle diag page in a browser: holding Space drives, releasing stops; switching tabs while held stops the robot |
@@ -76,7 +75,6 @@ Workarounds from `docs/plans/workaround_ledger.md` whose last check needs hardwa
 | 45 | USB bridge ROM log hook `ets_install_putc2` routes `log_e()` through `usb_framing::push_log_char` | `17056e2c` | Mk2 on USB with `usb_dashboard.py` streaming: trigger a burst of `log_e()`; no 0x1e frame is split by ROM log bytes, CRC errors stay at 0 |
 | 46 | ESP-NOW `pair()` decision through `lib/pair_decision` (armed refusal, multicast, exists, full) | `53b977f2` | Disarmed PAIR_OK, PAIR_EXISTS, PAIR_BAD_MAC (multicast) and PAIR_NOT_FOUND passed 2026-12-05. Mk2: a pair and an unpair each survive a power cycle; armed pair gives PAIR_ARMED and stores nothing |
 | 47 | Dashboard silence watchdog and handshake timeout (`connection.ts`) | `53b977f2` | iPad Safari on the dashboard: kill and restart the app; the page reconnects without a refresh and the handshake never sticks |
-| 48 | JetPack 6 pinned to 6.2.1 (R36.4): `check_jetson_orin.sh` rejects every other R36 release, `install_zed_sdk.sh` installs on L4T 36.4 only | `33a76425`, then the 6.2.1 pin | compute-1 (R36.4.4): `scripts/install_jetson_ci.sh` completes and `check_jetson_orin` prints R36. |
 
 ## Won't do
 
@@ -132,5 +130,4 @@ No access to this hardware as of 2026-12-03. Move a row back when the hardware i
 | # | Change | Commit | Check (device, steps, pass) |
 | --- | --- | --- | --- |
 | 69 | `install_udev_rules.sh`, `install_dashboard_network.sh`, `rename_legacy_services.sh` split into functions | `0de5a7dd`, `62705c08`, `c141a688` | Jetson or spare box: symlinks `/dev/mr_stabs`, `/dev/espnow_dongle` appear; nmcli and nftables install; legacy units rename with states kept |
-| 70 | Install script version checks, `check_install_option_leaks.sh` | `0de5a7dd`, `62705c08` | Re-run the Jetson install; completes |
 | 71 | Venv `auto_battlebot.pth` writer removed (modules moved into `auto_battlebot/`) | `be3a4302` | Re-run the venv install on each box, or delete the `logo` and `training/synthetic` lines from the existing `auto_battlebot.pth`; scripts and tests still run |
