@@ -90,7 +90,6 @@ Workarounds from `docs/plans/workaround_ledger.md` whose last check needs hardwa
 | USB bridge task pinned to core 1 | existing | Mk2 over USB-Serial/JTAG: stream 10 kB with the task on core 0 (expect 2 to 5 lost per 10 kB) and core 1 (expect 0) |
 | USB bridge ROM log hook `ets_install_putc2` routes `log_e()` through `usb_framing::push_log_char` | `17056e2c` | Mk2 on USB with `usb_dashboard.py` streaming: trigger a burst of `log_e()`; no 0x1e frame is split by ROM log bytes, CRC errors stay at 0 |
 | GStreamer H.264 backend workarounds (BGRA caps, nvv4l2h264enc force-IDR, bus sync handler, hand-built force-key-unit event, running-time PTS, non-blocking appsrc) | existing | Test run passed on the ZED Box Mini 2026-12-04 (`GstH264BackendTest` on nvv4l2h264enc, all three input formats). Still open on a box with nvv4l2h264enc: remove each hack in a scratch copy and confirm its case fails. Also move `kMaxQueuedFrames`, `kStallTimeout`, `kFinishTimeout` into config there, since this box cannot compile the file |
-| `FileStreamReader::read` no longer syncs the stream per chunk; `~TrtEngine` has no stream sync | `ca60b054` | Jetson: load the production engines (`TrtEngine::load`) and replay one recording; detections match the previous build |
 | ESP-NOW `pair()` decision through `lib/pair_decision` (armed refusal, multicast, exists, full) | `53b977f2` | Mk2 + dongle or diag UI: disarmed pair gives PAIR_OK and survives a power cycle; unpair survives a power cycle; armed pair gives PAIR_ARMED and stores nothing |
 | Dashboard silence watchdog and handshake timeout (`connection.ts`) | `53b977f2` | iPad Safari on the dashboard: kill and restart the app; the page reconnects without a refresh and the handshake never sticks |
 | JetPack 6 pinned to 6.2.1 (R36.4): `check_jetson_orin.sh` rejects every other R36 release, `install_zed_sdk.sh` installs on L4T 36.4 only | `33a76425`, then the 6.2.1 pin | compute-1 (R36.4.4): `scripts/install_jetson_ci.sh` completes and `check_jetson_orin` prints R36. |
@@ -129,6 +128,12 @@ No access to this hardware as of 2026-12-03. Move a row back when the hardware i
 | SVO recorder rollover | existing | ZED: record past the rollover size; a new SVO starts and both files play back |
 | `ZedDevice` open hard timeout leaks a wedged open | existing | ZED with a wedged SDK open: open returns Leaked at the hard timeout and shutdown does not hang |
 | `ZedDevice` is injected and virtual; `ZedRgbdCamera` skips close when `initialize()` abandoned a stuck capture thread (`capture_join_timeout_s`, default 10) | `bf0e3333` | ZED 2i: open, stream, record an SVO, close, reopen; frame rate and SVO files as before |
+
+### JetPack 7 Jetson
+
+| Change | Commit | Check (device, steps, pass) |
+| --- | --- | --- |
+| `FileStreamReader::read` no longer syncs the stream per chunk; `~TrtEngine` has no stream sync | `ca60b054` | JetPack 7 Jetson (TensorRT 10.7 or newer; the ZED Box and compute-1 run 10.3, which compiles the V1 reader without this sync): load the production engines (`TrtEngine::load`) and replay one recording; detections match the previous build |
 
 ### Next fab order
 
