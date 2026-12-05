@@ -60,10 +60,9 @@ Workarounds from `docs/plans/workaround_ledger.md` whose last check needs hardwa
 
 | Change | Commit | Check (device, steps, pass) |
 | --- | --- | --- |
-| FFmpeg on JetPack 7 lacks libx264, so `h264_backend` keeps x264enc | existing | Jetson JP7: `ffmpeg -encoders | grep libx264`. If present, drop the x264enc backend |
 | Pending-open cancel in `rgbd_camera_interface` | existing | ZED X One failed 2026-12-01: cancel waits out the open (#56). ZED 2i or ZED X One: cancel during open returns cleanly and the next open succeeds |
 | ZED X One lens model left as pinhole (`zed_one_rgb_camera.hpp:24`) | existing | ZED X One: once `CameraCalibration` supports the rational plus thin-prism model, record raw frames and compare |
-| Install scripts split into tested functions (`install_opencv.sh`, `install_python_environment.sh`, `install_pytorch_jetson.sh`, `check_jetson_orin.sh`, `install_jetson_stability.sh`) | `54946b33` | Jetson JP7 and compute-1 (JP6): run `scripts/install_jetson.sh` end to end; it finishes, `import cv2, tensorrt, torch` works in the venv, and `cgroup_disable=memory` is added only on the 5.15 kernel |
+| Install scripts split into tested functions (`install_opencv.sh`, `install_python_environment.sh`, `install_pytorch_jetson.sh`, `check_jetson_orin.sh`, `install_jetson_stability.sh`) | `54946b33` | compute-1 (JP6): run `scripts/install_jetson.sh` end to end; it finishes, `import cv2, tensorrt, torch` works in the venv, and `cgroup_disable=memory` is added only on the 5.15 kernel |
 | `with_display.sh` waits for the X socket (`X_WAIT_SECONDS`) | `ed6b8f25` | Boot the Jetson: `journalctl -u dashboard-kiosk` shows a display found, not "no X server" |
 | `download_recordings.sh` first-download fix (`FILENAME == ARGV[1]`) and missing-dir loop removed | `ed6b8f25` | Fresh laptop with an empty local index: `scripts/download_recordings.sh` downloads every remote recording from the Jetson |
 | Dongle upload options (`use_1200bps_touch=no`, `wait_for_upload_port=no`, `before_reset=usb_reset`) | existing | QT Py S3 dongle: upload with default options stalls; with the pinned options it flashes and boots |
@@ -128,6 +127,8 @@ No access to this hardware as of 2026-12-03. Move a row back when the hardware i
 | Change | Commit | Check (device, steps, pass) |
 | --- | --- | --- |
 | `FileStreamReader::read` no longer syncs the stream per chunk; `~TrtEngine` has no stream sync | `ca60b054` | JetPack 7 Jetson (TensorRT 10.7 or newer; the ZED Box and compute-1 run 10.3, which compiles the V1 reader without this sync): load the production engines (`TrtEngine::load`) and replay one recording; detections match the previous build |
+| FFmpeg on JetPack 7 lacks libx264, so `h264_backend` keeps x264enc | existing | Jetson JP7: `ffmpeg -encoders | grep libx264`. If present, drop the x264enc backend |
+| Install scripts split into tested functions (`install_opencv.sh`, `install_python_environment.sh`, `install_pytorch_jetson.sh`, `check_jetson_orin.sh`, `install_jetson_stability.sh`) | `54946b33` | Jetson JP7: run `scripts/install_jetson.sh` end to end; it finishes, `import cv2, tensorrt, torch` works in the venv, and `cgroup_disable=memory` is added only on the 5.15 kernel |
 
 ### Next fab order
 
