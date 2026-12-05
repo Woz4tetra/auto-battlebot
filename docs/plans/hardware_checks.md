@@ -48,7 +48,6 @@ None of these were flashed. Verified by native PlatformIO tests or compile only.
 | # | Change | Commit | Check |
 | --- | --- | --- | --- |
 | 24 | `semantic_train.py` drops `seed_worker` | `764e5e8b` | Two short seeded training runs reproduce |
-| 25 | GPU queue moved to `auto_battlebot/gpu_queue.py`, `training/gpu_queue.py` is an entry point | `be3a4302` | On megamind, after the next pull: restart the queue worker, `status` and one `submit` work |
 
 ## Ledger rows that need a device
 
