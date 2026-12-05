@@ -62,12 +62,9 @@ Workarounds from `docs/plans/workaround_ledger.md` whose last check needs hardwa
 | 32 | DShot `rmt_reserved_channels` | existing | Mk2 running DShot and the NeoPixel together: channels differ and eRPM replies decode while the NeoPixel animates |
 | 33 | Mk2 firmware refactors: `armed_guard`, `ina238_id::begin_sequence`, `erpm_decode::decode_capture`, `wifi_types`, `SendGate` | `c9f36551` | Flash Mk2 and the dongle: WiFi, dongle dump and tuning writes are refused while armed; VBAT reads; eRPM decodes on both ESCs; ESP-NOW link pairs and drives |
 | 34 | **Mk2 `main.cpp` loop gating moved into `lib/drive_gate`** (loop mode, trip clear, OTA and erase gating, ESP-NOW arm input, SA substitution, flip and tail-first signs, guarded mix) | `32312698` | **Bench, wheels off the ground, before any drive.** Disarmed: no output. Armed, flip MIDDLE: forward stick drives forward, steer turns the right way. Flip UP: inverted drive. Flip DOWN: auto-steer follows the sensed side. Radio off while armed: outputs stop. SA with fresh ESP-NOW: substitution drives |
-| 35 | Mk2 upload `board_upload.*` options | existing | Mk2 over USB-Serial/JTAG: `pio run -e local -t upload` enters the bootloader with no BOOT press |
 | 36 | `scripts/coredump` reads offset and size from `partitions.csv` | `32312698` | Mk2 after a crash: `scripts/coredump /dev/mr_stabs` reads 0x310000/0x10000 and prints a backtrace |
 | 38 | ESP-NOW channel-change peer re-add and 6M rate; `is_dongle` during pair rewrite | existing | 2026-12-05: 17 pair and unpair ops while streaming (about 700 dongle frames each) rejected none, but `rx_rejected` reached 3 from the dongle's MAC over the session. `publish_allowed()` zeroes `allowed_count` before the rewrite. Mk2 + dongle: change channel, packets keep flowing at rate; find what rejected those 3 frames |
 | 39 | `disableLoopWDT()` during OTA, `delay(10)` at ESC wake | existing | Mk2: ArduinoOTA upload completes without a watchdog reset; power on, no ESC glitch at startup |
-| 40 | VBAT `ina238_sampler`, I2C scan watchdog hook (`lib/i2c_scan`) | `32312698` | VBAT with the INA238 fitted and the scan passed 2026-12-05. Mk2: VBAT reads NaN with the INA238 removed |
-| 41 | **BNO055 samples read as two error-checked 12-byte register reads (`lib/bno055_decode`)** instead of four `getEvent` calls that zero-filled on a failed read | `fbd2dffc` | Mk2 bench: yaw_rate, up/down and heading_rate match the old firmware within noise while spinning the board by hand; with SDA pulled, `lost_count` increments and `last_error` shows the I2C status, then recovers. If it passes, the per-sample CHIP_ID read can go |
 | 42 | BNO055 gyro unwrap resets on reconnect | existing | Mk2: spin at about 200 dps, drop the sensor power or SDA so it reconnects, hold still; first yaw_rate under 5 dps, no `gyro_disagree` jump |
 | 43 | `/status` built as one ArduinoJson document (`lib/status_doc`) | `fbd2dffc` | Mk2 diagnostics page: every panel fills, I2C "Devices found" lists the BNO055, rates show one decimal |
 | 44 | USB bridge task pinned to core 1 | existing | Mk2 over USB-Serial/JTAG: stream 10 kB with the task on core 0 (expect 2 to 5 lost per 10 kB) and core 1 (expect 0) |
@@ -78,6 +75,15 @@ Workarounds from `docs/plans/workaround_ledger.md` whose last check needs hardwa
 ## Won't do
 
 No access to this hardware as of 2026-12-03. Move a row back when the hardware is available.
+
+### INA238 and BNO055 on the Mk2 PCB
+
+Both are soldered to the board, so the INA238 cannot be removed and the BNO055 SDA line cannot be pulled.
+
+| # | Change | Commit | Check (device, steps, pass) |
+| --- | --- | --- | --- |
+| 40 | VBAT `ina238_sampler`, I2C scan watchdog hook (`lib/i2c_scan`) | `32312698` | VBAT with the INA238 fitted and the scan passed 2026-12-05. Never run: Mk2: VBAT reads NaN with the INA238 removed |
+| 41 | **BNO055 samples read as two error-checked 12-byte register reads (`lib/bno055_decode`)** instead of four `getEvent` calls that zero-filled on a failed read | `fbd2dffc` | Never run: yaw_rate, up/down and heading_rate match the old firmware within noise while spinning the board by hand; with SDA pulled, `lost_count` increments and `last_error` shows the I2C status, then recovers. If it passes, the per-sample CHIP_ID read can go |
 
 ### Dongle with a NeoPixel
 
