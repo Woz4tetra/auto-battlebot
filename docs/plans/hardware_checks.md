@@ -30,7 +30,7 @@ None of these were flashed. Verified by native PlatformIO tests or compile only.
 | 8 | Mk2 `MotorGuard::update` split into six helpers | `e96d4512` | Bench, wheels off: wedge one wheel so it cannot turn, full throttle for 0.5 s; the stall flag sets on that side. Guard scale and HOT passed; thermal trip (70 °C modelled rise) unchecked |
 | 10 | DShot: `dshot_bit_ns()`, derived `TICK_NS`, `build_packet` in `erpm_decode`, `Esc::deinit` | `c5cd01d5`, `e96d4512` | Arm, spin both ESCs low, read eRPM, disarm; no CRC errors, stop on deinit |
 | 14 | JSON, telemetry and `espnow_protocol.h` field renames, OTA enums | `f05de2d1`, `8d625706` | Mk2 diagnostics page: gauges all fill |
-| 17 | Mk2 USB log drain, INA238 id check, CRSF encode helpers | `8d7a886a`, `c5cd01d5` | VBAT passed 2026-12-05 (16.77 V). USB log lines passed 2026-12-05: three boots, every line whole, three `log_e()` lines per boot through the ROM hook. CRSF frames decode on the radio |
+| 17 | Mk2 USB log drain, INA238 id check, CRSF encode helpers | `8d7a886a`, `c5cd01d5` | VBAT passed 2026-12-05 (16.77 V). USB log lines passed 2026-12-05: three boots, every line whole, boot `log_e()` lines through the ROM hook (one doubled, see row 45). CRSF frames decode on the radio |
 | 18 | Mk2 WiFi manager renames | `8d7a886a` | Join and save a network from the AP page |
 
 ## Host tools and install
@@ -64,8 +64,7 @@ Workarounds from `docs/plans/workaround_ledger.md` whose last check needs hardwa
 | 39 | `disableLoopWDT()` during OTA, `delay(10)` at ESC wake | existing | Mk2: ArduinoOTA upload completes without a watchdog reset; power on, no ESC glitch at startup |
 | 42 | BNO055 gyro unwrap resets on reconnect | existing | Mk2: spin at about 200 dps, drop the sensor power or SDA so it reconnects, hold still; first yaw_rate under 5 dps, no `gyro_disagree` jump |
 | 43 | `/status` built as one ArduinoJson document (`lib/status_doc`) | `fbd2dffc` | Mk2 diagnostics page: every panel fills, I2C "Devices found" lists the BNO055, rates show one decimal |
-| 44 | USB bridge task pinned to core 1 | existing | Core 1 passed 2026-12-05: 0 damaged frames over 40 s of `/events` plus about 30 `/status` reads. Core 0 (expect 2 to 5 lost per 10 kB) needs a test build |
-| 45 | USB bridge ROM log hook `ets_install_putc2` routes `log_e()` through `usb_framing::push_log_char` | `17056e2c` | Mk2 on USB with `usb_dashboard.py` streaming: trigger a burst of `log_e()`; no 0x1e frame is split by ROM log bytes, CRC errors stay at 0 |
+| 45 | USB bridge ROM log hook `ets_install_putc2` routes `log_e()` through `usb_framing::push_log_char` | `17056e2c` | Failed 2026-12-05: with `/events` streaming, every `log_e()` line arrived twice, once whole and once unframed through the ROM `putc1` console writer, and frames split (#85). PR #86 clears `putc1`; the same change on `57a088dc` passed (200 of 200 lines once, 0 damaged frames over 1.33 MB). Re-run after #86 merges |
 | 47 | Dashboard silence watchdog and handshake timeout (`connection.ts`) | `53b977f2` | iPad Safari on the dashboard: kill and restart the app; the page reconnects without a refresh and the handshake never sticks |
 
 ## Won't do
