@@ -109,9 +109,9 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
 | File | Trigger | Jobs |
 | --- | --- | --- |
 | `.forgejo/workflows/push.yml` | every branch push | `verify jetson`: `--fast --target jetson`; `verify x86`: `--fast --target x86` |
-| `.forgejo/workflows/nightly.yml` | 03:00 America/New_York, `workflow_dispatch` | `verify jetson`: `--nightly --playback --target jetson`; `verify x86`: `--nightly --target x86` |
+| `.forgejo/workflows/nightly.yml` | 03:00 America/New_York, `workflow_dispatch` | `verify jetson`: `--nightly --playback --target jetson`; `verify x86`: `--nightly --playback --target x86` |
 | `.forgejo/workflows/compare.yml` | `workflow_dispatch` with `pr` | `compare PR <n>` on the Jetson: lockstep clips at the PR's merge base and head, one PR comment, both documents to the metrics app |
-| `.forgejo/workflows/verify.yml` | `workflow_call` | checkout, `ci/link_data.sh`, on the Jetson `ci_clips check` and `ci/build_engines.sh`, then one `scripts/verify <args> --stream --group <name>` step per group, gated on `runs-on` and `--nightly` |
+| `.forgejo/workflows/verify.yml` | `workflow_call` | checkout, `ci/link_data.sh`, with `playback-data` (the Jetson on push and nightly, x86 nightly) `ci_clips check` and `ci/build_engines.sh`, then one `scripts/verify <args> --stream --group <name>` step per group, gated on `runs-on` and `--nightly` |
 
 - Checkout is plain `git fetch --depth=1` with `github.token`. `actions/checkout` drops the
   `/forgejo/` sub-path and gets "repository not found".
@@ -158,7 +158,7 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
 | web check and vitest | | yes | | yes |
 | lint (`scripts/lint --dry-run --strict` plus) | `--only=protocol`, after the gtest build | `--skip=protocol --skip=clang-tidy --skip=mypy` | `--only=protocol`, after the gtest build | `--skip=protocol --skip=clang-tidy` |
 | clang-tidy step (`--only=clang-tidy --tidy-build=build-test`) | `--tidy-changed`, after the gtest build | `--tidy-changed`, on a configure-only `build-test/` | all of `src/`, after the gtest build | all of `src/`, on a configure-only `build-test/` |
-| playback lockstep (`--playback`) | | | against the past nightlies | |
+| playback lockstep (`--playback`) | | | against the past nightlies | against the past nightlies of its own machine class |
 | playback real time | | | yes | |
 | metrics report and post | | | yes | |
 | release build of every target in `build/` | | | yes | |
@@ -179,7 +179,10 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
   `metrics post` sends the spool to the metrics app oldest first and always exits 0
   (`docs/reference/tools/metrics_app.md`).
 
-## CI data on the Jetson
+## CI data on the Jetson and megamind
+
+Both runners keep the same layout under `~ci/ci-data/`. megamind holds no ccache and no
+`nightly_last_sha` (the Jetson's `changed` job reads it).
 
 ```
 ~ci/ci-data/
@@ -196,8 +199,8 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
   `auto_battlebot/verify/ci_clips.json`; `check` compares `data/` against it (hash cache in
   `~/.cache/auto_battlebot/ci_clips_hashes.json`, keyed on size and mtime); `sync <host>` rsyncs
   each file into `/home/ci/ci-data/` as `ci`.
-- `ci/build_engines.sh` (`auto_battlebot.verify.ci_engines build`) builds each `aarch64_sm87`
-  engine the clip profiles name on a cache miss and symlinks the name the config expects to the
+- `ci/build_engines.sh` (`auto_battlebot.verify.ci_engines build`) builds each engine for this
+  box's platform tag (`aarch64_sm87` on the Jetson, `x86_64_sm86` on megamind) that the clip profiles name on a cache miss and symlinks the name the config expects to the
   cached engine. Engines are never copied between boxes. `ci_engines list --tag aarch64_sm87`
   prints the mapping.
 - The real-time A/A bounds live in `auto_battlebot/verify/playback/baselines.json`, one entry per

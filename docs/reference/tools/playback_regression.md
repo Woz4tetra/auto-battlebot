@@ -133,6 +133,10 @@ The reference is `<dir>/<machine class>.json`: the last 7 runs, oldest first, ea
 checks and the first run's series, about 600 KB per run for 3 clips. The check appends this run
 after every run, pass or fail, so an intended change turns one run red and the next compares
 against it. With no stored run for the machine class or the clip, only the two-run check gates.
+Both CI nightlies run the lockstep tier, the Jetson and megamind, each against its own file, so
+the first x86 nightly gates on its two runs alone and writes the first x86 reference.
+Both CI nightlies run the lockstep tier, the Jetson and megamind, each against its own file, so
+the first x86 nightly gates on its two runs alone and writes the first x86 reference.
 
 | Caller | `<dir>` |
 | --- | --- |

@@ -28,11 +28,12 @@ jobs:
     with:
       runs-on: jetson
       args: --nightly --playback --target jetson
-      jetson-data: true
+      playback-data: true
   x86:
     needs: changed
     if: needs.changed.outputs.run == 'true'
     uses: ./.forgejo/workflows/verify.yml
     with:
       runs-on: x86
-      args: --nightly --target x86
+      args: --nightly --playback --target x86
+      playback-data: true

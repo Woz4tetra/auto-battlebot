@@ -3,7 +3,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import yaml
 
+from auto_battlebot.json_types import ParsedTable, as_dict, as_list
 from auto_battlebot.paths import REPO_ROOT
 from auto_battlebot.verify import cli, suites
 from auto_battlebot.verify.selection import Scope, Selection, everything
@@ -265,3 +267,29 @@ def test_verify_yml_runs_the_gtest_step_on_x86_only_at_nightly() -> None:
     workflow = (REPO_ROOT / ".forgejo" / "workflows" / "verify.yml").read_text()
     step = workflow[workflow.index("- name: gtest\n") :].split("- name:", 2)[1]
     assert "inputs.runs-on == 'jetson' || contains(inputs.args, '--nightly')" in step
+
+
+def workflow_yaml(name: str) -> ParsedTable:
+    text = (REPO_ROOT / ".forgejo" / "workflows" / name).read_text()
+    loaded = yaml.load(text, Loader=yaml.BaseLoader)
+    return as_dict(loaded, name)
+
+
+def test_both_nightly_boxes_replay_lockstep_and_only_the_jetson_real_time() -> None:
+    jobs = as_dict(workflow_yaml("nightly.yml")["jobs"], "jobs")
+    for box in ("jetson", "x86"):
+        inputs = as_dict(as_dict(jobs[box], box)["with"], "with")
+        assert "--playback" in str(inputs["args"]).split()
+        assert inputs["playback-data"] == "true"
+    assert cli.nightly_tiers("x86", nightly=True) == ()
+    assert cli.nightly_tiers("jetson", nightly=True) == ("realtime",)
+
+
+def test_playback_data_gates_the_clip_check_and_engine_build() -> None:
+    jobs = as_dict(workflow_yaml("verify.yml")["jobs"], "jobs")
+    steps = as_list(as_dict(jobs["verify"], "verify")["steps"], "steps")
+    gated = {
+        str(as_dict(step, "step")["name"]): str(as_dict(step, "step").get("if")) for step in steps
+    }
+    assert gated["check clips"] == "${{ inputs.playback-data }}"
+    assert gated["build engines"] == "${{ inputs.playback-data }}"
