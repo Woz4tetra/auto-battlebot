@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -27,6 +28,9 @@ struct VideoEncoderOptions {
     size_t queue_depth = 4;
     VideoInputFormat input_format = VideoInputFormat::UYVY;
     bool software_preview = false;
+    int max_queued_frames = 2;
+    std::chrono::milliseconds stall_timeout{1000};
+    std::chrono::milliseconds finish_timeout{2000};
 };
 
 class VideoEncoder {
