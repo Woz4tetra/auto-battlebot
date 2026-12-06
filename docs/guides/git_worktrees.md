@@ -42,7 +42,8 @@ git push origin <branch>
   (configure is enough). Without one, the clang-tidy step fails and says to configure it.
 - The pre-push hook passes `--tidy-changed`, so it checks only the `src/*.cpp` files that differ
   from the merge base with `origin/main`. A branch with no C++ changes passes that step without
-  a `build-test/`. CI runs clang-tidy over all of `src/` on the Jetson after its gtest build.
+  a `build-test/`. Push CI does the same on the Jetson after its gtest build; nightly CI checks all
+  of `src/`, which catches a header change breaking a file the branch did not touch.
 - The linked `build/` still supplies `remote_protocol_dump` for the protocol.ts step.
 - `build` is gitignored, so the link leaves the status clean.
 - svelte-check skips itself without `web/node_modules`. Link it to run it:

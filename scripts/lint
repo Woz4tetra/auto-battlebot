@@ -34,7 +34,8 @@ Options:
               build-test/ was configured from this tree).
   --tidy-changed
               clang-tidy checks only the src/*.cpp files that differ from the
-              merge base with origin/main (the pre-push hook passes this).
+              merge base with origin/main, or from origin/main itself in a
+              shallow clone with no merge base (pre-push and push CI pass this).
   -h, --help  Show this help.
 
 Every step runs even if an earlier one fails; the script exits non-zero if any
@@ -354,7 +355,8 @@ select_tidy_build_dir() {
 
 changed_tidy_sources() {
     local base
-    base=$(git -C "$PROJECT_ROOT" merge-base origin/main HEAD 2>/dev/null) || return 1
+    base=$(git -C "$PROJECT_ROOT" merge-base origin/main HEAD 2>/dev/null) ||
+        base=$(git -C "$PROJECT_ROOT" rev-parse --verify -q origin/main) || return 1
     git -C "$PROJECT_ROOT" diff --name-only --diff-filter=d "$base" -- 'src/*.cpp'
 }
 
@@ -390,7 +392,7 @@ run_clang_tidy() {
     elif [ ! -f "$TIDY_BUILD_DIR/compile_commands.json" ]; then
         tidy_failed "no $TIDY_BUILD_DIR/compile_commands.json"
     elif ! patterns=$(tidy_file_patterns); then
-        tidy_failed "--tidy-changed found no merge base with origin/main"
+        tidy_failed "--tidy-changed found no origin/main"
     elif [ -z "$patterns" ]; then
         echo "    no src/*.cpp changed since origin/main"
         record "clang-tidy" 0
