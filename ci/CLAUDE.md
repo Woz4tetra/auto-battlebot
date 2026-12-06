@@ -34,26 +34,30 @@ Topology diagram: `docs/diagrams/forgejo_ci_topology.svg`.
 
 ```bash
 git remote -v   # origin = forgejo:beb/auto-battlebot.git (fetch, push); github = fetch only, push DISABLED
-python -m auto_battlebot.ci.forge branch new <slug> --problem "<sentence>" --criterion "<check>"  # issue + branch <prefix>/<issue>-<slug> off origin/main
-python -m auto_battlebot.ci.forge branch new <slug> --problem ... --criterion ... -w .claude/worktrees/<name>  # same, in a new worktree
-python -m auto_battlebot.ci.forge branch new --field <slug> --problem ... --criterion ...  # Forgejo down: field/<slug>, no issue, no fetch
-python -m auto_battlebot.ci.forge branch promote [field/<slug>]  # open the stored issue, rename to <prefix>/<issue>-<slug>
-python -m auto_battlebot.ci.forge branch push-github  # push the current field/ branch to GitHub by URL
-python -m auto_battlebot.ci.forge pr create          # PR from the current branch into main, Closes #<issue>
-python -m auto_battlebot.ci.forge pr view --comments # current branch's PR, with review comments
-python -m auto_battlebot.ci.forge pr edit [N] -t <title> -b <body> | -F <file>  # change a PR's title or body, default: current branch's PR
-python -m auto_battlebot.ci.forge pr list
-python -m auto_battlebot.ci.forge issue list [-s open|closed|all] [-l <label>] [-S <words>]  # issues only, no PRs
-python -m auto_battlebot.ci.forge issue view N --comments
-python -m auto_battlebot.ci.forge issue create -t <title> -b <body> | -F <file>  # issue with no branch
-python -m auto_battlebot.ci.forge issue edit N -t <title> -b <body> | -F <file>
-python -m auto_battlebot.ci.forge issue close N [-c <comment>]  # also reopen
-python -m auto_battlebot.ci.forge issue comment N "<body>" | -F <file>  # prefixed 'Claude: '
-python -m auto_battlebot.ci.forge run list
-python -m auto_battlebot.ci.forge run view [N|URL] --log-failed
+scripts/forge branch new <slug> --problem "<sentence>" --criterion "<check>"  # issue + branch <prefix>/<issue>-<slug> off origin/main
+scripts/forge branch new <slug> --problem ... --criterion ... -w .claude/worktrees/<name>  # same, in a new worktree
+scripts/forge branch new --field <slug> --problem ... --criterion ...  # Forgejo down: field/<slug>, no issue, no fetch
+scripts/forge branch promote [field/<slug>]  # open the stored issue, rename to <prefix>/<issue>-<slug>
+scripts/forge branch push-github  # push the current field/ branch to GitHub by URL
+scripts/forge branch prune [--yes]  # list, or remove, local branches and worktrees of merged PRs
+scripts/forge pr create          # PR from the current branch into main, Closes #<issue>
+scripts/forge pr view --comments # current branch's PR, with review comments
+scripts/forge pr edit [N] -t <title> -b <body> | -F <file>  # change a PR's title or body, default: current branch's PR
+scripts/forge pr list
+scripts/forge issue list [-s open|closed|all] [-l <label>] [-S <words>]  # issues only, no PRs
+scripts/forge issue view N --comments
+scripts/forge issue create -t <title> -b <body> | -F <file>  # issue with no branch
+scripts/forge issue edit N -t <title> -b <body> | -F <file>
+scripts/forge issue close N [-c <comment>]  # also reopen
+scripts/forge issue comment N "<body>" | -F <file>  # prefixed 'Claude: '
+scripts/forge run list
+scripts/forge run view [N|URL] --log-failed
 python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure, 2 pending, 3 unknown or dirty, 4 unreachable
 ```
 
+- `scripts/forge` runs `python -m auto_battlebot.ci.forge` with the checkout's `venv/bin/python`
+  (else `python3`) and the checkout's root first on `PYTHONPATH`, so a worktree runs its own
+  copy, from any directory, with no venv sourced.
 - `forge` and `status` read `~/.config/auto-battlebot/forgejo.toml` (`url`, `repo`, and the
   optional `branch_prefix`, e.g. `"benw"`) and `~/.config/auto-battlebot/forgejo_token` (a
   `write:repository` and `write:issue` token).
@@ -66,6 +70,13 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
   back, or takes `--problem` and `--criterion` instead. `push-github` pushes by the `github`
   fetch URL because the remote's push URL is `DISABLED`. A GitHub-only `field/` branch is never
   touched by `github-sync`, which deletes only branches it pushed itself.
+- `branch prune` runs `git fetch --prune origin`, then matches local branches to merged PRs by
+  the head label (Forgejo rewrites `head.ref` to `refs/pull/N/head` once it deletes the branch).
+  It skips a branch with an open PR, a tip that is not the PR head or behind it, the main
+  checkout's branch, the current worktree, a locked worktree, and a worktree with uncommitted or
+  untracked changes. Without `--yes` it only prints `branch PR worktree action` rows. With
+  `--yes` it runs `git worktree remove` (never `--force`) and `git branch -D`. `--pages` (default
+  10) caps the closed-PR pages of 50 it reads.
 - Forgejo counts as unreachable on a connection error, a timeout, an HTTP 502, 503 or 504, or a
   failed `git fetch origin main`.
 - `branch new` takes the branch number from the issue Forgejo creates, so two machines or agents

@@ -12,15 +12,15 @@ Every branch starts from a Forgejo issue, experiment and throwaway branches incl
 reach `main` only through a Forgejo PR, one PR per independent change.
 
 1. Open the issue and branch off `origin/main` in one step:
-   `python -m auto_battlebot.ci.forge branch new <slug> --problem "<sentence>" --criterion
-   "<check>" ... -w .claude/worktrees/<name>`. It names the branch `<prefix>/<issue>-<slug>`.
+   `scripts/forge branch new <slug> --problem "<sentence>" --criterion "<check>" ...
+   -w .claude/worktrees/<name>`. It names the branch `<prefix>/<issue>-<slug>`.
    `--problem` is one sentence naming the problem, not the fix. Each `--criterion` is one
    checkable condition for done (a test passes, a metric clears a number, a doc says X).
 2. Set up the worktree: `docs/guides/git_worktrees.md`.
 3. Once the change is committed and `scripts/lint` and `scripts/verify --changed` pass, push the
-   branch and open the PR with `python -m auto_battlebot.ci.forge pr create`, which adds
-   `Closes #<issue>` to the body. Don't wait to be asked. Say in the PR body what is not yet run
-   (a hardware check, a replay).
+   branch and open the PR with `scripts/forge pr create`, which adds `Closes #<issue>` to the
+   body. Don't wait to be asked. Say in the PR body what is not yet run (a hardware check, a
+   replay).
 
 - Never create a branch with `git checkout -b`, `git switch -c`, `git worktree add -b`, or
   `git branch <name>`. A PreToolUse hook (`auto_battlebot/ci/branch_guard.py`) blocks them for
@@ -153,7 +153,7 @@ mirror details: `ci/CLAUDE.md`.
 After a push, run `python -m auto_battlebot.ci.status --wait HEAD` and report the result with the
 run URL. A red run reopens the task. Push a `<prefix>/<issue>-<slug>` branch to Forgejo without
 asking; push to `main` or to GitHub only when the user asks.
-`python -m auto_battlebot.ci.forge run view --log-failed` prints the failed steps' logs.
+`scripts/forge run view --log-failed` prints the failed steps' logs.
 ## Docs layout
 
 `docs/README.md` indexes every folder. A new doc goes in the first folder that fits:

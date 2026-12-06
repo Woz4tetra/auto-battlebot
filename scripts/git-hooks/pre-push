@@ -27,7 +27,7 @@ done
 
 if [ ${#refused[@]} -gt 0 ]; then
     echo "pre-push: Forgejo takes only numbered branches (<prefix>/<issue>-<slug>), not: ${refused[*]}" >&2
-    echo "pre-push: start one with 'python -m auto_battlebot.ci.forge branch new', or 'forge branch promote' a field/ branch." >&2
+    echo "pre-push: start one with 'scripts/forge branch new', or 'forge branch promote' a field/ branch." >&2
     exit 1
 fi
 $pushes_commits || exit 0
