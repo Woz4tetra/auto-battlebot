@@ -41,7 +41,7 @@ scripts/forge branch new --field <slug> --problem ... --criterion ...  # Forgejo
 scripts/forge branch promote [field/<slug>]  # open the stored issue, rename to <prefix>/<issue>-<slug>
 scripts/forge branch push-github  # push the current field/ branch to GitHub by URL
 scripts/forge branch prune [--yes]  # list, or remove, local branches and worktrees of merged PRs
-scripts/forge pr create          # PR from the current branch into main, Closes #<issue>
+scripts/forge pr create [-t <title>] [-b <body>]  # PR from the current branch into main, Closes #<issue>; no -F, use -b "$(cat <file>)"
 scripts/forge pr view --comments # current branch's PR, with review comments
 scripts/forge pr edit [N] -t <title> -b <body> | -F <file>  # change a PR's title or body, default: current branch's PR
 scripts/forge pr list
@@ -75,6 +75,9 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
   `cwd` plus a leading `cd` or `git -C`. The kernel drops the lock when the wait exits or dies, so
   a stale file blocks nothing. Other worktrees and edits outside a repository are not affected.
   Shell writes (`sed -i`, `>`) are not parsed.
+- `-F <file>` exists only on `pr edit`, `issue create`, `issue edit` and `issue comment`. `pr create`
+  and `pr reply` reject it with `unrecognized arguments` and post nothing; pass a body file as
+  `-b "$(cat <file>)"`. Check the URL `pr create` prints before moving on.
 - `issue comment` and `issue close -c` prefix the body with `Claude: `, as `pr reply` does,
   because the token posts as the user. `issue create` and `issue edit` do not.
 - `branch new --field` stores the issue body in `branch.<name>.description`; `promote` reads it
