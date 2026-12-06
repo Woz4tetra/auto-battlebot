@@ -36,8 +36,15 @@ git push origin <branch>
   package. Change the venv only from the main checkout, and only when no other agent is running
   lint, tests, or a replay. Running tools from it is safe: lint and pytest write their caches
   inside the worktree.
-- clang-tidy reads `build/compile_commands.json` and fails without it. The linked `build/` is the
-  main checkout's, so build there first if C++ changed.
+- clang-tidy reads the compile database of whichever of `build/` and `build-test/` was configured
+  from this tree, by the `CMAKE_HOME_DIRECTORY` in its `CMakeCache.txt`. The linked `build/` names
+  the main checkout, so a worktree needs its own `build-test/` from "C++ build and tests" below
+  (configure is enough). Without one, the clang-tidy step fails and says to configure it.
+- The pre-push hook passes `--tidy-changed`, so it checks only the `src/*.cpp` files that differ
+  from the merge base with `origin/main`. A branch with no C++ changes passes that step without
+  a `build-test/`. Push CI does the same on the Jetson after its gtest build; nightly CI checks all
+  of `src/`, which catches a header change breaking a file the branch did not touch.
+- The linked `build/` still supplies `remote_protocol_dump` for the protocol.ts step.
 - `build` is gitignored, so the link leaves the status clean.
 - svelte-check skips itself without `web/node_modules`. Link it to run it:
   `ln -s /home/ben/auto-battlebot/web/node_modules web/node_modules`.
@@ -51,6 +58,7 @@ venv's editable install, which points at the main checkout; set `PYTHONPATH=<wor
 ## C++ build and tests
 
 ```bash
+mkdir -p third_party
 ln -s /home/ben/auto-battlebot/third_party/foxglove third_party/foxglove
 cmake -S . -B build-test -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON -DBUILD_DEBUG=ON
 ln -s ../config build-test/config

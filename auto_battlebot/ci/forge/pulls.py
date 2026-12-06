@@ -179,9 +179,35 @@ def field_start(root: Path) -> str:
     return "origin/main"
 
 
+def open_issue_number(client: Client, number: int) -> tuple[int, str]:
+    issue = client.issue(number)
+    if issue.state != "open":
+        raise ForgeError(f"issue #{number} is {issue.state}, not open")
+    return issue.number, issue.html_url
+
+
+def branch_existing_issue(client: Client, args: argparse.Namespace) -> int:
+    if args.problem is not None or args.criterion:
+        raise ForgeError("--issue takes its problem and criteria from the issue; drop them")
+    if args.field:
+        raise ForgeError("--issue needs Forgejo; --field cannot use it")
+    fetch_main(args.root)
+    number, url = open_issue_number(client, args.issue)
+    branch = branch_name(client.forge.branch_prefix, number, args.slug)
+    create_branch(args.root, branch, "origin/main", args.worktree)
+    track_same_name(args.root, branch)
+    print(branch)
+    print(url)
+    return 0
+
+
 def cmd_branch_new(client: Client, args: argparse.Namespace, now: datetime) -> int:
     if not SLUG.fullmatch(args.slug):
         raise ForgeError(f"slug must be lowercase words joined by dashes: {args.slug!r}")
+    if args.issue is not None:
+        return branch_existing_issue(client, args)
+    if args.problem is None or not args.criterion:
+        raise ForgeError("give --problem and at least one --criterion, or --issue N")
     ticket = Ticket(args.problem, args.criterion)
     if args.field:
         branch = FIELD_PREFIX + args.slug

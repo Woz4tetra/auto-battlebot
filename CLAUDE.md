@@ -16,11 +16,13 @@ reach `main` only through a Forgejo PR, one PR per independent change.
    -w .claude/worktrees/<name>`. It names the branch `<prefix>/<issue>-<slug>`.
    `--problem` is one sentence naming the problem, not the fix. Each `--criterion` is one
    checkable condition for done (a test passes, a metric clears a number, a doc says X).
+   For an issue that already exists, `forge branch new <slug> --issue <N> -w ...` branches it
+   without opening another.
 2. Set up the worktree: `docs/guides/git_worktrees.md`.
 3. Once the change is committed and `scripts/lint` and `scripts/verify --changed` pass, push the
-   branch and open the PR with `scripts/forge pr create`, which adds `Closes #<issue>` to the
-   body. Don't wait to be asked. Say in the PR body what is not yet run (a hardware check, a
-   replay).
+   branch and open the PR with `scripts/forge pr create -b "$(cat <file>)"` (it has no `-F`),
+   which adds `Closes #<issue>` to the body. Don't wait to be asked. Say in the PR body what is
+   not yet run (a hardware check, a replay).
 
 - Never create a branch with `git checkout -b`, `git switch -c`, `git worktree add -b`, or
   `git branch <name>`. A PreToolUse hook (`auto_battlebot/ci/branch_guard.py`) blocks them for
@@ -141,17 +143,21 @@ scripts/verify --realtime             # real-time clips against A/A bounds (abou
 
 Before committing or reporting a feature complete, run `./scripts/lint` (formatters, then
 clang-tidy, `ruff check`, `mypy`; `--quick` skips the slow two, `--dry-run` changes nothing). It
-needs `build/` for clang-tidy. Formatters: `.clang-format` (C++), `ruff`, `taplo`.
+runs clang-tidy against this tree's own `build/` or `build-test/`, so a worktree needs a configured
+`build-test/` (`docs/guides/git_worktrees.md`). Formatters: `.clang-format` (C++), `ruff`, `taplo`.
 
 Run `scripts/verify --changed <paths>` over the files you changed before reporting a change done.
 
-`scripts/git-hooks/pre-push` runs `scripts/lint --dry-run` (about 30 s) and refuses the push on a
-failure. Run `scripts/lint` to apply the fixes, commit, and push again. `git push --no-verify`
+`scripts/git-hooks/pre-push` runs `scripts/lint --dry-run --tidy-changed` (about 30 s; clang-tidy
+checks only the `src/*.cpp` the branch changed) and refuses the push on a failure. Run `scripts/lint` to apply the fixes, commit, and push again. `git push --no-verify`
 skips it; use that only when the user asks. Review happens on the Forgejo PR. CI, forge and
 mirror details: `ci/CLAUDE.md`.
 
-After a push, run `python -m auto_battlebot.ci.status --wait HEAD` and report the result with the
-run URL. A red run reopens the task. Push a `<prefix>/<issue>-<slug>` branch to Forgejo without
+After a push, start `python -m auto_battlebot.ci.status --wait HEAD` as a background Bash task
+right away, before any edit, and keep answering the user. When it exits, report the result with
+the run URL; a red run reopens the task. Don't close a task while its wait runs. The wait holds a
+per-worktree lock, and the `wait_guard` PreToolUse hook refuses edits and git writes (commit, push,
+rebase, reset, checkout) in that worktree until it exits. Push a `<prefix>/<issue>-<slug>` branch to Forgejo without
 asking; push to `main` or to GitHub only when the user asks.
 `scripts/forge run view --log-failed` prints the failed steps' logs.
 ## Docs layout
