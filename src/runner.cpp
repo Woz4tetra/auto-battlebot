@@ -46,7 +46,8 @@ Runner::Runner(
       diagnostics_logger_(DiagnosticsLogger::get_logger("runner")),
       health_logger_(std::move(health_logger)),
       prev_tick_start_(std::chrono::steady_clock::now()),
-      constructed_at_(prev_tick_start_) {
+      constructed_at_(prev_tick_start_),
+      field_init_worker_(std::make_unique<FieldInitWorker>(field_model_, field_filter_)) {
     if (!remote_.commands) throw std::invalid_argument("RunnerRemote.commands must not be null");
     remote_.commands->set_on_system_action([camera = std::weak_ptr<RgbdCameraInterface>(camera_)] {
         if (auto locked = camera.lock()) locked->cancel_initialize();
@@ -511,25 +512,45 @@ void Runner::initialize() {
     DiagnosticsLogger::publish();
 }
 
-void Runner::initialize_field(const CameraData &camera_data) {
+void Runner::step_field_init(const CameraData &camera_data, bool should_reinit_field) {
+    if (should_reinit_field) {
+        field_init_attempts_remaining_ = kFieldInitAttempts;
+        ++field_init_generation_;
+    }
+    if (auto result = field_init_worker_->take_result()) finish_field_init(*result);
+    if (field_init_attempts_remaining_ <= 0 || field_init_worker_->busy()) return;
+    if (!camera_data.pose_tracking_ready) {
+        spdlog::warn("Skipping field initialization because camera tracking is not ready.");
+        return;
+    }
+
     spdlog::info("Initializing field");
-    field_filter_->reset(camera_data.tf_visodom_from_camera);
-    MaskStamped field_mask = field_model_->update(camera_data.rgb);
-
-    if (field_mask.mask.mask.empty()) {
-        spdlog::error("Field model returned an empty mask; skipping field initialization.");
-        return;
+    --field_init_attempts_remaining_;
+    if (runner_config_.max_loop_rate_hz > 0.0) {
+        field_init_worker_->start(camera_data, field_init_generation_);
+    } else {
+        finish_field_init(
+            attempt_field_init(*field_model_, *field_filter_, camera_data, field_init_generation_));
     }
+}
 
-    publisher_->publish_field_mask(field_mask, camera_data.rgb, camera_data.camera_info);
-
-    initial_field_description_ = field_filter_->compute_field(camera_data, field_mask);
-    if (initial_field_description_->header.frame_id == FrameId::EMPTY) {
+void Runner::finish_field_init(const FieldInitResult &result) {
+    if (result.generation != field_init_generation_) return;
+    if (!result.field_mask.mask.mask.empty()) {
+        publisher_->publish_field_mask(result.field_mask, result.camera_data.rgb,
+                                       result.camera_data.camera_info);
+    }
+    if (!result.locked()) {
         spdlog::error("Failed to find a plane.");
+        if (field_init_attempts_remaining_ == 0 && !initialized_) {
+            spdlog::error("Field initialization gave up after {} attempts.", kFieldInitAttempts);
+        }
         return;
     }
-    publisher_->publish_initial_field_description(*initial_field_description_);
 
+    field_filter_->reset(result.camera_data.tf_visodom_from_camera);
+    initial_field_description_ = result.description;
+    publisher_->publish_initial_field_description(*initial_field_description_);
     control_loop_->request_filter_reinit(runtime_opponent_count_);
     initialized_ = true;
     field_init_attempts_remaining_ = 0;
@@ -621,20 +642,7 @@ bool Runner::tick() {
     }
     control_loop_->note_camera_frame();
 
-    if (should_reinit_field) {
-        field_init_attempts_remaining_ = kFieldInitAttempts;
-    }
-    if (field_init_attempts_remaining_ > 0) {
-        if (camera_data.pose_tracking_ready) {
-            --field_init_attempts_remaining_;
-            initialize_field(camera_data);
-            if (field_init_attempts_remaining_ == 0 && !initialized_) {
-                spdlog::error("Field initialization gave up after {} frames.", kFieldInitAttempts);
-            }
-        } else {
-            spdlog::warn("Skipping field initialization because camera tracking is not ready.");
-        }
-    }
+    step_field_init(camera_data, should_reinit_field);
 
     if (!initialized_) return handle_uninitialized_tick(camera_data, loop_rate_hz);
 

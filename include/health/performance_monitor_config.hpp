@@ -21,7 +21,6 @@ struct PerformanceMonitorConfiguration {
     int min_window_ticks = 25;
 
     std::array<LinkLimits, kMonitorLinkCount> links = default_link_limits();
-    double field_init_max_silence_s = 1.5;
     double espnow_min_ack_percent = 90.0;
     double espnow_max_command_age_ms = 100.0;
 
@@ -48,7 +47,6 @@ struct PerformanceMonitorConfiguration {
         PARSE_FIELD_DOUBLE(publish_period_s)
         PARSE_FIELD_DOUBLE(link_grace_s)
         PARSE_FIELD(min_window_ticks)
-        PARSE_FIELD_DOUBLE(field_init_max_silence_s)
         PARSE_FIELD_DOUBLE(espnow_min_ack_percent)
         PARSE_FIELD_DOUBLE(espnow_max_command_age_ms)
         PARSE_FIELD_DOUBLE(slew_difference)

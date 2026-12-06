@@ -14,4 +14,4 @@ def test_python_m_runs_the_forge_cli() -> None:
         text=True,
         check=True,
     )
-    assert "{run,pr,branch}" in result.stdout
+    assert "{run,pr,issue,branch}" in result.stdout

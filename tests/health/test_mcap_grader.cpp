@@ -199,42 +199,16 @@ TEST(McapGraderTest, ThermalTripInEspNowTelemetryIsRed) {
     EXPECT_EQ(find(grade, PerformanceCheck::IMU_LINK), nullptr) << format_grade(grade);
 }
 
-TEST(McapGraderTest, CameraSilenceWhileTheFieldInitializesIsANote) {
+TEST(McapGraderTest, CameraSilenceWhileTheFieldInitializesIsRed) {
     Session session;
     session.field_init_s = 5.0;
     session.frame_gaps = {{5.0 - 0.65, 5.0}};
     const auto path = write_session("field_init", session);
     const McapGrade grade = grade_mcap(path, PerformanceMonitorConfiguration{});
     std::filesystem::remove(path);
-    const std::string report = format_grade(grade);
-    EXPECT_EQ(find(grade, PerformanceCheck::CAMERA_FRAMES_LINK), nullptr) << report;
-    EXPECT_FALSE(grade.red()) << report;
-    EXPECT_NE(report.find("while the field initialized"), std::string::npos) << report;
-}
-
-TEST(McapGraderTest, CameraSilenceLongerThanFieldInitAllowsIsRed) {
-    Session session;
-    session.field_init_s = 5.0;
-    session.frame_gaps = {{5.0 - 2.0, 5.0}};
-    const auto path = write_session("long_field_init", session);
-    const McapGrade grade = grade_mcap(path, PerformanceMonitorConfiguration{});
-    std::filesystem::remove(path);
     const PerformanceWarning *camera = find(grade, PerformanceCheck::CAMERA_FRAMES_LINK);
     ASSERT_NE(camera, nullptr) << format_grade(grade);
     EXPECT_EQ(camera->severity, WarningSeverity::RED);
-}
-
-TEST(McapGraderTest, CameraSilenceAwayFromFieldInitIsRed) {
-    Session session;
-    session.field_init_s = 5.0;
-    session.frame_gaps = {{12.0, 12.65}};
-    const auto path = write_session("gap_after_init", session);
-    const McapGrade grade = grade_mcap(path, PerformanceMonitorConfiguration{});
-    std::filesystem::remove(path);
-    const PerformanceWarning *camera = find(grade, PerformanceCheck::CAMERA_FRAMES_LINK);
-    ASSERT_NE(camera, nullptr) << format_grade(grade);
-    EXPECT_EQ(camera->severity, WarningSeverity::RED);
-    EXPECT_GT(camera->start_s, 12.0);
 }
 
 }  // namespace
