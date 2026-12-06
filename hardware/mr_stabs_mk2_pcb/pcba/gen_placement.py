@@ -5,7 +5,7 @@ import sys
 
 from legalize import Board, Layout
 from shapely import affinity
-from shapely.geometry import Polygon, shape
+from shapely.geometry import shape
 
 b = Board("info.jsonl")
 find, pin_net, nets = b.find, b.pin_net, b.nets
@@ -241,23 +241,6 @@ if "--plot" in sys.argv:
     debug_plot.plot(lay, solved, roof_keepout, under_tall_keepout, outline_b)
 k = lay.to_kicad
 
-CORNER_RADIUS = 1.0
-EDGE_RING_WIDTH = 0.3
-
-
-def edge_ring_halves():
-    """Track and via keep-out band inside the outline, split at x = 0 into two hole-free halves."""
-    board_shape = Polygon(outline_b).buffer(-CORNER_RADIUS, join_style="mitre")
-    board_shape = board_shape.buffer(CORNER_RADIUS, quad_segs=4)
-    ring = board_shape.difference(board_shape.buffer(-EDGE_RING_WIDTH, join_style="mitre"))
-    halves = []
-    for x0, x1 in ((-100.0, 0.0), (0.0, 100.0)):
-        half = ring.intersection(_box(x0, -100.0, x1, 100.0)).simplify(0.01)
-        assert half.geom_type == "Polygon" and not half.interiors, half.geom_type
-        halves.append([k(x, y) for x, y in half.exterior.coords[:-1]])
-    return halves
-
-
 spec = {
     "inherit": "jlcpcb_2layer",
     "rules": {"min_through_hole_diameter": 0.25},
@@ -296,7 +279,7 @@ spec = {
         "+3V3": [0, 3.6],
     },
     "differential": [["SENSE_P", "SENSE_N", 0.1], ["BUCK_BOOT", "SW", 5.6]],
-    "board": {"outline": [k(x, y) for x, y in outline_b], "corner_radius": CORNER_RADIUS},
+    "board": {"outline": [k(x, y) for x, y in outline_b], "corner_radius": 1.0},
     "netclasses": {
         "Default": {"track_width": 0.16, "via_diameter": 0.5, "via_drill": 0.25},
         "Ground": {"track_width": 0.2, "via_diameter": 0.6, "via_drill": 0.3, "nets": ["GND"]},
@@ -358,15 +341,6 @@ spec = {
                 k(x, y) for x, y in [(13.0, -20.0), (17.4, -20.0), (17.4, -10.3), (13.0, -10.3)]
             ],
         },
-        *(
-            {
-                "name": f"edge ring {i}",
-                "keepout": ["tracks", "vias"],
-                "layers": ["F.Cu", "B.Cu"],
-                "outline": half,
-            }
-            for i, half in enumerate(edge_ring_halves())
-        ),
         {
             "name": "VBATT neck keepout",
             "keepout": ["tracks", "vias"],
