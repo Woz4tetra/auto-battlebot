@@ -2,7 +2,6 @@
 
 #include <spdlog/spdlog.h>
 
-#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <magic_enum.hpp>
@@ -217,10 +216,6 @@ std::string frame_name(FrameId frame_id) {
     return name;
 }
 
-DiagnosticLevel warning_level(WarningSeverity severity) {
-    return severity == WarningSeverity::RED ? DiagnosticLevel::ERROR : DiagnosticLevel::WARN;
-}
-
 }  // namespace
 
 void ControlLoop::monitor_cycle(double now, const RobotDescriptionsStamped *robots,
@@ -308,42 +303,7 @@ void ControlLoop::monitor_cycle(double now, const RobotDescriptionsStamped *robo
 }
 
 void ControlLoop::publish_monitor(double now) {
-    std::vector<PerformanceCheck> still_active;
-    for (const PerformanceWarning &warning : monitor_->active()) {
-        DiagnosticsData data;
-        for (const auto &[key, value] : warning.values) data[key] = value;
-        data["start_s"] = warning.start_s;
-        data["duration_s"] = now - warning.start_s;
-        monitor_logger_->log(warning_level(warning.severity), check_name(warning.check), data,
-                             warning.message);
-        still_active.push_back(warning.check);
-    }
-    for (PerformanceCheck check : published_warnings_) {
-        if (std::find(still_active.begin(), still_active.end(), check) != still_active.end()) {
-            continue;
-        }
-        DiagnosticsData data;
-        for (auto it = monitor_->ended().rbegin(); it != monitor_->ended().rend(); ++it) {
-            if (it->check != check) continue;
-            data["start_s"] = it->start_s;
-            data["end_s"] = it->end_s.value_or(now);
-            break;
-        }
-        monitor_logger_->info(check_name(check), data, "cleared");
-    }
-    published_warnings_ = std::move(still_active);
-
-    for (const LinkStatus &link : monitor_->link_status(now)) {
-        if (!link.expected) continue;
-        const PerformanceCheck check = link_check(link.link);
-        if (std::find(published_warnings_.begin(), published_warnings_.end(), check) !=
-            published_warnings_.end()) {
-            continue;
-        }
-        DiagnosticsData data{{"total", static_cast<int>(link.total)}, {"age_s", link.age_s}};
-        if (link.rate_hz) data["rate_hz"] = *link.rate_hz;
-        monitor_logger_->info(check_name(check), data);
-    }
+    monitor_publisher_.publish(*monitor_, *monitor_logger_, now);
 }
 
 }  // namespace auto_battlebot
