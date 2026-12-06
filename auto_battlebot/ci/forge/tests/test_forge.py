@@ -13,7 +13,7 @@ from typing import TypeAlias
 import pytest
 
 from auto_battlebot.ci import field
-from auto_battlebot.ci.forge import api, cli, git, pulls, runs
+from auto_battlebot.ci.forge import api, cli, git, issues, pulls, runs
 from auto_battlebot.ci.status import Forge
 from auto_battlebot.json_types import JsonValue
 
@@ -742,3 +742,105 @@ def test_main_prints_the_field_hint_when_forgejo_is_down(
     err = capsys.readouterr().err
     assert err.startswith("forge: http://127.0.0.1:9:")
     assert field.UNREACHABLE_HINT in err
+
+
+def issue(number: int, state: str = "open", labels: tuple[str, ...] = ()) -> JsonValue:
+    return {
+        "number": number,
+        "title": f"Issue {number}",
+        "state": state,
+        "user": {"login": "beb"},
+        "labels": [{"name": name} for name in labels],
+        "html_url": f"https://forge/issues/{number}",
+        "body": f"body {number}",
+    }
+
+
+def test_issue_list_asks_for_issues_only(stub: Forgejo, capsys: pytest.CaptureFixture[str]) -> None:
+    stub.routes[f"{REPO}/issues"] = [issue(9, labels=("bug", "ci")), issue(8)]
+    args = cli.parser().parse_args(
+        ["issue", "list", "-s", "all", "-L", "1", "-l", "bug", "-l", "ci", "-S", "forge"]
+    )
+    assert issues.cmd_issue_list(stub.client(), args, NOW) == 0
+    assert capsys.readouterr().out.strip() == "#9\tIssue 9\topen\tbug,ci"
+    assert stub.queries[-1][1] == {
+        "state": ["all"],
+        "limit": ["1"],
+        "q": ["forge"],
+        "labels": ["bug,ci"],
+        "type": ["issues"],
+    }
+
+
+def test_issue_view_prints_the_body_and_comments(
+    stub: Forgejo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    stub.routes[f"{REPO}/issues/9"] = issue(9, labels=("bug",))
+    stub.routes[f"{REPO}/issues/9/comments"] = [{"user": {"login": "beb"}, "body": "still off"}]
+    args = cli.parser().parse_args(["issue", "view", "9", "-c"])
+    assert issues.cmd_issue_view(stub.client(), args, NOW) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("#9 Issue 9 (open)\nby beb\nlabels bug\n")
+    for text in ("body 9", "--- beb", "still off"):
+        assert text in out
+
+
+def test_issue_create_posts_title_and_body_file(stub: Forgejo, tmp_path: Path) -> None:
+    issue_stub(stub, 12)
+    body_file = tmp_path / "body.md"
+    body_file.write_text("## Problem\n\nx\n")
+    args = cli.parser().parse_args(["issue", "create", "-t", "T", "-F", str(body_file)])
+    assert issues.cmd_issue_create(stub.client(), args, NOW) == 0
+    assert stub.posts == [(f"{REPO}/issues", {"title": "T", "body": "## Problem\n\nx\n"})]
+
+
+def test_issue_edit_patches_only_the_given_fields(stub: Forgejo) -> None:
+    stub.routes[("PATCH", f"{REPO}/issues/9")] = issue(9)
+    args = cli.parser().parse_args(["issue", "edit", "9", "-b", "new body"])
+    assert issues.cmd_issue_edit(stub.client(), args, NOW) == 0
+    assert stub.patches == [(f"{REPO}/issues/9", {"body": "new body"})]
+
+
+def test_issue_edit_refuses_an_empty_edit(stub: Forgejo) -> None:
+    with pytest.raises(api.ForgeError, match="--title"):
+        issues.cmd_issue_edit(stub.client(), cli.parser().parse_args(["issue", "edit", "9"]), NOW)
+    assert stub.patches == []
+
+
+@pytest.mark.parametrize(
+    ("command", "state", "handler"),
+    [("close", "closed", issues.cmd_issue_close), ("reopen", "open", issues.cmd_issue_reopen)],
+)
+def test_issue_close_and_reopen_comment_then_set_state(
+    stub: Forgejo, command: str, state: str, handler: Callable[..., int]
+) -> None:
+    stub.routes[("PATCH", f"{REPO}/issues/9")] = issue(9, state=state)
+    stub.routes[("POST", f"{REPO}/issues/9/comments")] = {"html_url": "https://forge/c/1"}
+    args = cli.parser().parse_args(["issue", command, "9", "-c", "Done in #90."])
+    assert handler(stub.client(), args, NOW) == 0
+    assert stub.posts == [(f"{REPO}/issues/9/comments", {"body": "Claude: Done in #90."})]
+    assert stub.patches == [(f"{REPO}/issues/9", {"state": state})]
+
+
+def test_issue_close_without_a_comment_posts_nothing(stub: Forgejo) -> None:
+    stub.routes[("PATCH", f"{REPO}/issues/9")] = issue(9, state="closed")
+    issues.cmd_issue_close(stub.client(), cli.parser().parse_args(["issue", "close", "9"]), NOW)
+    assert stub.posts == []
+
+
+def test_issue_comment_adds_the_prefix_once(stub: Forgejo) -> None:
+    stub.routes[("POST", f"{REPO}/issues/9/comments")] = {"html_url": "https://forge/c/1"}
+    for body in ("Looked into it.", "Claude: Again."):
+        args = cli.parser().parse_args(["issue", "comment", "9", body])
+        assert issues.cmd_issue_comment(stub.client(), args, NOW) == 0
+    assert [sent for _, sent in stub.posts] == [
+        {"body": "Claude: Looked into it."},
+        {"body": "Claude: Again."},
+    ]
+
+
+def test_issue_comment_refuses_an_empty_body(stub: Forgejo) -> None:
+    args = cli.parser().parse_args(["issue", "comment", "9"])
+    with pytest.raises(api.ForgeError, match="comment body"):
+        issues.cmd_issue_comment(stub.client(), args, NOW)
+    assert stub.posts == []
