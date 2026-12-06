@@ -36,8 +36,13 @@ git push origin <branch>
   package. Change the venv only from the main checkout, and only when no other agent is running
   lint, tests, or a replay. Running tools from it is safe: lint and pytest write their caches
   inside the worktree.
-- clang-tidy reads `build/compile_commands.json` and fails without it. The linked `build/` is the
-  main checkout's, so build there first if C++ changed.
+- clang-tidy needs a compile database whose paths are this worktree's `src/`. The linked `build/`
+  was configured from the main checkout, so lint sees that its `CMakeCache.txt` names another
+  source tree and configures `build-tidy/` in the worktree instead (Release, configure only, no
+  compile). That configure needs the `third_party/foxglove` link from "C++ build and tests"
+  below; without it the clang-tidy step fails and names `build-tidy/`. The first run in a fresh
+  worktree took 2 min 10 s on the dev box (configure plus all 139 files); a rerun took 8 s from
+  the ctcache.
 - `build` is gitignored, so the link leaves the status clean.
 - svelte-check skips itself without `web/node_modules`. Link it to run it:
   `ln -s /home/ben/auto-battlebot/web/node_modules web/node_modules`.
@@ -51,6 +56,7 @@ venv's editable install, which points at the main checkout; set `PYTHONPATH=<wor
 ## C++ build and tests
 
 ```bash
+mkdir -p third_party
 ln -s /home/ben/auto-battlebot/third_party/foxglove third_party/foxglove
 cmake -S . -B build-test -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON -DBUILD_DEBUG=ON
 ln -s ../config build-test/config

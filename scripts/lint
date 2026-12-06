@@ -15,7 +15,7 @@ Steps (in order):
   5. protocol.ts    web/src/generated/protocol.ts from remote_protocol_dump (regenerate,
                     or --dry-run check; needs build/ and web/node_modules)
   6. prettier       web/src, firmware web pages         (apply, or --dry-run check)
-  7. clang-tidy     C/C++ lint over src/  [cached]      (report; needs build/)
+  7. clang-tidy     C/C++ lint over src/  [cached]      (report; build/, or build-tidy/ in a worktree)
   8. mypy           Python type check (scope from mypy.ini)  [slow]
   9. svelte-check   web/ types  [slow]
 
@@ -326,9 +326,17 @@ run_prettier() {
 }
 runs prettier && run_prettier
 
-refresh_compile_commands_after_renames() {
-    if ! cmake -S "$PROJECT_ROOT" -B "$BUILD_DIR" >/dev/null; then
-        echo -e "${RED}    ✗ cmake reconfigure of build/ failed${NC}"
+cmake_source_dir() {
+    sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "$1/CMakeCache.txt" 2>/dev/null
+}
+
+configure_tidy_build_dir() {
+    if [ "$(cmake_source_dir "$BUILD_DIR")" = "$PROJECT_ROOT" ]; then
+        TIDY_BUILD_DIR="$BUILD_DIR"
+        cmake -S "$PROJECT_ROOT" -B "$TIDY_BUILD_DIR" >/dev/null
+    else
+        TIDY_BUILD_DIR="$PROJECT_ROOT/build-tidy"
+        cmake -S "$PROJECT_ROOT" -B "$TIDY_BUILD_DIR" -DCMAKE_BUILD_TYPE=Release >/dev/null
     fi
 }
 
@@ -338,12 +346,15 @@ run_clang_tidy() {
         skipped_quick "clang-tidy"
     elif [ -z "$RUN_CLANG_TIDY" ] || [ -z "$CLANG_TIDY" ]; then
         missing "clang-tidy" "clang-tidy-$LLVM_VERSION ($LLVM_HINT)"
-    elif [ ! -f "$BUILD_DIR/compile_commands.json" ]; then
-        echo -e "${RED}    ✗ clang-tidy (no build/compile_commands.json — run scripts/build.sh)${NC}"
+    elif ! configure_tidy_build_dir; then
+        echo -e "${RED}    ✗ clang-tidy (cmake configure of $TIDY_BUILD_DIR failed)${NC}"
+        FAILED+=("clang-tidy")
+    elif [ ! -f "$TIDY_BUILD_DIR/compile_commands.json" ]; then
+        echo -e "${RED}    ✗ clang-tidy (no $TIDY_BUILD_DIR/compile_commands.json)${NC}"
         FAILED+=("clang-tidy")
     else
-        refresh_compile_commands_after_renames
-        "$RUN_CLANG_TIDY" -p "$BUILD_DIR" -clang-tidy-binary "$TIDY_BINARY" \
+        echo "    compile database: $TIDY_BUILD_DIR"
+        "$RUN_CLANG_TIDY" -p "$TIDY_BUILD_DIR" -clang-tidy-binary "$TIDY_BINARY" \
             -extra-arg=-Wthread-safety -warnings-as-errors='*' "^${PROJECT_ROOT}/src/.*\.cpp$"
         record "clang-tidy" $?
     fi

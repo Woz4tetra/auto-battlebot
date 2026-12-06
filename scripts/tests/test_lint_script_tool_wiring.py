@@ -32,13 +32,19 @@ def run_lint(
     with_cmake_failure: bool = False,
     fakes: list[str] | None = None,
     system_path: str | None = None,
+    build_source: Path | None = None,
+    tidy_build_dirs: tuple[str, ...] = ("build",),
 ):
     project = tmp_path / "project"
     (project / "scripts").mkdir(parents=True)
     (project / "build").mkdir()
     (project / "config").mkdir()
     (project / "config" / "a.toml").write_text("")
-    (project / "build" / "compile_commands.json").write_text("[]")
+    source = build_source if build_source is not None else project
+    (project / "build" / "CMakeCache.txt").write_text(f"CMAKE_HOME_DIRECTORY:INTERNAL={source}\n")
+    for name in tidy_build_dirs:
+        (project / name).mkdir(exist_ok=True)
+        (project / name / "compile_commands.json").write_text("[]")
     (project / ".llvm-version").write_text("18\n")
     shutil.copy(REPO / "scripts" / "lint", project / "scripts" / "lint")
     (project / "scripts" / "check_install_option_leaks.sh").write_text("#!/bin/sh\nexit 0\n")
@@ -128,3 +134,39 @@ def test_a_missing_tool_skips_by_default_and_fails_when_strict(tmp_path):
     strict, _, _ = run_lint(tmp_path / "strict", "--only=taplo", "--strict", **bare)
     assert loose.returncode == 0
     assert strict.returncode != 0 and "Failed: taplo" in strict.stdout
+
+
+def test_clang_tidy_uses_build_when_it_was_configured_from_this_tree(tmp_path):
+    _, lines, _ = run_lint(tmp_path)
+    project = tmp_path / "project"
+    assert f"-B {project}/build" in calls(lines, "cmake")[0]
+    assert f"-p {project}/build " in calls(lines, "run-clang-tidy-18")[0]
+
+
+def test_a_worktree_lints_its_own_tree_through_build_tidy(tmp_path):
+    _, lines, _ = run_lint(
+        tmp_path, build_source=tmp_path / "main", tidy_build_dirs=("build", "build-tidy")
+    )
+    project = tmp_path / "project"
+    cmake = calls(lines, "cmake")[0]
+    assert f"-S {project} -B {project}/build-tidy" in cmake
+    assert "-DCMAKE_BUILD_TYPE=Release" in cmake
+    tidy = calls(lines, "run-clang-tidy-18")[0]
+    assert f"-p {project}/build-tidy " in tidy
+    assert f"^{project}/src/" in tidy
+
+
+def test_a_failed_cmake_configure_fails_clang_tidy(tmp_path):
+    result, lines, _ = run_lint(tmp_path, "--only=clang-tidy", with_cmake_failure=True)
+    assert result.returncode != 0 and "Failed: clang-tidy" in result.stdout
+    assert "cmake configure of" in result.stdout
+    assert not calls(lines, "run-clang-tidy-18")
+
+
+def test_a_missing_compile_database_names_it_and_fails(tmp_path):
+    result, lines, _ = run_lint(
+        tmp_path, "--only=clang-tidy", build_source=tmp_path / "main", tidy_build_dirs=()
+    )
+    assert result.returncode != 0 and "Failed: clang-tidy" in result.stdout
+    assert "build-tidy/compile_commands.json" in result.stdout
+    assert not calls(lines, "run-clang-tidy-18")

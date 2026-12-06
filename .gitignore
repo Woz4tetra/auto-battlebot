@@ -24,6 +24,7 @@ third_party/
 # CMake and C++ build artifacts
 build/
 build-test/
+build-tidy/
 build-docker/
 CMakeCache.txt
 CMakeFiles/
