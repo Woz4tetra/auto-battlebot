@@ -2,11 +2,13 @@
 
 #include <toml++/toml.h>
 
+#include <array>
 #include <string>
 #include <vector>
 
 #include "config/config_factory.hpp"
 #include "config/config_parser.hpp"
+#include "health/link_spec.hpp"
 
 namespace auto_battlebot {
 
@@ -18,24 +20,9 @@ struct PerformanceMonitorConfiguration {
     double link_grace_s = 3.0;
     int min_window_ticks = 25;
 
-    double camera_frames_min_rate_hz = 10.0;
-    double camera_frames_max_age_s = 0.5;
-    double perception_min_rate_hz = 10.0;
-    double perception_max_age_s = 0.5;
-    double filter_min_rate_hz = 10.0;
-    double filter_max_age_s = 0.5;
-    double transmit_min_rate_hz = 10.0;
-    double transmit_max_age_s = 0.25;
-    double crsf_telemetry_min_rate_hz = 0.1;
-    double crsf_telemetry_max_age_s = 10.0;
-    double espnow_min_rate_hz = 50.0;
-    double espnow_max_age_s = 0.25;
+    std::array<LinkLimits, kMonitorLinkCount> links = default_link_limits();
     double espnow_min_ack_percent = 90.0;
     double espnow_max_command_age_ms = 100.0;
-    double imu_min_rate_hz = 50.0;
-    double imu_max_age_s = 0.25;
-    double relay_publish_min_rate_hz = 5.0;
-    double relay_publish_max_age_s = 1.0;
 
     double slew_difference = 0.2;
     double slew_tick_fraction = 0.10;
@@ -50,6 +37,8 @@ struct PerformanceMonitorConfiguration {
     int yaw_min_pairs = 20;
     double tracking_coverage_min = 0.85;
 
+    const LinkLimits &link(MonitorLink which) const { return links[static_cast<size_t>(which)]; }
+
     // clang-format off
     PARSE_CONFIG_FIELDS(
         PARSE_FIELD_BOOL(enable)
@@ -58,24 +47,8 @@ struct PerformanceMonitorConfiguration {
         PARSE_FIELD_DOUBLE(publish_period_s)
         PARSE_FIELD_DOUBLE(link_grace_s)
         PARSE_FIELD(min_window_ticks)
-        PARSE_FIELD_DOUBLE(camera_frames_min_rate_hz)
-        PARSE_FIELD_DOUBLE(camera_frames_max_age_s)
-        PARSE_FIELD_DOUBLE(perception_min_rate_hz)
-        PARSE_FIELD_DOUBLE(perception_max_age_s)
-        PARSE_FIELD_DOUBLE(filter_min_rate_hz)
-        PARSE_FIELD_DOUBLE(filter_max_age_s)
-        PARSE_FIELD_DOUBLE(transmit_min_rate_hz)
-        PARSE_FIELD_DOUBLE(transmit_max_age_s)
-        PARSE_FIELD_DOUBLE(crsf_telemetry_min_rate_hz)
-        PARSE_FIELD_DOUBLE(crsf_telemetry_max_age_s)
-        PARSE_FIELD_DOUBLE(espnow_min_rate_hz)
-        PARSE_FIELD_DOUBLE(espnow_max_age_s)
         PARSE_FIELD_DOUBLE(espnow_min_ack_percent)
         PARSE_FIELD_DOUBLE(espnow_max_command_age_ms)
-        PARSE_FIELD_DOUBLE(imu_min_rate_hz)
-        PARSE_FIELD_DOUBLE(imu_max_age_s)
-        PARSE_FIELD_DOUBLE(relay_publish_min_rate_hz)
-        PARSE_FIELD_DOUBLE(relay_publish_max_age_s)
         PARSE_FIELD_DOUBLE(slew_difference)
         PARSE_FIELD_DOUBLE(slew_tick_fraction)
         PARSE_FIELD_DOUBLE(guard_scale_floor)

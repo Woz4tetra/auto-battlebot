@@ -72,9 +72,52 @@ when the transmitter has one) in the last `window_s`, and need `min_window_ticks
   tracker rather than the filter's IMU-driven prediction.
 - A coasting opponent renders with zero velocity, which is how a phantom reads as not moving.
 
-Every threshold is a defaulted field of `PerformanceMonitorConfiguration`
-(`include/health/performance_monitor_config.hpp`); a profile overrides it under
-`[performance_monitor]`.
+## Configuration
+
+Every threshold except the per-link limits is a defaulted field of
+`PerformanceMonitorConfiguration` (`include/health/performance_monitor_config.hpp`); a profile
+overrides it under `[performance_monitor]`.
+
+Link limits default from `kLinkSpecs` (`include/health/link_spec.hpp`). A profile overrides one
+link in its own table, keyed by the lower-case link name:
+
+```toml
+[performance_monitor.links.crsf_telemetry]
+max_age_s = 4.0
+min_rate_hz = 0.1
+```
+
+An unknown link name, an unknown key, `min_rate_hz < 0`, or `max_age_s <= 0` fails at parse.
+
+## Code layout
+
+`PerformanceMonitor` schedules the checks and keeps the warning ledger (`evaluate`, `apply`,
+`active`, `ended`). Each check is a `MonitorCheck` (`include/health/monitor_check.hpp`) with
+`record(tick)`, `prune(boundary)` and `evaluate(now, firing)`. `evaluate` updates every link
+tracker, prunes every check to `now - window_s`, collects what fires, then applies it. When two
+results name the same check, the more severe one wins, and on a tie the first in build order wins
+(links before the ESP-NOW quality check).
+
+| Class | File | Checks |
+| --- | --- | --- |
+| `LinkCheck` wrapping a `LinkTracker` | `link_check.hpp` | one per `kLinkSpecs` row: silent (red) and slow (warn) |
+| `WindowedFractionCheck` | `tick_checks.hpp` | one per `fraction_specs()` row: `slew_binding`, `guard_binding`, `calibration`, `our_tracking`, `opponent_tracking` |
+| `EspNowQualityCheck` | `tick_checks.hpp` | ack percent and command age, reported as `espnow_link` |
+| `PhantomTrackCheck` | `tick_checks.hpp` | `phantom_track` |
+| `YawAgreementCheck` | `tick_checks.hpp` | `yaw_rate_disagreement` |
+| `LatchedCheck` | `tick_checks.hpp` | `thermal_trip`, `firmware_protocol` |
+
+`LinkTracker` holds all of one link's state. Producer threads call `add_events` and `set_total`
+(atomics); the control thread calls `set_expected`, `update`, `age`, `rate` and `status`.
+
+Adding a check:
+
+- Link: a `MonitorLink` value, a `PerformanceCheck` value, a `kLinkSpecs` row, and the producer
+  call. A `static_assert` fails if the rows are out of `MonitorLink` order.
+- Windowed fraction: a `PerformanceCheck` value, a `fraction_specs()` row, and a `MonitorTick`
+  field if the input is new.
+- Anything else: one `MonitorCheck` class and one line in the `PerformanceMonitor` constructor.
+  Fill any new `MonitorTick` field in `ControlLoop::monitor_cycle`.
 
 ## Command chain at load
 

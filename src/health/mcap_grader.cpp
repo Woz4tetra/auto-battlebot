@@ -289,7 +289,7 @@ class Replay {
         const auto field_x = number(message, "field_x");
         const auto field_y = number(message, "field_y");
         if (field_x && field_y && *field_x > 0.0 && *field_y > 0.0) {
-            tick.field = FieldBox{.half_x = 0.5 * *field_x, .half_y = 0.5 * *field_y};
+            tick.field = Size{.x = *field_x, .y = *field_y};
         }
         tick.opponent_expected = true;
         std::map<std::string, Pose2D> positions;
