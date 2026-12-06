@@ -141,9 +141,5 @@ red warning, 3 unreadable.
 - Without `/status/system`, the field counts as initialized at the first detection, and transmit,
   ESP-NOW and IMU are not judged. Without an SA state, CRSF is not judged.
 - Warnings that start in the last second are dropped as shutdown.
-- The runner stops publishing `/camera/frame_meta` while it initializes the field (0.61 to 0.67 s
-  on the ZED Box Mini, 2026-12-05). A `camera_frames_link` warning that overlaps a `/status/system`
-  `initialized` false-to-true flip becomes a note when the silence from the last frame to the flip
-  is at most `field_init_max_silence_s` (1.5 s). A longer silence stays a warning.
 - Diagnostics publish once per runner tick (about 30 Hz), so offline transmit and CRSF rates top
   out there; the 10 Hz transmit floor holds for both sources.
