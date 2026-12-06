@@ -245,7 +245,33 @@ def test_tidy_changed_with_nothing_changed_passes_without_running(tmp_path):
     assert not calls(lines, "run-clang-tidy-18")
 
 
+def shallow_clone_of_a_branch(project: Path) -> None:
+    upstream = project.parent / "upstream"
+    upstream.mkdir()
+    branch_off_main(upstream, change_two_files)
+    git(upstream, "commit", "-qam", "change c")
+    git(project, "init", "-q")
+    url = f"file://{upstream}"
+    git(project, "fetch", "-q", "--depth=1", url, "benw/1-x")
+    git(project, "checkout", "-q", "--detach", "FETCH_HEAD")
+    git(project, "fetch", "-q", "--depth=1", url, "+refs/heads/main:refs/remotes/origin/main")
+
+
+def test_tidy_changed_in_a_shallow_clone_diffs_against_origin_main(tmp_path):
+    _, lines, _ = run_lint(
+        tmp_path,
+        "--only=clang-tidy",
+        "--tidy-changed",
+        before_lint=shallow_clone_of_a_branch,
+    )
+    project = tmp_path / "project"
+    tidy = calls(lines, "run-clang-tidy-18")[0]
+    assert f"^{project}/src/nav/b\\.cpp$" in tidy
+    assert f"^{project}/src/c\\.cpp$" in tidy
+    assert "a\\.cpp" not in tidy
+
+
 def test_tidy_changed_without_origin_main_fails(tmp_path):
     result, lines, _ = run_lint(tmp_path, "--only=clang-tidy", "--tidy-changed")
-    assert result.returncode != 0 and "no merge base with origin/main" in result.stdout
+    assert result.returncode != 0 and "found no origin/main" in result.stdout
     assert not calls(lines, "run-clang-tidy-18")
