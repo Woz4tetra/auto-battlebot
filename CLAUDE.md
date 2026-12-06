@@ -152,8 +152,11 @@ failure. Run `scripts/lint` to apply the fixes, commit, and push again. `git pus
 skips it; use that only when the user asks. Review happens on the Forgejo PR. CI, forge and
 mirror details: `ci/CLAUDE.md`.
 
-After a push, run `python -m auto_battlebot.ci.status --wait HEAD` and report the result with the
-run URL. A red run reopens the task. Push a `<prefix>/<issue>-<slug>` branch to Forgejo without
+After a push, start `python -m auto_battlebot.ci.status --wait HEAD` as a background Bash task
+right away, before any edit, and keep answering the user. When it exits, report the result with
+the run URL; a red run reopens the task. Don't close a task while its wait runs. The wait holds a
+per-worktree lock, and the `wait_guard` PreToolUse hook refuses edits and git writes (commit, push,
+rebase, reset, checkout) in that worktree until it exits. Push a `<prefix>/<issue>-<slug>` branch to Forgejo without
 asking; push to `main` or to GitHub only when the user asks.
 `scripts/forge run view --log-failed` prints the failed steps' logs.
 ## Docs layout
