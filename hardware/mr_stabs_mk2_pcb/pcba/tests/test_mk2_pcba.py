@@ -126,6 +126,17 @@ def test_gen_placement_keeps_signals_out_of_vbatt_neck(info):
     assert necks[0]["layers"] == ["B.Cu"]
 
 
+@pytest.mark.slow
+def test_gen_placement_keeps_routed_copper_off_the_edge(info):
+    _gen(info)
+    zones = json.loads((info / "placement.json").read_text())["zones"]
+    rings = [z for z in zones if z.get("name", "").startswith("edge ring")]
+    assert len(rings) == 2
+    for ring in rings:
+        assert ring["keepout"] == ["tracks", "vias"]
+        assert ring["layers"] == ["F.Cu", "B.Cu"]
+
+
 def test_vbatt_neck_gate_passes_the_routed_board(workdir):
     gate = _kicad(
         workdir, "python3", "check_vbatt_neck.py", "mk2_routed.kicad_pcb", "placement.json"

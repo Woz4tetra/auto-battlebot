@@ -5,7 +5,7 @@ import sys
 
 from legalize import Board, Layout
 from shapely import affinity
-from shapely.geometry import shape
+from shapely.geometry import Polygon, shape
 
 b = Board("info.jsonl")
 find, pin_net, nets = b.find, b.pin_net, b.nets
@@ -100,15 +100,16 @@ MCU_XY = (0.0, 0.0)
 assert lay.rect(MCU, *MCU_XY, 0).distance(shape(keep["F"])) > 0.3
 
 LAP_PAD_Y = -17.3
+OUTER_LAP_PAD_Y = -17.05
 fixed = {
     MCU: (*MCU_XY, 0),
     **{h: (x, y, 0) for h, (x, y) in zip(holes, HOLE_XY)},
     find("PACK_A-"): (-14.9, LAP_PAD_Y, 0),
     find("PACK_A+"): (-19.5, LAP_PAD_Y, 0),
-    find("PACK_B-"): (-24.1, LAP_PAD_Y, 0),
+    find("PACK_B-"): (-24.1, OUTER_LAP_PAD_Y, 0),
     find("SW_BACK"): (14.9, LAP_PAD_Y, 0),
     find("SW_OUT"): (19.5, LAP_PAD_Y, 0),
-    find("PACK_B+"): (24.1, LAP_PAD_Y, 0),
+    find("PACK_B+"): (24.1, OUTER_LAP_PAD_Y, 0),
 }
 THROUGH_BOARD_VALUES = {
     "MountingHole_L",
@@ -138,7 +139,7 @@ B_FIXED = {
     ),
     find("10", "SENSE_P"): (18.6, -12.4, 90),
     find("10", "SENSE_N"): (18.6, -10.2, 90),
-    find("100uF 35V"): (30.6, -10.0, 90),
+    find("100uF 35V"): (30.6, -10.2, 90),
     find("ESC_L+"): (21.0, -11.8, 0),
     find("ESC_R+"): (24.6, -11.8, 0),
     find("ESC_L-"): (-10.6, -17.1, 0),
@@ -183,7 +184,7 @@ wanted = {
     find("TPS54202DDC"): (30.0, -14.2, 0),
     find("10uF", "VBATT", nth=0): (27.0, -10.0, 90),
     find("10uF", "VBATT", nth=1): (25.0, -10.0, 90),
-    find("100nF", "VBATT"): (27.23, -16.15, 270),
+    find("100nF", "VBATT"): (27.23, -16.0, 270),
     find("100nF", "SW"): (32.5, -15.8, 0),
     find("100k", "V5_BUCK"): (33.0, -12.6, 0),
     find("12k", "FB"): (33.0, -13.8, 0),
@@ -240,6 +241,23 @@ if "--plot" in sys.argv:
     debug_plot.plot(lay, solved, roof_keepout, under_tall_keepout, outline_b)
 k = lay.to_kicad
 
+CORNER_RADIUS = 1.0
+EDGE_RING_WIDTH = 0.3
+
+
+def edge_ring_halves():
+    """Track and via keep-out band inside the outline, split at x = 0 into two hole-free halves."""
+    board_shape = Polygon(outline_b).buffer(-CORNER_RADIUS, join_style="mitre")
+    board_shape = board_shape.buffer(CORNER_RADIUS, quad_segs=4)
+    ring = board_shape.difference(board_shape.buffer(-EDGE_RING_WIDTH, join_style="mitre"))
+    halves = []
+    for x0, x1 in ((-100.0, 0.0), (0.0, 100.0)):
+        half = ring.intersection(_box(x0, -100.0, x1, 100.0)).simplify(0.01)
+        assert half.geom_type == "Polygon" and not half.interiors, half.geom_type
+        halves.append([k(x, y) for x, y in half.exterior.coords[:-1]])
+    return halves
+
+
 spec = {
     "inherit": "jlcpcb_2layer",
     "rules": {"min_through_hole_diameter": 0.25},
@@ -278,7 +296,7 @@ spec = {
         "+3V3": [0, 3.6],
     },
     "differential": [["SENSE_P", "SENSE_N", 0.1], ["BUCK_BOOT", "SW", 5.6]],
-    "board": {"outline": [k(x, y) for x, y in outline_b], "corner_radius": 1.0},
+    "board": {"outline": [k(x, y) for x, y in outline_b], "corner_radius": CORNER_RADIUS},
     "netclasses": {
         "Default": {"track_width": 0.16, "via_diameter": 0.5, "via_drill": 0.25},
         "Ground": {"track_width": 0.2, "via_diameter": 0.6, "via_drill": 0.3, "nets": ["GND"]},
@@ -340,6 +358,15 @@ spec = {
                 k(x, y) for x, y in [(13.0, -20.0), (17.4, -20.0), (17.4, -10.3), (13.0, -10.3)]
             ],
         },
+        *(
+            {
+                "name": f"edge ring {i}",
+                "keepout": ["tracks", "vias"],
+                "layers": ["F.Cu", "B.Cu"],
+                "outline": half,
+            }
+            for i, half in enumerate(edge_ring_halves())
+        ),
         {
             "name": "VBATT neck keepout",
             "keepout": ["tracks", "vias"],

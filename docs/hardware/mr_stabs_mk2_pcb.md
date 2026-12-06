@@ -144,6 +144,11 @@ Floorplan:
                     washers.
     left ear, B     BOOT/RST 1x3 SMD jumper header.
     stem rear, B    Nano RX 1x4 right-angle SMD header, pins forward; the RX stands on them.
+
+Edge ring: two track and via keep-outs (edge ring 0 and 1, split at x = 0) cover a 0.3 mm band
+inside the outline on F.Cu and B.Cu. The DSN carries no copper-to-edge clearance, and
+Freerouting holds its 0.2 mm clearance from a keep-out, so routed copper stays 0.5 mm from the
+edge against the 0.45 mm rule. Pads are not in the ring: the placement gate holds them to 0.45 mm.
 ```
 
 ## Render the assembled board
