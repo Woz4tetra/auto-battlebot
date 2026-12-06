@@ -64,6 +64,14 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
 - `branch new` writes the issue body as `## Problem` and an `## Acceptance criteria` checklist.
   Both flags are required; `--criterion` repeats.
 - `branch new` always starts from `origin/main` and has no base option.
+- `status --wait` holds a shared `flock` on `<git-dir>/ci-wait.lock` and writes
+  `<git-dir>/ci-wait/<sha>.<id>` while it polls. `auto_battlebot.ci.wait_guard` (PreToolUse) probes
+  the lock with a non-blocking exclusive `flock` and refuses Write, Edit, MultiEdit, NotebookEdit,
+  and git commit, push, pull, rebase, reset, merge, cherry-pick, revert, am, stash, restore,
+  switch, and checkout in that worktree. It finds the worktree from `file_path` or from the Bash
+  `cwd` plus a leading `cd` or `git -C`. The kernel drops the lock when the wait exits or dies, so
+  a stale file blocks nothing. Other worktrees and edits outside a repository are not affected.
+  Shell writes (`sed -i`, `>`) are not parsed.
 - `issue comment` and `issue close -c` prefix the body with `Claude: `, as `pr reply` does,
   because the token posts as the user. `issue create` and `issue edit` do not.
 - `branch new --field` stores the issue body in `branch.<name>.description`; `promote` reads it
