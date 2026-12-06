@@ -59,9 +59,13 @@ every suite. What each target and the nightly run: `ci/CLAUDE.md`.
 CI also passes `--stream --group <name>`, one workflow step per group, so each group shows as
 its own step with live output:
 
-- `--group` runs one group of the plan: `lint`, `gtest`, `pytest`, `synthetic`, `firmware`,
-  `web`, `release`, `gtest-asan`, `playback-lockstep`, `playback-realtime`. A group the plan
-  does not hold prints `<name>: not part of this run` and passes.
+- `--group` runs one group of the plan: `lint`, `gtest`, `clang-tidy`, `pytest`, `synthetic`,
+  `firmware`, `web`, `release`, `gtest-asan`, `playback-lockstep`, `playback-realtime`. A group
+  the plan does not hold prints `<name>: not part of this run` and passes.
+- `clang-tidy` is planned only with `--target`, and only when the selection covers C++. It
+  configures `build-test/` when it has no Makefile and runs
+  `scripts/lint --dry-run --strict --only=clang-tidy --tidy-build=build-test`, with
+  `--tidy-changed` unless `--nightly`. On the Jetson it runs after `gtest`.
 - `--stream` copies every step's output to stdout as well as its log, and runs groups one after
   another. Without it, output goes only to the logs, so local runs stay short.
 
