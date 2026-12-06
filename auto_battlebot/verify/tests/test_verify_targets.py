@@ -79,14 +79,31 @@ def test_jetson_nightly_adds_release_and_asan_builds(tmp_path: Path) -> None:
 
 
 def test_lint_applies_locally_checks_on_x86_and_skips_on_jetson(tmp_path: Path) -> None:
-    local = suites.lint_step(tmp_path)
-    x86 = suites.lint_step(tmp_path, "x86")
-    x86_nightly = suites.lint_step(tmp_path, "x86", nightly=True)
-    assert local is not None and "--dry-run" not in local.command
-    assert x86 is not None and x86_nightly is not None
+    [local] = suites.lint_steps(tmp_path)
+    x86 = suites.lint_steps(tmp_path, "x86")[0]
+    x86_nightly = suites.lint_steps(tmp_path, "x86", nightly=True)[0]
+    assert "--dry-run" not in local.command
     assert {"--dry-run", "--strict", "--skip=protocol", "--quick"} <= set(x86.command)
     assert "--quick" not in x86_nightly.command and "--skip=clang-tidy" in x86_nightly.command
-    assert suites.lint_step(tmp_path, "jetson") is None
+    assert suites.lint_steps(tmp_path, "jetson") == []
+
+
+def test_x86_lint_configures_build_test_then_runs_clang_tidy_on_it(tmp_path: Path) -> None:
+    push = suites.lint_steps(tmp_path, "x86")
+    assert [step.name for step in push] == ["lint", "tidy configure", "lint clang-tidy"]
+    assert str(tmp_path / "build-test") in push[1].command
+    tidy = push[2].command
+    assert "--only=clang-tidy" in tidy and "--strict" in tidy and "--tidy-changed" in tidy
+    assert f"--tidy-build={tmp_path / 'build-test'}" in tidy
+    nightly_tidy = suites.lint_steps(tmp_path, "x86", nightly=True)[-1].command
+    assert "--only=clang-tidy" in nightly_tidy and "--tidy-changed" not in nightly_tidy
+
+
+def test_x86_lint_reuses_a_configured_build_test(tmp_path: Path) -> None:
+    (tmp_path / "build-test").mkdir()
+    (tmp_path / "build-test" / "Makefile").touch()
+    names = [step.name for step in suites.lint_steps(tmp_path, "x86")]
+    assert names == ["lint", "lint clang-tidy"]
 
 
 def test_playback_configures_a_missing_release_build(tmp_path: Path) -> None:

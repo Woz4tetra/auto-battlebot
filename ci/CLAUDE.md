@@ -153,7 +153,7 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
 | pytest `training/synthetic` (Python 3.11) | | yes | | yes |
 | firmware native (`pio test -e native`) | | yes | | yes |
 | web check and vitest | | yes | | yes |
-| lint (`scripts/lint --dry-run --strict` plus) | `--only=protocol`, then `--only=clang-tidy --tidy-build=build-test --tidy-changed`, after the gtest build | `--skip=protocol --quick` | `--only=protocol`, then `--only=clang-tidy --tidy-build=build-test` (all of `src/`), after the gtest build | `--skip=protocol --skip=clang-tidy` |
+| lint (`scripts/lint --dry-run --strict` plus) | `--only=protocol`, then `--only=clang-tidy --tidy-build=build-test --tidy-changed`, after the gtest build | `--skip=protocol --quick`, then `--only=clang-tidy --tidy-build=build-test --tidy-changed` on a configure-only `build-test/` | `--only=protocol`, then `--only=clang-tidy --tidy-build=build-test` (all of `src/`), after the gtest build | `--skip=protocol --skip=clang-tidy`, then `--only=clang-tidy --tidy-build=build-test` (all of `src/`) on a configure-only `build-test/` |
 | playback lockstep (`--playback`) | | | against the past nightlies | |
 | playback real time | | | yes | |
 | metrics report and post | | | yes | |

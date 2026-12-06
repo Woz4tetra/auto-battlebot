@@ -134,6 +134,39 @@ def make_step(name: str, build: Path, target: str, root: Path) -> Step:
     return Step(name, command, root)
 
 
+def debug_configure_steps(
+    root: Path, build: Path, label: str, extra_cmake: tuple[str, ...] = ()
+) -> list[Step]:
+    """Configure `build` as the Debug test build, or nothing when it already has a Makefile."""
+    if (build / "Makefile").exists():
+        return []
+    command = [
+        "cmake",
+        "-S",
+        str(root),
+        "-B",
+        str(build),
+        "-DCMAKE_BUILD_TYPE=Debug",
+        "-DBUILD_TESTING=ON",
+        "-DBUILD_DEBUG=ON",
+        *extra_cmake,
+    ]
+    return [Step(f"{label} configure", command, root)]
+
+
+def tidy_step(root: Path, build: Path, changed: bool) -> Step:
+    """Check-only clang-tidy against `build`'s compile database, changed sources or all of src/."""
+    command = [
+        str(root / "scripts" / "lint"),
+        "--dry-run",
+        "--strict",
+        "--only=clang-tidy",
+        f"--tidy-build={build}",
+        *(["--tidy-changed"] if changed else []),
+    ]
+    return Step("lint clang-tidy", command, root)
+
+
 def gtest_group(
     root: Path,
     selection: Selection,
@@ -147,25 +180,7 @@ def gtest_group(
 ) -> Group:
     """Configure if needed, build and run gtest; optionally lint protocol.ts and C++ on it."""
     build = root / build_dir
-    steps = []
-    if not (build / "Makefile").exists():
-        steps.append(
-            Step(
-                f"{label} configure",
-                [
-                    "cmake",
-                    "-S",
-                    str(root),
-                    "-B",
-                    str(build),
-                    "-DCMAKE_BUILD_TYPE=Debug",
-                    "-DBUILD_TESTING=ON",
-                    "-DBUILD_DEBUG=ON",
-                    *extra_cmake,
-                ],
-                root,
-            )
-        )
+    steps = debug_configure_steps(root, build, label, extra_cmake)
     steps.append(make_step(f"{label} build", build, GTEST_TARGET, root))
     command = [str(build / GTEST_TARGET), "--gtest_brief=1"]
     scope = selection.scopes["gtest"]
@@ -190,20 +205,7 @@ def gtest_group(
             )
         )
     if tidy_check:
-        steps.append(
-            Step(
-                "lint clang-tidy",
-                [
-                    str(root / "scripts" / "lint"),
-                    "--dry-run",
-                    "--strict",
-                    "--only=clang-tidy",
-                    f"--tidy-build={build}",
-                    *(["--tidy-changed"] if tidy_changed else []),
-                ],
-                root,
-            )
-        )
+        steps.append(tidy_step(root, build, tidy_changed))
     return Group(label, steps)
 
 
@@ -342,15 +344,20 @@ def playback_group(root: Path, tier: str, nightly: bool = False) -> Group:
     return Group(f"playback {tier}", steps)
 
 
-def lint_step(root: Path, target: str | None = None, nightly: bool = False) -> Step | None:
-    """Lint before the suites: apply locally, check-only in CI, none on the Jetson."""
+def lint_steps(root: Path, target: str | None = None, nightly: bool = False) -> list[Step]:
+    """Lint before the suites: apply locally, check plus clang-tidy on x86, none on Jetson."""
     lint = str(root / "scripts" / "lint")
     if target is None:
-        return Step("lint --quick", [lint, "--quick"], root)
+        return [Step("lint --quick", [lint, "--quick"], root)]
     if target == "jetson":
-        return None
+        return []
     depth = ["--skip=clang-tidy"] if nightly else ["--quick"]
-    return Step("lint", [lint, "--dry-run", "--strict", "--skip=protocol", *depth], root)
+    build = root / GTEST_BUILD_DIR
+    return [
+        Step("lint", [lint, "--dry-run", "--strict", "--skip=protocol", *depth], root),
+        *debug_configure_steps(root, build, "tidy"),
+        tidy_step(root, build, changed=not nightly),
+    ]
 
 
 def gpu_idle() -> bool:
