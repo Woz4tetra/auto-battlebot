@@ -143,12 +143,13 @@ scripts/verify --realtime             # real-time clips against A/A bounds (abou
 
 Before committing or reporting a feature complete, run `./scripts/lint` (formatters, then
 clang-tidy, `ruff check`, `mypy`; `--quick` skips the slow two, `--dry-run` changes nothing). It
-needs `build/` for clang-tidy. Formatters: `.clang-format` (C++), `ruff`, `taplo`.
+runs clang-tidy against this tree's own `build/` or `build-test/`, so a worktree needs a configured
+`build-test/` (`docs/guides/git_worktrees.md`). Formatters: `.clang-format` (C++), `ruff`, `taplo`.
 
 Run `scripts/verify --changed <paths>` over the files you changed before reporting a change done.
 
-`scripts/git-hooks/pre-push` runs `scripts/lint --dry-run` (about 30 s) and refuses the push on a
-failure. Run `scripts/lint` to apply the fixes, commit, and push again. `git push --no-verify`
+`scripts/git-hooks/pre-push` runs `scripts/lint --dry-run --tidy-changed` (about 30 s; clang-tidy
+checks only the `src/*.cpp` the branch changed) and refuses the push on a failure. Run `scripts/lint` to apply the fixes, commit, and push again. `git push --no-verify`
 skips it; use that only when the user asks. Review happens on the Forgejo PR. CI, forge and
 mirror details: `ci/CLAUDE.md`.
 
