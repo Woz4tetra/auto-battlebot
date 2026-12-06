@@ -120,8 +120,7 @@ def verify(
         selection = restrict(selection, suites.TARGET_SUITES[target])
     if not suites_too:
         selection = restrict(selection, [])
-    lint = suites.lint_step(root, target, nightly) if fast or nightly else None
-    before = [lint] if lint else []
+    before = suites.lint_steps(root, target, nightly) if fast or nightly else []
     gpu_ok = True
     if nightly and target == "x86":
         gpu_ok = suites.gpu_idle()

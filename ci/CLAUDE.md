@@ -32,6 +32,9 @@ Topology diagram: `docs/diagrams/forgejo_ci_topology.svg`.
 
 ## Remotes and PRs
 
+Set up a dev machine's remotes, `forgejo` SSH host and branch prefix with
+`scripts/setup_git_remotes.sh --prefix <name> --identity <key>` (`docs/setup/git_remotes.md`).
+
 ```bash
 git remote -v   # origin = forgejo:beb/auto-battlebot.git (fetch, push); github = fetch only, push DISABLED
 scripts/forge branch new <slug> --problem "<sentence>" --criterion "<check>"  # issue + branch <prefix>/<issue>-<slug> off origin/main
@@ -153,7 +156,8 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
 | pytest `training/synthetic` (Python 3.11) | | yes | | yes |
 | firmware native (`pio test -e native`) | | yes | | yes |
 | web check and vitest | | yes | | yes |
-| lint (`scripts/lint --dry-run --strict` plus) | `--only=protocol`, then `--only=clang-tidy --tidy-build=build-test --tidy-changed`, after the gtest build | `--skip=protocol --quick` | `--only=protocol`, then `--only=clang-tidy --tidy-build=build-test` (all of `src/`), after the gtest build | `--skip=protocol --skip=clang-tidy` |
+| lint (`scripts/lint --dry-run --strict` plus) | `--only=protocol`, after the gtest build | `--skip=protocol --skip=clang-tidy --skip=mypy` | `--only=protocol`, after the gtest build | `--skip=protocol --skip=clang-tidy` |
+| clang-tidy step (`--only=clang-tidy --tidy-build=build-test`) | `--tidy-changed`, after the gtest build | `--tidy-changed`, on a configure-only `build-test/` | all of `src/`, after the gtest build | all of `src/`, on a configure-only `build-test/` |
 | playback lockstep (`--playback`) | | | against the past nightlies | |
 | playback real time | | | yes | |
 | metrics report and post | | | yes | |

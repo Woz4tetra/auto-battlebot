@@ -44,6 +44,9 @@ jobs:
       - name: gtest
         if: ${{ !cancelled() && steps.link.outcome == 'success' && inputs.runs-on == 'jetson' }}
         run: scripts/verify ${{ inputs.args }} --stream --group gtest
+      - name: clang-tidy
+        if: ${{ !cancelled() && steps.link.outcome == 'success' }}
+        run: scripts/verify ${{ inputs.args }} --stream --group clang-tidy
       - name: pytest
         if: ${{ !cancelled() && steps.link.outcome == 'success' }}
         run: scripts/verify ${{ inputs.args }} --stream --group pytest
