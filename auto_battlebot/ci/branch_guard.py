@@ -45,7 +45,7 @@ BRANCH_QUERY_FLAGS = {
 }
 BRANCH_RENAME_FLAGS = {"-m", "-M", "--move", "-c", "-C", "--copy"}
 MESSAGE = (
-    "Blocked: start branches with `python -m auto_battlebot.ci.forge branch new <slug> "
+    "Blocked: start branches with `scripts/forge branch new <slug> "
     '--problem "<sentence>" --criterion "<check>" [-w .claude/worktrees/<name>]`. '
     "It opens the Forgejo issue and numbers the branch. That covers experiment branches too. "
     f"If Forgejo is down, add --field; only {FIELD_PREFIX} branches may be made with plain git. "

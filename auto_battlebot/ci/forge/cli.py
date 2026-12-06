@@ -20,6 +20,7 @@ from auto_battlebot.ci.forge.issues import (
     cmd_issue_reopen,
     cmd_issue_view,
 )
+from auto_battlebot.ci.forge.prune import cmd_branch_prune
 from auto_battlebot.ci.forge.pulls import (
     cmd_branch_new,
     cmd_branch_promote,
@@ -134,6 +135,16 @@ def parser() -> argparse.ArgumentParser:
     )
     push_github.add_argument("--root", type=Path, default=Path.cwd(), help=argparse.SUPPRESS)
     push_github.set_defaults(handler=cmd_branch_push_github)
+
+    prune = branch.add_parser(
+        "prune", help="List, or with --yes remove, local branches and worktrees of merged PRs"
+    )
+    prune.add_argument("--yes", action="store_true", help="Remove them; default: only list")
+    prune.add_argument(
+        "--pages", type=int, default=10, help="Closed-PR pages of 50 to search, newest first"
+    )
+    prune.add_argument("--root", type=Path, default=Path.cwd(), help=argparse.SUPPRESS)
+    prune.set_defaults(handler=cmd_branch_prune)
     return top
 
 

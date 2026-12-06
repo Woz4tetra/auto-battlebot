@@ -9,7 +9,7 @@ Branch from `origin/main` by hand. `isolation: "worktree"` in an agent call bran
 base.
 
 ```bash
-python -m auto_battlebot.ci.forge branch new <slug> --problem "<sentence>" \
+scripts/forge branch new <slug> --problem "<sentence>" \
   --criterion "<check>" -w .claude/worktrees/<name>
 cd .claude/worktrees/<name>
 ```
