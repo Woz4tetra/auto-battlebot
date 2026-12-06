@@ -36,6 +36,7 @@ Topology diagram: `docs/diagrams/forgejo_ci_topology.svg`.
 git remote -v   # origin = forgejo:beb/auto-battlebot.git (fetch, push); github = fetch only, push DISABLED
 scripts/forge branch new <slug> --problem "<sentence>" --criterion "<check>"  # issue + branch <prefix>/<issue>-<slug> off origin/main
 scripts/forge branch new <slug> --problem ... --criterion ... -w .claude/worktrees/<name>  # same, in a new worktree
+scripts/forge branch new <slug> --issue N [-w .claude/worktrees/<name>]  # branch <prefix>/N-<slug> for open issue N, no new issue
 scripts/forge branch new --field <slug> --problem ... --criterion ...  # Forgejo down: field/<slug>, no issue, no fetch
 scripts/forge branch promote [field/<slug>]  # open the stored issue, rename to <prefix>/<issue>-<slug>
 scripts/forge branch push-github  # push the current field/ branch to GitHub by URL
@@ -62,7 +63,9 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
   optional `branch_prefix`, e.g. `"benw"`) and `~/.config/auto-battlebot/forgejo_token` (a
   `write:repository` and `write:issue` token).
 - `branch new` writes the issue body as `## Problem` and an `## Acceptance criteria` checklist.
-  Both flags are required; `--criterion` repeats.
+  Both flags are required unless `--issue N` is given, which takes neither; `--criterion` repeats.
+- `branch new --issue N` reads issue N and refuses a closed or missing one. It does not combine
+  with `--field`.
 - `branch new` always starts from `origin/main` and has no base option.
 - `issue comment` and `issue close -c` prefix the body with `Claude: `, as `pr reply` does,
   because the token posts as the user. `issue create` and `issue edit` do not.
