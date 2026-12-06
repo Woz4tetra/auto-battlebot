@@ -16,6 +16,8 @@ reach `main` only through a Forgejo PR, one PR per independent change.
    -w .claude/worktrees/<name>`. It names the branch `<prefix>/<issue>-<slug>`.
    `--problem` is one sentence naming the problem, not the fix. Each `--criterion` is one
    checkable condition for done (a test passes, a metric clears a number, a doc says X).
+   For an issue that already exists, `forge branch new <slug> --issue <N> -w ...` branches it
+   without opening another.
 2. Set up the worktree: `docs/guides/git_worktrees.md`.
 3. Once the change is committed and `scripts/lint` and `scripts/verify --changed` pass, push the
    branch and open the PR with `scripts/forge pr create`, which adds `Closes #<issue>` to the

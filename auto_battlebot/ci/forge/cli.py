@@ -102,15 +102,20 @@ def parser() -> argparse.ArgumentParser:
 
     branch = groups.add_parser("branch", help="Branches").add_subparsers(dest="cmd", required=True)
     new = branch.add_parser(
-        "new", help="Open an issue and branch <prefix>/<number>-<slug> off origin/main"
+        "new",
+        help="Open an issue, or take --issue N, and branch <prefix>/<N>-<slug> off origin/main",
     )
     new.add_argument("slug", help="Short descriptor, e.g. adds-a-feature")
-    new.add_argument("--problem", required=True, help="One sentence: the problem the branch solves")
+    new.add_argument("--problem", help="One sentence: the problem the branch solves")
     new.add_argument(
         "--criterion",
         action="append",
-        required=True,
         help="One acceptance criterion; repeat for each",
+    )
+    new.add_argument(
+        "--issue",
+        type=int,
+        help="Branch for this open issue instead of opening one; takes no --problem or --criterion",
     )
     new.add_argument("-w", "--worktree", type=Path, help="Add a worktree here instead of switching")
     new.add_argument(

@@ -655,9 +655,55 @@ def test_branch_new_refuses_an_incomplete_ticket_before_opening_an_issue(
     assert stub.posts == []
 
 
-def test_branch_new_requires_a_problem_and_a_criterion() -> None:
-    with pytest.raises(SystemExit):
-        cli.parser().parse_args(["branch", "new", "fix-it", "--problem", "Broken."])
+def test_branch_new_requires_a_problem_and_a_criterion(stub: Forgejo, tmp_path: Path) -> None:
+    args = cli.parser().parse_args(
+        ["branch", "new", "fix-it", "--problem", "Broken.", "--root", str(tmp_path)]
+    )
+    with pytest.raises(api.ForgeError, match="--issue N"):
+        pulls.cmd_branch_new(stub.client(), args, NOW)
+    assert stub.posts == []
+
+
+def test_branch_new_issue_branches_an_open_issue_without_opening_one(
+    stub: Forgejo, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = remote_repo(tmp_path)
+    stub.routes[f"{REPO}/issues/97"] = issue(97)
+    tree = tmp_path / "tree"
+    client = stub.client()
+    client.forge.branch_prefix = "benw"
+    args = cli.parser().parse_args(
+        ["branch", "new", "fix-it", "--issue", "97", "-w", str(tree), "--root", str(root)]
+    )
+    assert pulls.cmd_branch_new(client, args, NOW) == 0
+    assert stub.posts == []
+    assert run_git(tree, "branch", "--show-current") == "benw/97-fix-it"
+    assert run_git(tree, "rev-parse", "HEAD") == run_git(root, "rev-parse", "origin/main")
+    assert upstream_of(root, "benw/97-fix-it") == "refs/remotes/origin/benw/97-fix-it"
+    assert capsys.readouterr().out.splitlines() == ["benw/97-fix-it", "https://forge/issues/97"]
+
+
+@pytest.mark.parametrize(("state", "match"), [("closed", "closed"), (None, "HTTP 404")])
+def test_branch_new_issue_refuses_a_closed_or_missing_issue(
+    stub: Forgejo, tmp_path: Path, state: str | None, match: str
+) -> None:
+    root = remote_repo(tmp_path)
+    if state is not None:
+        stub.routes[f"{REPO}/issues/97"] = issue(97, state=state)
+    args = cli.parser().parse_args(
+        ["branch", "new", "fix-it", "--issue", "97", "--root", str(root)]
+    )
+    with pytest.raises(api.ForgeError, match=match):
+        pulls.cmd_branch_new(stub.client(), args, NOW)
+    assert run_git(root, "branch", "--list", "*fix-it") == ""
+
+
+def test_branch_new_issue_refuses_a_ticket(stub: Forgejo, tmp_path: Path) -> None:
+    args = cli.parser().parse_args(
+        ["branch", "new", "fix-it", "--issue", "97", *TICKET, "--root", str(tmp_path)]
+    )
+    with pytest.raises(api.ForgeError, match="drop them"):
+        pulls.cmd_branch_new(stub.client(), args, NOW)
 
 
 def field_args(root: Path, *extra: str) -> list[str]:
