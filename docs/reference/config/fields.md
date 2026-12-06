@@ -148,6 +148,7 @@ Board geometry defaults match the manufactured board.
 | `field_size_x`, `field_size_y` | Field extent (m) measured from that corner |
 | `accumulate_frames` | Correspondences are stacked across this many frames before the pose latches, so detection noise averages out. `reset` clears the stack |
 | `max_reprojection_error_px` | A real guard here, unlike the four-corner homography: 15 markers give 60 correspondences against 6 unknowns, so the residual measures something. It catches a mis-measured `marker_size`, a board printed at "fit to page", a mirrored id mapping, and a board that was not flat |
+| `min_white_black_diff` | AprilTag quad threshold: minimum grey-level gap between a tag's black and white cells. 20 keeps every board marker the default of 5 finds and cuts detection about 40% |
 
 ## `[robot_filter]`
 
@@ -353,7 +354,7 @@ Replay of an MCAP recording carrying `/camera/video`. It is separate from the li
 
 | Field | Meaning |
 | --- | --- |
-| `max_loop_rate_hz` | Loop pacing. 0 free-runs |
+| `max_loop_rate_hz` | Loop pacing. 0 free-runs and runs field init inline on the runner thread; above 0 field init runs on a background thread |
 | `default_behavior_mode` | Behavior mode at startup. The dashboard changes it at runtime; headless sim and playback runs pin `RUN_AWAY` here |
 | `auto_tracking_by_default` | Start with the target selector picking the target. false starts with the target held at the field center until the dashboard places it |
 
