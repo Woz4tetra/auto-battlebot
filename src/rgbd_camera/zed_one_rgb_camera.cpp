@@ -30,6 +30,10 @@ constexpr auto kGrabErrorWindow = std::chrono::seconds(10);
 constexpr double kGrabErrorExitThreshold = 0.70;
 constexpr auto kGetWaitTimeout = std::chrono::milliseconds(100);
 constexpr const char *kVideoTopic = "/camera/video";
+
+std::chrono::milliseconds to_milliseconds(double seconds) {
+    return std::chrono::round<std::chrono::milliseconds>(std::chrono::duration<double>(seconds));
+}
 }  // namespace
 
 ZedOneRgbCamera::ZedOneRgbCamera(const ZedOneRgbCameraConfiguration &config,
@@ -136,6 +140,9 @@ bool ZedOneRgbCamera::start_encoder() {
     encoder_options.fps = config_.camera_fps;
     encoder_options.bitrate = config_.video_bitrate_kbps * 1000;
     encoder_options.input_format = VideoInputFormat::BGRA;
+    encoder_options.max_queued_frames = config_.video_max_queued_frames;
+    encoder_options.stall_timeout = to_milliseconds(config_.video_stall_timeout_s);
+    encoder_options.finish_timeout = to_milliseconds(config_.video_finish_timeout_s);
     if (!encoder_.start(
             encoder_options,
             [this](const std::byte *data, size_t len, uint64_t log_time_ns, bool) {

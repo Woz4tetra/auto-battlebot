@@ -323,6 +323,9 @@ ZED X One S (or any ZED X One) over GMSL2 through `sl::CameraOne`, as on the ZED
 | --- | --- |
 | `camera_resolution` | `RES_1920x1200` is the full sensor, `RES_1920x1080` crops it, `RES_960x600` bins it (up to 120 fps). Anything else fails at open |
 | `video_bitrate_kbps` | H.264 bitrate. 15000 is about 6.8 GB per hour and 340 MB for a three-minute match |
+| `video_max_queued_frames` | Frames the GStreamer encoder's `appsrc` holds before `encode()` waits. Default 2 |
+| `video_stall_timeout_s` | How long `encode()` waits for that queue to drain before it drops the frame and the recording latches broken. Default 1.0 |
+| `video_finish_timeout_s` | How long stopping the recording waits for the GStreamer pipeline to drain before the last frames are lost. Default 2.0 |
 | `capture_thread_join_timeout_s` | How long the destructor waits for a capture thread stuck in `grab()` before the process exits with a failure |
 
 ### `VideoPlaybackCamera`

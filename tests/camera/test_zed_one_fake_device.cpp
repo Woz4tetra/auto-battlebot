@@ -9,6 +9,7 @@
 #include <mcap/reader.hpp>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -348,6 +349,29 @@ TEST(ZedOneFakeDeviceTest, RecordingOffInitializesWithoutAnEncoder) {
     auto recorder = std::make_shared<McapRecorder>("zed_one_test", dir);
     auto camera = make_camera(std::make_shared<OneState>(), false, recorder, refusing_factory());
     EXPECT_TRUE(camera->initialize());
+}
+
+TEST(ZedOneFakeDeviceTest, EncoderQueueAndTimeoutsComeFromTheConfig) {
+    const auto dir = make_scratch_recordings_dir("zed_one_encoder_options");
+    auto recorder = std::make_shared<McapRecorder>("zed_one_test", dir);
+    auto config = make_config(true);
+    config.video_max_queued_frames = 5;
+    config.video_stall_timeout_s = 0.25;
+    config.video_finish_timeout_s = 4.5;
+    std::optional<VideoEncoderOptions> seen;
+    VideoEncoder::BackendFactory factory = [&seen](const VideoEncoderOptions &options,
+                                                   VideoEncoder::BackendSink sink) {
+        seen = options;
+        return std::unique_ptr<H264Backend>(new OneBytePerFrameBackend(std::move(sink)));
+    };
+    ZedOneRgbCamera camera(config, recorder,
+                           std::make_unique<FakeZedOneDevice>(std::make_shared<OneState>()),
+                           factory);
+    ASSERT_TRUE(camera.initialize());
+    ASSERT_TRUE(seen.has_value());
+    EXPECT_EQ(seen->max_queued_frames, 5);
+    EXPECT_EQ(seen->stall_timeout, std::chrono::milliseconds(250));
+    EXPECT_EQ(seen->finish_timeout, std::chrono::milliseconds(4500));
 }
 
 TEST(ZedOneFakeDeviceTest, VideoMessagesAreLoggedAtStrictlyIncreasingTimes) {
