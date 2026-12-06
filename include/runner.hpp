@@ -20,6 +20,7 @@
 #include "diagnostics_logger/function_timer.hpp"
 #include "enums/system_action.hpp"
 #include "field_filter/field_filter_interface.hpp"
+#include "field_filter/field_init_worker.hpp"
 #include "health/config.hpp"
 #include "health/health_logger.hpp"
 #include "host/host_services.hpp"
@@ -69,7 +70,6 @@ class Runner : public Quittable {
            std::shared_ptr<ClockInterface> clock = nullptr, RunnerRemote remote = {});
 
     void initialize();
-    void initialize_field(const CameraData &camera_data);
     int run();
     bool tick();
     const remote::SystemStatusMessage &system_status() const { return last_status_; }
@@ -122,6 +122,7 @@ class Runner : public Quittable {
     bool initialized_;
     int field_init_attempts_remaining_ = 0;
     static constexpr int kFieldInitAttempts = 60;
+    uint64_t field_init_generation_ = 0;
     bool autonomy_enabled_;
     BehaviorMode behavior_mode_;
     bool auto_tracking_;
@@ -147,6 +148,8 @@ class Runner : public Quittable {
     std::chrono::steady_clock::time_point last_size_check_{};
     bool recover_camera_after_failure();
     bool handle_uninitialized_tick(const CameraData &camera_data, double loop_rate_hz);
+    void step_field_init(const CameraData &camera_data, bool should_reinit_field);
+    void finish_field_init(const FieldInitResult &result);
     double elapsed_ms();
 
     mutable std::mutex recording_mutex_;
@@ -154,5 +157,6 @@ class Runner : public Quittable {
     bool loop_thread_control_loop_stalled_ = false;
     std::chrono::steady_clock::time_point loop_thread_control_loop_stalled_since_{};
     std::unique_ptr<SerialWorker> recording_worker_ = std::make_unique<SerialWorker>();
+    std::unique_ptr<FieldInitWorker> field_init_worker_;
 };
 }  // namespace auto_battlebot
