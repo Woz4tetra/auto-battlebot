@@ -13,6 +13,7 @@ Type=simple
 # No -c: the active profile is resolved from the web page's selection (persisted outside the
 # repo), falling back to config/default_profile. See config/profiles.toml. The app opens no
 # window; dashboard-kiosk.service puts the web page on the box's screen.
+ExecStartPre=-/usr/bin/python3 -I /home/__USER__/auto-battlebot/service/wait_for_cuda.py
 ExecStart=/home/__USER__/.local/bin/auto_battlebot
 WorkingDirectory=/home/__USER__/auto-battlebot
 Restart=always
