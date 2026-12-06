@@ -185,6 +185,7 @@ static void task(void *) {
 }
 
 void begin() {
+    ets_install_putc1(nullptr);
     ets_install_putc2(log_putc);
     xTaskCreatePinnedToCore(task, "usb_bridge", 6144, nullptr, 1, nullptr, 1);
 }

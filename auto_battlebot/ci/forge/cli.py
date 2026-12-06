@@ -1,4 +1,4 @@
-"""Read Forgejo Actions runs and logs, open and read PRs, start numbered branches."""
+"""Read Forgejo Actions runs and logs, open and read PRs and issues, start numbered branches."""
 
 from __future__ import annotations
 
@@ -11,11 +11,21 @@ from pathlib import Path
 
 from auto_battlebot.ci.field import UNREACHABLE_HINT
 from auto_battlebot.ci.forge.api import Client, ForgeError, ForgeUnreachableError
+from auto_battlebot.ci.forge.issues import (
+    cmd_issue_close,
+    cmd_issue_comment,
+    cmd_issue_create,
+    cmd_issue_edit,
+    cmd_issue_list,
+    cmd_issue_reopen,
+    cmd_issue_view,
+)
 from auto_battlebot.ci.forge.pulls import (
     cmd_branch_new,
     cmd_branch_promote,
     cmd_branch_push_github,
     cmd_pr_create,
+    cmd_pr_edit,
     cmd_pr_list,
     cmd_pr_reply,
     cmd_pr_view,
@@ -72,12 +82,22 @@ def parser() -> argparse.ArgumentParser:
     pr_view.add_argument("--root", type=Path, default=Path.cwd(), help=argparse.SUPPRESS)
     pr_view.set_defaults(handler=cmd_pr_view)
 
+    edit = pr.add_parser("edit", help="Change a PR's title or body")
+    edit.add_argument("number", nargs="?", type=int, help="Default: current branch's open PR")
+    edit.add_argument("-t", "--title")
+    body = edit.add_mutually_exclusive_group()
+    body.add_argument("-b", "--body")
+    body.add_argument("-F", "--body-file", type=Path, help="Read the body from this file")
+    edit.add_argument("--root", type=Path, default=Path.cwd(), help=argparse.SUPPRESS)
+    edit.set_defaults(handler=cmd_pr_edit)
     reply = pr.add_parser("reply", help="Reply to a review comment, prefixed with 'Claude: '")
     reply.add_argument("comment", type=int, help="Review comment ID from pr view --comments")
     reply.add_argument("body")
     reply.add_argument("-p", "--pr", type=int, help="Default: the current branch's open PR")
     reply.add_argument("--root", type=Path, default=Path.cwd(), help=argparse.SUPPRESS)
     reply.set_defaults(handler=cmd_pr_reply)
+
+    add_issue_commands(groups)
 
     branch = groups.add_parser("branch", help="Branches").add_subparsers(dest="cmd", required=True)
     new = branch.add_parser(
@@ -115,6 +135,53 @@ def parser() -> argparse.ArgumentParser:
     push_github.add_argument("--root", type=Path, default=Path.cwd(), help=argparse.SUPPRESS)
     push_github.set_defaults(handler=cmd_branch_push_github)
     return top
+
+
+def add_body_args(command: argparse.ArgumentParser, positional: bool = False) -> None:
+    body = command.add_mutually_exclusive_group()
+    if positional:
+        body.add_argument("body", nargs="?")
+    else:
+        body.add_argument("-b", "--body")
+    body.add_argument("-F", "--body-file", type=Path, help="Read the body from this file")
+
+
+def add_issue_commands(groups: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    issue = groups.add_parser("issue", help="Issues").add_subparsers(dest="cmd", required=True)
+
+    listing = issue.add_parser("list", help="List issues, newest first")
+    listing.add_argument("-s", "--state", choices=("open", "closed", "all"), default="open")
+    listing.add_argument("-L", "--limit", type=int, default=20)
+    listing.add_argument("-l", "--label", action="append", help="Label name; repeat for each")
+    listing.add_argument("-S", "--search", help="Keyword search over titles and bodies")
+    listing.set_defaults(handler=cmd_issue_list)
+
+    view = issue.add_parser("view", help="Show an issue")
+    view.add_argument("number", type=int)
+    view.add_argument("-c", "--comments", action="store_true", help="Also print comments")
+    view.set_defaults(handler=cmd_issue_view)
+
+    create = issue.add_parser("create", help="Open an issue with no branch")
+    create.add_argument("-t", "--title", required=True)
+    add_body_args(create)
+    create.set_defaults(handler=cmd_issue_create)
+
+    edit = issue.add_parser("edit", help="Change an issue's title or body")
+    edit.add_argument("number", type=int)
+    edit.add_argument("-t", "--title")
+    add_body_args(edit)
+    edit.set_defaults(handler=cmd_issue_edit)
+
+    for name, handler in (("close", cmd_issue_close), ("reopen", cmd_issue_reopen)):
+        state = issue.add_parser(name, help=f"{name.capitalize()} an issue")
+        state.add_argument("number", type=int)
+        state.add_argument("-c", "--comment", help="Comment first, prefixed with 'Claude: '")
+        state.set_defaults(handler=handler)
+
+    comment = issue.add_parser("comment", help="Comment on an issue, prefixed with 'Claude: '")
+    comment.add_argument("number", type=int)
+    add_body_args(comment, positional=True)
+    comment.set_defaults(handler=cmd_issue_comment)
 
 
 def main(argv: list[str] | None = None) -> int:

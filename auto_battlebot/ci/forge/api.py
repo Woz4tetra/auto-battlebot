@@ -52,9 +52,17 @@ CREATE_PULL = Endpoint("POST", "/pulls")
 
 
 PULL = Endpoint("GET", "/pulls/{index}")
+EDIT_PULL = Endpoint("PATCH", "/pulls/{index}")
+
+
+ISSUES = Endpoint("GET", "/issues")
 
 
 CREATE_ISSUE = Endpoint("POST", "/issues")
+
+
+ISSUE = Endpoint("GET", "/issues/{index}")
+EDIT_ISSUE = Endpoint("PATCH", "/issues/{index}")
 
 
 ISSUE_COMMENTS = Endpoint("GET", "/issues/{index}/comments")
@@ -80,7 +88,11 @@ ENDPOINTS = (
     PULLS,
     CREATE_PULL,
     PULL,
+    EDIT_PULL,
+    ISSUES,
     CREATE_ISSUE,
+    ISSUE,
+    EDIT_ISSUE,
     ISSUE_COMMENTS,
     CREATE_ISSUE_COMMENT,
     REVIEWS,
@@ -202,6 +214,31 @@ class PullRequest:
     @property
     def shown_state(self) -> str:
         return "merged" if self.merged else self.state
+
+
+@dataclass(frozen=True)
+class Issue:
+    number: int
+    title: str
+    state: str
+    user: str
+    labels: tuple[str, ...]
+    html_url: str
+    body: str
+
+    @classmethod
+    def from_api(cls, value: ParsedValue) -> Issue:
+        data = as_dict(value, "issue")
+        labels = as_list(data.get("labels") or [], "issue labels")
+        return cls(
+            number=as_int(data["number"], "issue number"),
+            title=str(data.get("title", "")),
+            state=str(data.get("state", "")),
+            user=login(data.get("user")),
+            labels=tuple(str(as_dict(label, "label").get("name", "")) for label in labels),
+            html_url=str(data.get("html_url", "")),
+            body=str(data.get("body") or ""),
+        )
 
 
 @dataclass(frozen=True)
@@ -345,9 +382,39 @@ class Client:
         fields: JsonValue = {"base": base, "head": head, "title": title, "body": body}
         return PullRequest.from_api(self.json(CREATE_PULL, body=fields))
 
+    def edit_pull(self, number: int, title: str | None, body: str | None) -> PullRequest:
+        fields: dict[str, JsonValue] = {}
+        if title is not None:
+            fields["title"] = title
+        if body is not None:
+            fields["body"] = body
+        return PullRequest.from_api(self.json(EDIT_PULL, body=fields, index=number))
+
     def create_issue(self, title: str, body: str) -> tuple[int, str]:
         issue = as_dict(self.json(CREATE_ISSUE, body={"title": title, "body": body}), "issue")
         return as_int(issue["number"], "issue number"), str(issue.get("html_url", ""))
+
+    def issues(self, params: Query) -> list[Issue]:
+        found = self.json(ISSUES, {**params, "type": "issues"})
+        return [Issue.from_api(i) for i in as_list(found, "issues")]
+
+    def issue(self, number: int) -> Issue:
+        return Issue.from_api(self.json(ISSUE, index=number))
+
+    def edit_issue(
+        self, number: int, title: str | None, body: str | None, state: str | None
+    ) -> Issue:
+        fields: dict[str, JsonValue] = {}
+        for key, value in (("title", title), ("body", body), ("state", state)):
+            if value is not None:
+                fields[key] = value
+        return Issue.from_api(self.json(EDIT_ISSUE, body=fields, index=number))
+
+    def create_issue_comment(self, number: int, body: str) -> str:
+        reply = as_dict(
+            self.json(CREATE_ISSUE_COMMENT, body={"body": body}, index=number), "comment"
+        )
+        return str(reply.get("html_url", ""))
 
     def issue_comments(self, number: int) -> list[Comment]:
         comments = as_list(self.json(ISSUE_COMMENTS, index=number), "comments")

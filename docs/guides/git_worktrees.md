@@ -21,13 +21,21 @@ names the branch `<prefix>/<issue>-<slug>`.
 
 ```bash
 ln -s /home/ben/auto-battlebot/build build
-source /home/ben/auto-battlebot/scripts/activate_python.sh
+ln -s /home/ben/auto-battlebot/venv venv
 git push origin <branch>
 ```
 
-- `scripts/git-hooks/pre-push` runs `scripts/lint --dry-run` with whatever Python is on `PATH`.
-  Without the venv active, mypy resolves to `~/.local/bin/mypy` and fails with
-  `No module named 'mypy'`.
+- `scripts/git-hooks/pre-push` runs `scripts/lint --dry-run`, which puts `<worktree>/venv/bin`
+  first on `PATH`. Without the `venv` link, mypy resolves to `~/.local/bin/mypy` and fails with
+  `No module named 'mypy'`. Sourcing `scripts/activate_python.sh` before the push also works, but
+  a session whose worktree guard refuses `source` chained with git needs the link.
+- `/venv` is in `.git/info/exclude`, so the link leaves the status clean.
+- The link points at the one venv every worktree and agent on this machine shares. Installing,
+  upgrading, or removing a package (`pip install`, `scripts/setup_python.sh`, `pip install -e .`)
+  changes it for all of them at once, and an agent importing mid-install can see a half-installed
+  package. Change the venv only from the main checkout, and only when no other agent is running
+  lint, tests, or a replay. Running tools from it is safe: lint and pytest write their caches
+  inside the worktree.
 - clang-tidy reads `build/compile_commands.json` and fails without it. The linked `build/` is the
   main checkout's, so build there first if C++ changed.
 - `build` is gitignored, so the link leaves the status clean.

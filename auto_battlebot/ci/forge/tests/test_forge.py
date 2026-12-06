@@ -13,7 +13,7 @@ from typing import TypeAlias
 import pytest
 
 from auto_battlebot.ci import field
-from auto_battlebot.ci.forge import api, cli, git, pulls, runs
+from auto_battlebot.ci.forge import api, cli, git, issues, pulls, runs
 from auto_battlebot.ci.status import Forge
 from auto_battlebot.json_types import JsonValue
 
@@ -22,54 +22,69 @@ NOW = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
 Route: TypeAlias = "JsonValue | tuple[int, str] | Callable[[dict[str, list[str]]], str]"
 
 
+class StubHandler(BaseHTTPRequestHandler):
+    """Answers from the `Forgejo` instance the server was made with."""
+
+    server: StubServer
+
+    def do_GET(self) -> None:
+        stub = self.server.stub
+        parsed = urllib.parse.urlsplit(self.path)
+        query = urllib.parse.parse_qs(parsed.query)
+        stub.queries.append((parsed.path, query))
+        body = stub.routes.get(parsed.path)
+        if callable(body):
+            body = body(query)
+        if body is None:
+            self.reply(404, b'{"message":"not found"}', "application/json")
+        elif isinstance(body, tuple):
+            self.reply(body[0], json.dumps({"message": body[1]}).encode(), "text/json")
+        elif isinstance(body, str):
+            self.reply(200, body.encode(), "text/plain")
+        else:
+            self.reply(200, json.dumps(body).encode(), "application/json")
+
+    def do_POST(self) -> None:
+        stub = self.server.stub
+        path = urllib.parse.urlsplit(self.path).path
+        sent = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        stub.writes[self.command].append((path, sent))
+        body = stub.routes.get((self.command, path))
+        if isinstance(body, tuple):
+            self.reply(body[0], json.dumps({"message": body[1]}).encode(), "text/json")
+        else:
+            self.reply(201, json.dumps(body).encode(), "application/json")
+
+    def do_PATCH(self) -> None:
+        self.do_POST()
+
+    def reply(self, code: int, data: bytes, kind: str) -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, format: str, *args: str | int) -> None:
+        pass
+
+
+class StubServer(ThreadingHTTPServer):
+    def __init__(self, stub: Forgejo) -> None:
+        super().__init__(("127.0.0.1", 0), StubHandler)
+        self.stub = stub
+
+
 class Forgejo:
-    """A stub Forgejo: GET routes keyed by path, answering JSON, text, or an error code."""
+    """A stub Forgejo: routes keyed by GET path or (method, path), answering JSON, text, errors."""
 
     def __init__(self) -> None:
         self.routes: dict[str | tuple[str, str], Route] = {}
         self.queries: list[tuple[str, dict[str, list[str]]]] = []
         self.posts: list[tuple[str, JsonValue]] = []
-        stub = self
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_GET(self) -> None:
-                parsed = urllib.parse.urlsplit(self.path)
-                query = urllib.parse.parse_qs(parsed.query)
-                stub.queries.append((parsed.path, query))
-                body = stub.routes.get(parsed.path)
-                if callable(body):
-                    body = body(query)
-                if body is None:
-                    self.reply(404, b'{"message":"not found"}', "application/json")
-                elif isinstance(body, tuple):
-                    self.reply(body[0], json.dumps({"message": body[1]}).encode(), "text/json")
-                elif isinstance(body, str):
-                    self.reply(200, body.encode(), "text/plain")
-                else:
-                    self.reply(200, json.dumps(body).encode(), "application/json")
-
-            def do_POST(self) -> None:
-                path = urllib.parse.urlsplit(self.path).path
-                stub.posts.append(
-                    (path, json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
-                )
-                body = stub.routes.get(("POST", path))
-                if isinstance(body, tuple):
-                    self.reply(body[0], json.dumps({"message": body[1]}).encode(), "text/json")
-                else:
-                    self.reply(201, json.dumps(body).encode(), "application/json")
-
-            def reply(self, code: int, data: bytes, kind: str) -> None:
-                self.send_response(code)
-                self.send_header("Content-Type", kind)
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-
-            def log_message(self, format: str, *args: str | int) -> None:
-                pass
-
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.patches: list[tuple[str, JsonValue]] = []
+        self.writes = {"POST": self.posts, "PATCH": self.patches}
+        self.server = StubServer(self)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
@@ -348,6 +363,41 @@ def test_pr_create_reports_forgejo_errors(stub: Forgejo, tmp_path: Path) -> None
         pulls.cmd_pr_create(stub.client(), args, NOW)
 
 
+def test_pr_edit_patches_only_the_given_fields_of_the_numbered_pr(
+    stub: Forgejo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    stub.routes[("PATCH", f"{REPO}/pulls/7")] = pull(7, "agent/x")
+    args = cli.parser().parse_args(["pr", "edit", "7", "-b", "new body"])
+    assert pulls.cmd_pr_edit(stub.client(), args, NOW) == 0
+    assert stub.patches == [(f"{REPO}/pulls/7", {"body": "new body"})]
+    assert capsys.readouterr().out.strip() == "https://forge/pulls/7"
+
+
+def test_pr_edit_defaults_to_the_current_branch_and_reads_a_body_file(
+    stub: Forgejo, tmp_path: Path
+) -> None:
+    (tmp_path / "repo").mkdir()
+    root = branch_repo(tmp_path / "repo", ["one"])
+    body_file = tmp_path / "body.md"
+    body_file.write_text("## Summary\n\nfrom a file\n")
+    stub.routes[f"{REPO}/pulls"] = [pull(4, "other"), pull(5, "agent/x")]
+    stub.routes[("PATCH", f"{REPO}/pulls/5")] = pull(5, "agent/x")
+    args = cli.parser().parse_args(
+        ["pr", "edit", "-t", "T", "-F", str(body_file), "--root", str(root)]
+    )
+    assert pulls.cmd_pr_edit(stub.client(), args, NOW) == 0
+    assert stub.patches == [
+        (f"{REPO}/pulls/5", {"title": "T", "body": "## Summary\n\nfrom a file\n"})
+    ]
+
+
+def test_pr_edit_refuses_an_empty_edit(stub: Forgejo) -> None:
+    args = cli.parser().parse_args(["pr", "edit", "7"])
+    with pytest.raises(api.ForgeError, match="--title"):
+        pulls.cmd_pr_edit(stub.client(), args, NOW)
+    assert stub.patches == []
+
+
 def test_pr_list_lines_and_query(stub: Forgejo, capsys: pytest.CaptureFixture[str]) -> None:
     stub.routes[f"{REPO}/pulls"] = [pull(3, "a"), pull(2, "b")]
     args = cli.parser().parse_args(["pr", "list", "-s", "all", "-L", "1"])
@@ -449,6 +499,10 @@ def issue_stub(stub: Forgejo, number: int) -> None:
     }
 
 
+def upstream_of(root: Path, branch: str) -> str:
+    return run_git(root, "for-each-ref", "--format=%(upstream)", f"refs/heads/{branch}")
+
+
 def test_branch_new_opens_an_issue_and_branches_off_origin_main(
     stub: Forgejo, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -467,10 +521,9 @@ def test_branch_new_opens_an_issue_and_branches_off_origin_main(
     assert stub.posts == [(f"{REPO}/issues", {"title": "Adds a feature", "body": body})]
     assert run_git(root, "branch", "--show-current") == "benw/17-adds-a-feature"
     assert run_git(root, "rev-parse", "HEAD") == run_git(root, "rev-parse", "origin/main")
-    upstream = run_git(
-        root, "for-each-ref", "--format=%(upstream)", "refs/heads/benw/17-adds-a-feature"
+    assert (
+        upstream_of(root, "benw/17-adds-a-feature") == "refs/remotes/origin/benw/17-adds-a-feature"
     )
-    assert upstream == ""
     out = capsys.readouterr().out.splitlines()
     assert out == ["benw/17-adds-a-feature", "https://forge/issues/17"]
 
@@ -485,6 +538,7 @@ def test_branch_new_adds_a_worktree_without_a_prefix(stub: Forgejo, tmp_path: Pa
     pulls.cmd_branch_new(stub.client(), args, NOW)
     assert run_git(tree, "branch", "--show-current") == "5-fix-it"
     assert run_git(root, "branch", "--show-current") == "main"
+    assert upstream_of(root, "5-fix-it") == "refs/remotes/origin/5-fix-it"
 
 
 @pytest.mark.parametrize("slug", ["Adds-Feature", "adds_feature", "x-", "a--b", ""])
@@ -623,6 +677,7 @@ def test_branch_new_field_branches_without_a_request_or_fetch(
     stored = run_git(root, "config", "branch.field/hotfix.description")
     assert stored.startswith("## Problem\n\nThe thing is broken.")
     assert capsys.readouterr().out.splitlines()[0] == "field/hotfix"
+    assert upstream_of(root, "field/hotfix") == ""
 
 
 def test_promote_opens_the_stored_ticket_and_numbers_the_branch(
@@ -639,6 +694,7 @@ def test_promote_opens_the_stored_ticket_and_numbers_the_branch(
     assert isinstance(title_body, dict) and title_body["title"] == "Hotfix"
     assert str(title_body["body"]).startswith("## Problem\n\nThe thing is broken.")
     assert run_git(root, "branch", "--show-current") == "benw/41-hotfix"
+    assert upstream_of(root, "benw/41-hotfix") == "refs/remotes/origin/benw/41-hotfix"
 
 
 def test_promote_refuses_a_numbered_branch(stub: Forgejo, tmp_path: Path) -> None:
@@ -686,3 +742,105 @@ def test_main_prints_the_field_hint_when_forgejo_is_down(
     err = capsys.readouterr().err
     assert err.startswith("forge: http://127.0.0.1:9:")
     assert field.UNREACHABLE_HINT in err
+
+
+def issue(number: int, state: str = "open", labels: tuple[str, ...] = ()) -> JsonValue:
+    return {
+        "number": number,
+        "title": f"Issue {number}",
+        "state": state,
+        "user": {"login": "beb"},
+        "labels": [{"name": name} for name in labels],
+        "html_url": f"https://forge/issues/{number}",
+        "body": f"body {number}",
+    }
+
+
+def test_issue_list_asks_for_issues_only(stub: Forgejo, capsys: pytest.CaptureFixture[str]) -> None:
+    stub.routes[f"{REPO}/issues"] = [issue(9, labels=("bug", "ci")), issue(8)]
+    args = cli.parser().parse_args(
+        ["issue", "list", "-s", "all", "-L", "1", "-l", "bug", "-l", "ci", "-S", "forge"]
+    )
+    assert issues.cmd_issue_list(stub.client(), args, NOW) == 0
+    assert capsys.readouterr().out.strip() == "#9\tIssue 9\topen\tbug,ci"
+    assert stub.queries[-1][1] == {
+        "state": ["all"],
+        "limit": ["1"],
+        "q": ["forge"],
+        "labels": ["bug,ci"],
+        "type": ["issues"],
+    }
+
+
+def test_issue_view_prints_the_body_and_comments(
+    stub: Forgejo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    stub.routes[f"{REPO}/issues/9"] = issue(9, labels=("bug",))
+    stub.routes[f"{REPO}/issues/9/comments"] = [{"user": {"login": "beb"}, "body": "still off"}]
+    args = cli.parser().parse_args(["issue", "view", "9", "-c"])
+    assert issues.cmd_issue_view(stub.client(), args, NOW) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("#9 Issue 9 (open)\nby beb\nlabels bug\n")
+    for text in ("body 9", "--- beb", "still off"):
+        assert text in out
+
+
+def test_issue_create_posts_title_and_body_file(stub: Forgejo, tmp_path: Path) -> None:
+    issue_stub(stub, 12)
+    body_file = tmp_path / "body.md"
+    body_file.write_text("## Problem\n\nx\n")
+    args = cli.parser().parse_args(["issue", "create", "-t", "T", "-F", str(body_file)])
+    assert issues.cmd_issue_create(stub.client(), args, NOW) == 0
+    assert stub.posts == [(f"{REPO}/issues", {"title": "T", "body": "## Problem\n\nx\n"})]
+
+
+def test_issue_edit_patches_only_the_given_fields(stub: Forgejo) -> None:
+    stub.routes[("PATCH", f"{REPO}/issues/9")] = issue(9)
+    args = cli.parser().parse_args(["issue", "edit", "9", "-b", "new body"])
+    assert issues.cmd_issue_edit(stub.client(), args, NOW) == 0
+    assert stub.patches == [(f"{REPO}/issues/9", {"body": "new body"})]
+
+
+def test_issue_edit_refuses_an_empty_edit(stub: Forgejo) -> None:
+    with pytest.raises(api.ForgeError, match="--title"):
+        issues.cmd_issue_edit(stub.client(), cli.parser().parse_args(["issue", "edit", "9"]), NOW)
+    assert stub.patches == []
+
+
+@pytest.mark.parametrize(
+    ("command", "state", "handler"),
+    [("close", "closed", issues.cmd_issue_close), ("reopen", "open", issues.cmd_issue_reopen)],
+)
+def test_issue_close_and_reopen_comment_then_set_state(
+    stub: Forgejo, command: str, state: str, handler: Callable[..., int]
+) -> None:
+    stub.routes[("PATCH", f"{REPO}/issues/9")] = issue(9, state=state)
+    stub.routes[("POST", f"{REPO}/issues/9/comments")] = {"html_url": "https://forge/c/1"}
+    args = cli.parser().parse_args(["issue", command, "9", "-c", "Done in #90."])
+    assert handler(stub.client(), args, NOW) == 0
+    assert stub.posts == [(f"{REPO}/issues/9/comments", {"body": "Claude: Done in #90."})]
+    assert stub.patches == [(f"{REPO}/issues/9", {"state": state})]
+
+
+def test_issue_close_without_a_comment_posts_nothing(stub: Forgejo) -> None:
+    stub.routes[("PATCH", f"{REPO}/issues/9")] = issue(9, state="closed")
+    issues.cmd_issue_close(stub.client(), cli.parser().parse_args(["issue", "close", "9"]), NOW)
+    assert stub.posts == []
+
+
+def test_issue_comment_adds_the_prefix_once(stub: Forgejo) -> None:
+    stub.routes[("POST", f"{REPO}/issues/9/comments")] = {"html_url": "https://forge/c/1"}
+    for body in ("Looked into it.", "Claude: Again."):
+        args = cli.parser().parse_args(["issue", "comment", "9", body])
+        assert issues.cmd_issue_comment(stub.client(), args, NOW) == 0
+    assert [sent for _, sent in stub.posts] == [
+        {"body": "Claude: Looked into it."},
+        {"body": "Claude: Again."},
+    ]
+
+
+def test_issue_comment_refuses_an_empty_body(stub: Forgejo) -> None:
+    args = cli.parser().parse_args(["issue", "comment", "9"])
+    with pytest.raises(api.ForgeError, match="comment body"):
+        issues.cmd_issue_comment(stub.client(), args, NOW)
+    assert stub.posts == []
