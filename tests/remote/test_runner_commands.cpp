@@ -136,8 +136,11 @@ class RunnerCommandsTest : public ::testing::Test {
             std::make_shared<KeypointHeightGate>(KeypointHeightGateConfiguration{}),
             std::make_shared<SteppedControlLoop>(loop, 0.0), std::make_shared<NoopPublisher>(),
             [this](SystemAction action) { system_action_ = action; },
-            [this](const std::string &name) { profile_ = name; }, nullptr, nullptr,
-            std::move(remote));
+            [this](const std::string &name) {
+                profile_ = name;
+                profile_selected_ = true;
+            },
+            nullptr, nullptr, std::move(remote));
     }
 
     ControlOutput output_after_cycle() {
@@ -170,6 +173,7 @@ class RunnerCommandsTest : public ::testing::Test {
     std::unique_ptr<Runner> runner_;
     std::optional<SystemAction> system_action_;
     std::optional<std::string> profile_;
+    std::atomic<bool> profile_selected_{false};
 };
 
 TEST_F(RunnerCommandsTest, SetOpponentCount) {
@@ -373,6 +377,36 @@ TEST_F(RunnerCommandsTest, RebootCancelsACameraReopenAndStillRuns) {
     EXPECT_FALSE(tick.result());
     EXPECT_EQ(system_action_, SystemAction::REBOOT_HOST);
     EXPECT_FALSE(camera_->recording);
+}
+
+TEST_F(RunnerCommandsTest, CommandsAreServedWhileTheCameraReopens) {
+    LostCameraTick tick(*runner_, *camera_);
+    commands_->post(remote::SelectProfileCommand{.name = "mrs_buff_mk3"});
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!profile_selected_.load() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    EXPECT_TRUE(profile_selected_.load());
+    EXPECT_TRUE(camera_->opening.load());
+    runner_->quit_from_signal_handler();
+    tick.reopen_to_return_ms();
+    EXPECT_EQ(profile_, "mrs_buff_mk3");
+}
+
+TEST_F(RunnerCommandsTest, RebootDuringTheFirstCameraOpenStopsBeforeTheFirstTick) {
+    camera_->lost_blocking_reopen_ = true;
+    std::thread initializer([&] { runner_->initialize(); });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!camera_->opening.load() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_TRUE(camera_->opening.load());
+    const auto posted_at = std::chrono::steady_clock::now();
+    commands_->post(remote::SystemActionCommand{.action = SystemAction::REBOOT_HOST});
+    initializer.join();
+    EXPECT_LT(std::chrono::steady_clock::now() - posted_at, std::chrono::milliseconds(500));
+    EXPECT_EQ(system_action_, SystemAction::REBOOT_HOST);
+    EXPECT_FALSE(runner_->tick());
 }
 
 TEST_F(RunnerCommandsTest, CameraFailureExitClosesRecordings) {

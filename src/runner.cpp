@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <future>
 #include <magic_enum.hpp>
 #include <opencv2/core.hpp>
 #include <stdexcept>
@@ -467,12 +468,9 @@ bool Runner::recover_camera_after_failure() {
     };
     while (is_running()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        bool reinitialized = false;
-        {
-            std::lock_guard<std::mutex> lock(recording_mutex_);
-            reinitialized = camera_->initialize();
-        }
-        if (reinitialized) break;
+        const CameraOpen open = open_camera_serving_commands();
+        if (open == CameraOpen::OPENED) break;
+        if (open == CameraOpen::STOPPED) return false;
 
         bool unused_reinit = false;
         handle_commands(unused_reinit);
@@ -486,6 +484,30 @@ bool Runner::recover_camera_after_failure() {
     return true;
 }
 
+Runner::CameraOpen Runner::open_camera_serving_commands() {
+    std::future<bool> pending = std::async(std::launch::async, [this] {
+        std::lock_guard<std::mutex> lock(recording_mutex_);
+        return camera_->initialize();
+    });
+    bool stopping = false;
+    while (pending.wait_for(std::chrono::milliseconds(100)) != std::future_status::ready) {
+        if (stopping || quit_requested_.load()) continue;
+        publish_system_status(false, 0.0);
+        bool unused_reinit = false;
+        if (!handle_commands(unused_reinit)) {
+            stopping = true;
+            camera_->cancel_initialize();
+        }
+    }
+    const bool opened = pending.get();
+    bool unused_reinit = false;
+    if (!opened && !stopping && !quit_requested_.load() && !handle_commands(unused_reinit)) {
+        stopping = true;
+    }
+    if (stopping || quit_requested_.load()) return CameraOpen::STOPPED;
+    return opened ? CameraOpen::OPENED : CameraOpen::FAILED;
+}
+
 bool Runner::handle_uninitialized_tick(const CameraData &camera_data, double loop_rate_hz) {
     publisher_->publish_camera_data(camera_data);
     publish_system_status(true, loop_rate_hz);
@@ -493,7 +515,12 @@ bool Runner::handle_uninitialized_tick(const CameraData &camera_data, double loo
 }
 
 void Runner::initialize() {
-    if (!camera_->initialize()) {
+    const CameraOpen camera_open = open_camera_serving_commands();
+    if (camera_open == CameraOpen::STOPPED) {
+        stopped_during_initialize_ = true;
+        return;
+    }
+    if (camera_open == CameraOpen::FAILED) {
         spdlog::error("Failed to initialize camera");
     }
     if (!field_model_->initialize()) {
@@ -612,6 +639,10 @@ bool Runner::tick() {
     if (quit_requested_.load()) {
         spdlog::warn("Quit requested via signal; shutting down runner.");
         stop_recordings_for_shutdown();
+        return false;
+    }
+    if (stopped_during_initialize_) {
+        spdlog::warn("Stop requested while the camera opened; shutting down runner.");
         return false;
     }
 

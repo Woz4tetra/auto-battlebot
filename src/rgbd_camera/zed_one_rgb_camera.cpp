@@ -34,6 +34,12 @@ constexpr const char *kVideoTopic = "/camera/video";
 std::chrono::milliseconds to_milliseconds(double seconds) {
     return std::chrono::round<std::chrono::milliseconds>(std::chrono::duration<double>(seconds));
 }
+
+int64_t steady_now_ns() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
 }  // namespace
 
 ZedOneRgbCamera::ZedOneRgbCamera(const ZedOneRgbCameraConfiguration &config,
@@ -71,26 +77,42 @@ ZedOneRgbCamera::~ZedOneRgbCamera() {
         capture_thread_.join();
     }
     encoder_.stop();
-    device_->close();
+    if (!open_abandoned_) device_->close();
 }
 
 bool ZedOneRgbCamera::open_camera() {
+    if (cancel_open_.load()) return false;
     sl::InitParametersOne params;
     params.camera_resolution = get_zed_resolution(config_.camera_resolution);
     params.camera_fps = config_.camera_fps;
     params.sdk_verbose = 0;
 
-    std::future<sl::ERROR_CODE> pending_open =
-        std::async(std::launch::async, [this, params]() { return device_->open(params); });
+    auto attempt = std::make_shared<OpenAttempt>();
+    std::future<sl::ERROR_CODE> pending_open = attempt->result.get_future();
+    std::thread([device = device_, params, attempt]() {
+        const sl::ERROR_CODE opened = device->open(params);
+        OpenState expected = OpenState::PENDING;
+        if (!attempt->state.compare_exchange_strong(expected, OpenState::DONE)) {
+            device->close();
+        }
+        attempt->result.set_value(opened);
+    }).detach();
     while (pending_open.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready) {
-        if (cancel_open_.load()) {
-            pending_open.wait();
-            pending_open.get();
-            device_->close();
+        if (!cancel_open_.load()) continue;
+        OpenState expected = OpenState::PENDING;
+        if (attempt->state.compare_exchange_strong(expected, OpenState::ABANDONED)) {
+            open_abandoned_ = true;
+            spdlog::warn(
+                "[ZedOneRgbCamera] Open cancelled with the SDK call still running; it closes the "
+                "camera when it returns");
             return false;
         }
     }
     const sl::ERROR_CODE result = pending_open.get();
+    if (cancel_open_.load()) {
+        device_->close();
+        return false;
+    }
     if (result != sl::ERROR_CODE::SUCCESS) {
         spdlog::error("[ZedOneRgbCamera] Failed to open ZED X One: {}",
                       sl::toString(result).c_str());
@@ -171,7 +193,10 @@ bool ZedOneRgbCamera::initialize() {
     read_calibration();
     const CameraSettingLimits limits = read_limits();
     const CameraSettings opened_settings = read_settings(default_manual_settings(limits));
-    settings_state_ = CameraSettingsState{opened_settings, limits};
+    {
+        std::lock_guard<std::mutex> lock(settings_mutex_);
+        settings_state_ = CameraSettingsState{opened_settings, limits};
+    }
     latest_data_.pose_tracking_ready = true;
 
     if (mcap_recorder_) {
@@ -192,7 +217,9 @@ bool ZedOneRgbCamera::initialize() {
 }
 
 bool ZedOneRgbCamera::capture_frame() {
+    grab_started_ns_.store(steady_now_ns());
     const sl::ERROR_CODE grab_result = device_->grab();
+    grab_started_ns_.store(0);
     if (grab_result == sl::ERROR_CODE::SUCCESS) {
         grab_health_.record(false, std::chrono::steady_clock::now());
     } else {
@@ -251,6 +278,25 @@ void ZedOneRgbCamera::capture_thread_loop(const CameraSettings opened_settings) 
     capture_thread_done_.store(true);
 }
 
+void ZedOneRgbCamera::escape_stuck_grab() {
+    const int64_t started_ns = grab_started_ns_.load();
+    if (started_ns == 0) return;
+    const double stuck_s = static_cast<double>(steady_now_ns() - started_ns) * 1e-9;
+    if (stuck_s < config_.grab_timeout_s) return;
+    bool already_closing = false;
+    if (!should_close_.compare_exchange_strong(already_closing, true)) return;
+    data_cv_.notify_all();
+    spdlog::error(
+        "[ZedOneRgbCamera] grab() has not returned for {:.1f} s (grab_timeout_s {:.1f}). "
+        "Requesting application shutdown.",
+        stuck_s, config_.grab_timeout_s);
+}
+
+bool ZedOneRgbCamera::should_close() {
+    escape_stuck_grab();
+    return should_close_.load();
+}
+
 bool ZedOneRgbCamera::get(CameraData &data) {
     if (!is_initialized_.load()) {
         return false;
@@ -262,6 +308,7 @@ bool ZedOneRgbCamera::get(CameraData &data) {
                    stop_thread_.load();
         });
     }
+    escape_stuck_grab();
     if (should_close_.load() || stop_thread_.load()) {
         return false;
     }

@@ -34,6 +34,7 @@ struct OneState {
     std::atomic<int> grabs{0};
     std::atomic<int> closes{0};
     std::atomic<bool> block_grab{false};
+    std::atomic<bool> hang_grab{false};
     std::atomic<bool> open_entered{false};
     std::atomic<bool> open_released{true};
     std::atomic<bool> open_returned{false};
@@ -78,6 +79,7 @@ class FakeZedOneDevice : public ZedOneDevice {
             std::unique_lock<std::mutex> lock(*never);
             cv->wait(lock, [] { return false; });
         }
+        while (state_->hang_grab) std::this_thread::sleep_for(std::chrono::milliseconds(2));
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
         ++state_->grabs;
         return sl::ERROR_CODE::SUCCESS;
@@ -315,7 +317,7 @@ TEST(ZedOneFakeDeviceTest, EachFrameIsAFreshMatThatLaterCapturesDoNotOverwrite) 
     EXPECT_NE(second.rgb.image.at<cv::Vec3b>(0, 0)[0], first_blue);
 }
 
-TEST(ZedOneFakeDeviceTest, CancellingOpenWaitsForOpenToReturnBeforeClosing) {
+TEST(ZedOneFakeDeviceTest, CancellingAHungOpenReturnsAtOnceAndClosesOnlyAfterTheOpenReturns) {
     auto state = std::make_shared<OneState>();
     state->open_released = false;
     auto camera = make_camera(state);
@@ -326,15 +328,51 @@ TEST(ZedOneFakeDeviceTest, CancellingOpenWaitsForOpenToReturnBeforeClosing) {
         finished = true;
     });
     ASSERT_TRUE(wait_until([&] { return state->open_entered.load(); }));
+    const auto cancelled_at = std::chrono::steady_clock::now();
     camera->cancel_initialize();
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
-    EXPECT_FALSE(finished.load());
-    EXPECT_EQ(state->closes.load(), 0);
-    state->open_released = true;
+    ASSERT_TRUE(wait_until([&] { return finished.load(); }, 500));
+    EXPECT_LT(std::chrono::steady_clock::now() - cancelled_at, std::chrono::milliseconds(500));
     initializer.join();
     EXPECT_FALSE(result);
-    EXPECT_EQ(state->closes.load(), 1);
+    EXPECT_FALSE(camera->initialize());
+    camera.reset();
+    EXPECT_EQ(state->closes.load(), 0);
+    state->open_released = true;
+    ASSERT_TRUE(wait_until([&] { return state->closes.load() == 1; }));
     EXPECT_FALSE(state->closed_before_open_returned.load());
+}
+
+TEST(ZedOneFakeDeviceTest, InitializeAfterACancelDoesNotOpen) {
+    auto state = std::make_shared<OneState>();
+    auto camera = make_camera(state);
+    camera->cancel_initialize();
+    EXPECT_FALSE(camera->initialize());
+    EXPECT_FALSE(state->open_entered.load());
+}
+
+TEST(ZedOneFakeDeviceTest, AGrabThatNeverReturnsClosesTheCameraAfterGrabTimeout) {
+    auto state = std::make_shared<OneState>();
+    ZedOneRgbCameraConfiguration config = make_config(false);
+    config.grab_timeout_s = 0.2;
+    auto camera = std::make_unique<ZedOneRgbCamera>(
+        config, nullptr, std::make_unique<FakeZedOneDevice>(state), nullptr);
+    ASSERT_TRUE(camera->initialize());
+    CameraData data;
+    const auto healthy_until = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
+    while (std::chrono::steady_clock::now() < healthy_until) {
+        camera->get(data);
+        ASSERT_FALSE(camera->should_close());
+    }
+    state->hang_grab = true;
+    const auto hung_at = std::chrono::steady_clock::now();
+    ASSERT_TRUE(wait_until([&] { return camera->should_close(); }, 2000));
+    const auto detected_after = std::chrono::steady_clock::now() - hung_at;
+    EXPECT_GE(detected_after, std::chrono::milliseconds(200));
+    EXPECT_LT(detected_after, std::chrono::milliseconds(1000));
+    EXPECT_FALSE(camera->get(data));
+    EXPECT_TRUE(camera->initialize());
+    EXPECT_TRUE(camera->should_close());
+    state->hang_grab = false;
 }
 
 TEST(ZedOneFakeDeviceTest, RecordingOnWithoutAnEncoderFailsInitialize) {

@@ -79,7 +79,10 @@ class Runner : public Quittable {
     void quit_from_signal_handler() override;
 
    private:
+    enum class CameraOpen { OPENED, FAILED, STOPPED };
+
     std::atomic<bool> quit_requested_{false};
+    bool stopped_during_initialize_ = false;
 
     bool handle_commands(bool &should_reinit_field);
     void set_opponent_count(int count);
@@ -147,6 +150,7 @@ class Runner : public Quittable {
     void roll_over_recording_if_full();
     std::chrono::steady_clock::time_point last_size_check_{};
     bool recover_camera_after_failure();
+    CameraOpen open_camera_serving_commands();
     bool handle_uninitialized_tick(const CameraData &camera_data, double loop_rate_hz);
     void step_field_init(const CameraData &camera_data, bool should_reinit_field);
     void finish_field_init(const FieldInitResult &result);

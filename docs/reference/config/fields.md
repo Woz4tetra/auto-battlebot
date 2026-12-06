@@ -328,6 +328,7 @@ ZED X One S (or any ZED X One) over GMSL2 through `sl::CameraOne`, as on the ZED
 | `video_stall_timeout_s` | How long `encode()` waits for that queue to drain before it drops the frame and the recording latches broken. Default 1.0 |
 | `video_finish_timeout_s` | How long stopping the recording waits for the GStreamer pipeline to drain before the last frames are lost. Default 2.0 |
 | `capture_thread_join_timeout_s` | How long the destructor waits for a capture thread stuck in `grab()` before the process exits with a failure |
+| `grab_timeout_s` | How long one `grab()` may go without returning before `get()` and `should_close()` report the camera closed, so the runner exits instead of re-initializing a frozen camera. Default 2.0 |
 
 ### `VideoPlaybackCamera`
 

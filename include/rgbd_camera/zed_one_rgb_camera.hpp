@@ -34,7 +34,7 @@ class ZedOneRgbCamera : public RgbdCameraInterface {
     bool initialize() override;
     void cancel_initialize() override { cancel_open_.store(true); }
     bool get(CameraData &data) override;
-    bool should_close() override { return should_close_.load(); }
+    bool should_close() override;
     bool set_recording_enabled(bool enabled) override;
     bool is_recording_enabled() const override;
     bool recording_encoder_stalled() const override { return encoder_.broken(); }
@@ -43,7 +43,14 @@ class ZedOneRgbCamera : public RgbdCameraInterface {
     std::optional<CameraSettingsState> camera_settings() const override;
 
    private:
+    enum class OpenState { PENDING, DONE, ABANDONED };
+    struct OpenAttempt {
+        std::promise<sl::ERROR_CODE> result;
+        std::atomic<OpenState> state{OpenState::PENDING};
+    };
+
     bool open_camera();
+    void escape_stuck_grab();
     CameraSettings read_settings(const CameraSettings &known);
     CameraSettingLimits read_limits();
     void apply_settings(const CameraSettings &settings);
@@ -54,9 +61,10 @@ class ZedOneRgbCamera : public RgbdCameraInterface {
     bool capture_frame();
 
     ZedOneRgbCameraConfiguration config_;
-    std::unique_ptr<ZedOneDevice> device_;
+    std::shared_ptr<ZedOneDevice> device_;
     VideoEncoder::BackendFactory encoder_factory_;
     std::atomic<bool> cancel_open_{false};
+    bool open_abandoned_ = false;
     int width_ = 0;
     int height_ = 0;
     CameraCalibration calibration_;
@@ -70,6 +78,7 @@ class ZedOneRgbCamera : public RgbdCameraInterface {
     std::atomic<bool> should_close_{false};
     std::atomic<bool> stop_thread_{false};
     std::atomic<bool> capture_thread_done_{false};
+    std::atomic<int64_t> grab_started_ns_{0};
     std::atomic<uint64_t> frame_counter_{0};
     mutable uint64_t last_returned_frame_counter_ = 0;
 
