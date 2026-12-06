@@ -53,10 +53,18 @@ TARGET_SUITES = {
     "jetson": ("gtest", "pytest"),
     "x86": ("pytest", "synthetic", "firmware", "web"),
 }
+NIGHTLY_TARGET_SUITES = {"jetson": (), "x86": ("gtest",)}
+
+
 FIRMWARE_DIR = "firmware/mr_stabs_mk2"
 DEFAULT_JOBS = 6
 MEMORY_CAP = "16G"
 FAILURE_TAIL_LINES = 40
+
+
+def target_suites(target: str, nightly: bool) -> tuple[str, ...]:
+    """Suites a CI target runs: its push suites, plus its nightly-only ones with --nightly."""
+    return TARGET_SUITES[target] + (NIGHTLY_TARGET_SUITES[target] if nightly else ())
 
 
 @dataclass

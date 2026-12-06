@@ -244,3 +244,24 @@ def test_stream_echoes_output_and_still_logs_it(
     assert out.read_text().split() == ["a", "b"]
     assert "hello" in capfd.readouterr().out
     assert "hello" in results[0].log.read_text()
+
+
+def test_x86_adds_gtest_only_at_nightly() -> None:
+    assert "gtest" not in suites.target_suites("x86", nightly=False)
+    assert "gtest" in suites.target_suites("x86", nightly=True)
+    assert suites.target_suites("jetson", nightly=True) == suites.TARGET_SUITES["jetson"]
+
+
+def test_x86_nightly_plans_gtest_without_the_jetson_protocol_lint(tmp_path: Path) -> None:
+    selection = cli.restrict(everything(), suites.target_suites("x86", nightly=True))
+    groups = suites.plan(tmp_path, selection, target="x86", nightly=True)
+    assert names(groups)[:2] == ["gtest", "clang-tidy"]
+    assert "lint protocol.ts" not in step_names(groups[0])
+    push = cli.restrict(everything(), suites.target_suites("x86", nightly=False))
+    assert "gtest" not in names(suites.plan(tmp_path, push, fast=True, target="x86"))
+
+
+def test_verify_yml_runs_the_gtest_step_on_x86_only_at_nightly() -> None:
+    workflow = (REPO_ROOT / ".forgejo" / "workflows" / "verify.yml").read_text()
+    step = workflow[workflow.index("- name: gtest\n") :].split("- name:", 2)[1]
+    assert "inputs.runs-on == 'jetson' || contains(inputs.args, '--nightly')" in step
