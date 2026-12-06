@@ -193,6 +193,7 @@ class PullRequest:
     base_ref: str
     html_url: str
     body: str
+    head_label: str = ""
 
     @classmethod
     def from_api(cls, value: ParsedValue) -> PullRequest:
@@ -209,7 +210,15 @@ class PullRequest:
             base_ref=str(base.get("ref", "")),
             html_url=str(data.get("html_url", "")),
             body=str(data.get("body") or ""),
+            head_label=str(head.get("label", "")),
         )
+
+    @property
+    def head_branch(self) -> str:
+        """The head branch name, kept in the label after Forgejo deletes the branch."""
+        if self.head_ref.startswith("refs/pull/") and self.head_label:
+            return self.head_label.rpartition(":")[2]
+        return self.head_ref
 
     @property
     def shown_state(self) -> str:
@@ -371,8 +380,8 @@ class Client:
     def job_log(self, job_id: int, params: Query) -> str:
         return self.request(JOB_LOGS, params, job_id=job_id).decode("utf-8", errors="replace")
 
-    def pulls(self, state: str, limit: int) -> list[PullRequest]:
-        pulls = self.json(PULLS, {"state": state, "limit": limit})
+    def pulls(self, state: str, limit: int, page: int | None = None) -> list[PullRequest]:
+        pulls = self.json(PULLS, {"state": state, "limit": limit, "page": page})
         return [PullRequest.from_api(pr) for pr in as_list(pulls, "pulls")]
 
     def pull(self, number: int) -> PullRequest:
