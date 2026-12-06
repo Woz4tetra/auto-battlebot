@@ -138,12 +138,14 @@ def gtest_group(
     root: Path,
     selection: Selection,
     protocol_check: bool = False,
+    tidy_check: bool = False,
+    tidy_changed: bool = False,
     build_dir: str = GTEST_BUILD_DIR,
     label: str = "gtest",
     extra_cmake: tuple[str, ...] = (),
     run_env: dict[str, str] | None = None,
 ) -> Group:
-    """Configure if needed, build and run gtest; optionally check protocol.ts against the build."""
+    """Configure if needed, build and run gtest; optionally lint protocol.ts and C++ on it."""
     build = root / build_dir
     steps = []
     if not (build / "Makefile").exists():
@@ -183,6 +185,21 @@ def gtest_group(
                     "--strict",
                     "--only=protocol",
                     f"--protocol-dump={build / PROTOCOL_DUMP_TARGET}",
+                ],
+                root,
+            )
+        )
+    if tidy_check:
+        steps.append(
+            Step(
+                "lint clang-tidy",
+                [
+                    str(root / "scripts" / "lint"),
+                    "--dry-run",
+                    "--strict",
+                    "--only=clang-tidy",
+                    f"--tidy-build={build}",
+                    *(["--tidy-changed"] if tidy_changed else []),
                 ],
                 root,
             )
@@ -352,7 +369,9 @@ def plan(
     """The suite groups a selection runs, in a fixed order."""
     jetson = target == "jetson"
     builders: dict[str, Callable[[], Group]] = {
-        "gtest": lambda: gtest_group(root, selection, protocol_check=jetson),
+        "gtest": lambda: gtest_group(
+            root, selection, protocol_check=jetson, tidy_check=jetson, tidy_changed=not nightly
+        ),
         "pytest": lambda: pytest_group(root, selection, fast, target, nightly, gpu_ok),
         "synthetic": lambda: synthetic_group(root),
         "firmware": lambda: firmware_group(root),

@@ -27,6 +27,8 @@ jobs:
           git -c http.extraHeader="Authorization: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)" \
             fetch -q --depth=1 "$SERVER/$REPO.git" "$SHA"
           git checkout -q --detach FETCH_HEAD
+          git -c http.extraHeader="Authorization: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)" \
+            fetch -q --depth=1 "$SERVER/$REPO.git" +refs/heads/main:refs/remotes/origin/main
       - name: link data
         id: link
         run: ci/link_data.sh
