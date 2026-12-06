@@ -173,45 +173,63 @@ def test_service_masks_mask_bluetooth_and_link_user_units_to_dev_null(sandbox: S
     assert os.readlink(link) == "/dev/null"
 
 
-def test_opencv_python_path_replaces_a_stale_bashrc_line_with_the_dist_packages_dir(
+def fake_venv(tmp_path: Path, cv2_check: str) -> Path:
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "lib/python3.10/site-packages").mkdir(parents=True)
+    for name, body in (("pip", ""), ("python", cv2_check)):
+        tool = venv / "bin" / name
+        tool.write_text(f'#!/bin/bash\necho "{name} $*" >> "$FAKE_LOG"\n{body}\n')
+        tool.chmod(0o755)
+    return venv
+
+
+def link_opencv(sandbox: Sandbox, venv: Path, prefix: Path) -> subprocess.CompletedProcess[str]:
+    return sandbox.run(
+        source("install/install_python_environment.sh")
+        + f'link_system_opencv_into_venv "{venv}" 3.10 "{prefix}"\n',
+        PYTHONPATH="/shadow",
+    )
+
+
+def test_system_opencv_replaces_the_wheel_and_is_found_through_a_pth(
     sandbox: Sandbox, tmp_path: Path
 ) -> None:
     prefix = tmp_path / "prefix"
-    (prefix / "lib/python3.12/dist-packages/cv2").mkdir(parents=True)
-    bashrc = tmp_path / "bashrc"
-    bashrc.write_text(
-        f"export FOO=1\nexport PYTHONPATH={prefix}/lib/python3.10/dist-packages:$PYTHONPATH\n"
-        f"export PYTHONPATH=/elsewhere:$PYTHONPATH\n"
-    )
-    script = (
-        source("install/install_opencv.sh")
-        + f'opencv_register_python_path "{prefix}" 3.12 "{bashrc}"\n'
-    )
-    assert sandbox.run(script).returncode == 0
-    assert sandbox.run(script).returncode == 0
-    lines = bashrc.read_text().splitlines()
-    assert "export FOO=1" in lines
-    assert "export PYTHONPATH=/elsewhere:$PYTHONPATH" in lines
-    ours = [line for line in lines if str(prefix) in line]
-    assert ours == [f"export PYTHONPATH={prefix}/lib/python3.12/dist-packages:$PYTHONPATH"]
+    (prefix / "lib/python3.10/dist-packages/cv2").mkdir(parents=True)
+    venv = fake_venv(tmp_path, '[ -z "${PYTHONPATH:-}" ]')
+    result = link_opencv(sandbox, venv, prefix)
+    assert result.returncode == 0, result.stderr
+    assert sandbox.calls()[0] == "pip uninstall -y opencv-python"
+    assert sandbox.calls()[1].startswith("python -c ")
+    assert sandbox.calls()[-1].endswith(f"{prefix}/lib/python3.10/dist-packages")
+    pth = venv / "lib/python3.10/site-packages/jetson_system_opencv.pth"
+    assert pth.read_text() == f"{prefix}/lib/python3.10/dist-packages\n"
 
 
-def test_opencv_python_path_falls_back_to_site_packages_and_leaves_bashrc_alone_without_cv2(
+def test_system_opencv_link_fails_without_a_source_built_cv2(
+    sandbox: Sandbox, tmp_path: Path
+) -> None:
+    venv = fake_venv(tmp_path, "exit 0")
+    result = link_opencv(sandbox, venv, tmp_path / "prefix")
+    assert result.returncode == 1
+    assert "--python-bindings" in result.stderr
+    assert sandbox.calls() == []
+
+
+def test_system_opencv_link_fails_when_the_venv_cannot_import_it(
     sandbox: Sandbox, tmp_path: Path
 ) -> None:
     prefix = tmp_path / "prefix"
-    bashrc = tmp_path / "bashrc"
-    bashrc.write_text("export FOO=1\n")
-    script = (
-        source("install/install_opencv.sh")
-        + f'opencv_register_python_path "{prefix}" 3.12 "{bashrc}"\n'
-    )
-    result = sandbox.run(script)
-    assert "no cv2 package found" in result.stdout
-    assert bashrc.read_text() == "export FOO=1\n"
-    (prefix / "lib/python3.12/site-packages/cv2").mkdir(parents=True)
-    sandbox.run(script)
-    assert f"{prefix}/lib/python3.12/site-packages:" in bashrc.read_text()
+    (prefix / "lib/python3.10/site-packages/cv2").mkdir(parents=True)
+    venv = fake_venv(tmp_path, "exit 1")
+    result = link_opencv(sandbox, venv, prefix)
+    assert result.returncode == 1
+    assert "cannot import the CUDA OpenCV" in result.stderr
+
+
+def test_opencv_install_leaves_bashrc_pythonpath_alone() -> None:
+    assert "PYTHONPATH" not in (ROOT / "install/install_opencv.sh").read_text()
 
 
 def test_platformio_install_pins_intelhex_before_platformio(sandbox: Sandbox) -> None:
