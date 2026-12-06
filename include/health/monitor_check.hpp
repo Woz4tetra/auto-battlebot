@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "data_structures/field.hpp"
 #include "data_structures/pose.hpp"
 #include "health/link_report.hpp"
 #include "health/performance_check.hpp"
@@ -18,11 +19,6 @@ struct MonitorTrack {
     double speed_mps = 0.0;
 };
 
-struct FieldBox {
-    double half_x = 0.0;
-    double half_y = 0.0;
-};
-
 struct MonitorTick {
     double t = 0.0;
     bool autonomy_driving = false;
@@ -30,7 +26,7 @@ struct MonitorTick {
     std::optional<double> sent_linear;
     std::optional<double> guard_scale;
     std::optional<int> guard_state;
-    std::optional<FieldBox> field;
+    std::optional<Size> field;
     std::optional<Pose2D> our_pose;
     bool our_heading_measured = false;
     bool opponent_expected = false;

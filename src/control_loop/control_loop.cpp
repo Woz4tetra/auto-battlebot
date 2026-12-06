@@ -278,8 +278,7 @@ void ControlLoop::monitor_cycle(double now, const RobotDescriptionsStamped *robo
     tick.firmware = report.firmware;
     tick.host_protocol_version = report.host_protocol_version;
     if (field_ready && field_description_) {
-        tick.field = FieldBox{.half_x = 0.5 * field_description_->size.size.x,
-                              .half_y = 0.5 * field_description_->size.size.y};
+        tick.field = field_description_->size.size;
         tick.opponent_expected = opponent_count_.load() > 0;
         for (const auto &robot : robots->descriptions) {
             if (robot.frame_id == FrameId::OUR_ROBOT_1) {

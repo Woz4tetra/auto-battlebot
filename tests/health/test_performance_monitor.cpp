@@ -32,7 +32,7 @@ MonitorTick driving_tick(double t) {
     MonitorTick tick;
     tick.t = t;
     tick.autonomy_driving = true;
-    tick.field = FieldBox{.half_x = 0.75, .half_y = 0.75};
+    tick.field = Size{.x = 1.5, .y = 1.5};
     tick.our_pose = Pose2D{0.0, 0.0, 0.0};
     tick.opponent_expected = true;
     tick.opponent_present = true;

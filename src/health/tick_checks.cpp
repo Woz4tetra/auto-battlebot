@@ -82,8 +82,8 @@ std::vector<FractionSpec> fraction_specs(const PerformanceMonitorConfiguration &
                      "our robot is outside the field box",
                      [](const MonitorTick &tick) -> std::optional<bool> {
                          if (!tick.field || !tick.our_pose) return std::nullopt;
-                         return std::abs(tick.our_pose->x) > tick.field->half_x ||
-                                std::abs(tick.our_pose->y) > tick.field->half_y;
+                         return std::abs(tick.our_pose->x) > 0.5 * tick.field->x ||
+                                std::abs(tick.our_pose->y) > 0.5 * tick.field->y;
                      },
                      config.calibration_outside_fraction,
                      true,
