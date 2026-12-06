@@ -35,18 +35,29 @@ def test_pytest_markers_split_by_target_and_tier(
     assert suites.pytest_markers(fast, target, nightly, gpu_ok) == expected
 
 
-def test_jetson_plan_runs_gtest_then_checks_protocol_against_its_build(tmp_path: Path) -> None:
+def test_jetson_plan_runs_gtest_then_lints_protocol_and_clang_tidy_on_its_build(
+    tmp_path: Path,
+) -> None:
     groups = suites.plan(tmp_path, everything(), fast=True, target="jetson")
     gtest = groups[0]
-    assert step_names(gtest)[-3:] == ["gtest run", "protocol dump build", "lint protocol.ts"]
-    lint = gtest.steps[-1].command
-    assert "--only=protocol" in lint and "--dry-run" in lint
-    assert f"--protocol-dump={tmp_path / 'build-test' / 'remote_protocol_dump'}" in lint
+    assert step_names(gtest)[-4:] == [
+        "gtest run",
+        "protocol dump build",
+        "lint protocol.ts",
+        "lint clang-tidy",
+    ]
+    protocol = gtest.steps[-2].command
+    assert "--only=protocol" in protocol and "--dry-run" in protocol
+    assert f"--protocol-dump={tmp_path / 'build-test' / 'remote_protocol_dump'}" in protocol
+    tidy = gtest.steps[-1].command
+    assert "--only=clang-tidy" in tidy and "--strict" in tidy and "--tidy-changed" not in tidy
+    assert f"--tidy-build={tmp_path / 'build-test'}" in tidy
 
 
-def test_local_plan_leaves_protocol_to_lint(tmp_path: Path) -> None:
+def test_local_plan_leaves_protocol_and_clang_tidy_to_lint(tmp_path: Path) -> None:
     gtest = suites.plan(tmp_path, everything())[0]
     assert "lint protocol.ts" not in step_names(gtest)
+    assert "lint clang-tidy" not in step_names(gtest)
 
 
 def test_jetson_nightly_adds_release_and_asan_builds(tmp_path: Path) -> None:

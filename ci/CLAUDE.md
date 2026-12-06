@@ -150,7 +150,7 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
 | pytest `training/synthetic` (Python 3.11) | | yes | | yes |
 | firmware native (`pio test -e native`) | | yes | | yes |
 | web check and vitest | | yes | | yes |
-| lint (`scripts/lint --dry-run --strict` plus) | `--only=protocol`, after the gtest build | `--skip=protocol --quick` | `--only=protocol`, after the gtest build | `--skip=protocol --skip=clang-tidy` |
+| lint (`scripts/lint --dry-run --strict` plus) | `--only=protocol`, then `--only=clang-tidy --tidy-build=build-test`, after the gtest build | `--skip=protocol --quick` | `--only=protocol`, then `--only=clang-tidy --tidy-build=build-test`, after the gtest build | `--skip=protocol --skip=clang-tidy` |
 | playback lockstep (`--playback`) | | | against the past nightlies | |
 | playback real time | | | yes | |
 | metrics report and post | | | yes | |

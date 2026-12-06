@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 from auto_battlebot.paths import REPO_ROOT
@@ -33,7 +34,9 @@ def run_lint(
     fakes: list[str] | None = None,
     system_path: str | None = None,
     build_source: Path | None = None,
+    build_test_source: Path | None = None,
     tidy_build_dirs: tuple[str, ...] = ("build",),
+    before_lint: Callable[[Path], None] | None = None,
 ):
     project = tmp_path / "project"
     (project / "scripts").mkdir(parents=True)
@@ -42,6 +45,11 @@ def run_lint(
     (project / "config" / "a.toml").write_text("")
     source = build_source if build_source is not None else project
     (project / "build" / "CMakeCache.txt").write_text(f"CMAKE_HOME_DIRECTORY:INTERNAL={source}\n")
+    if build_test_source is not None:
+        (project / "build-test").mkdir()
+        (project / "build-test" / "CMakeCache.txt").write_text(
+            f"CMAKE_HOME_DIRECTORY:INTERNAL={build_test_source}\n"
+        )
     for name in tidy_build_dirs:
         (project / name).mkdir(exist_ok=True)
         (project / name / "compile_commands.json").write_text("[]")
@@ -51,6 +59,8 @@ def run_lint(
     (project / "scripts" / "check_install_option_leaks.sh").chmod(0o755)
     (project / "scripts" / "comment_budget.py").write_text("")
     (project / "scripts" / "check_object_annotations.py").write_text("")
+    if before_lint is not None:
+        before_lint(project)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     for name in fakes if fakes is not None else [*FAKES, *PASS_ALL]:
@@ -143,30 +153,99 @@ def test_clang_tidy_uses_build_when_it_was_configured_from_this_tree(tmp_path):
     assert f"-p {project}/build " in calls(lines, "run-clang-tidy-18")[0]
 
 
-def test_a_worktree_lints_its_own_tree_through_build_tidy(tmp_path):
-    _, lines, _ = run_lint(
-        tmp_path, build_source=tmp_path / "main", tidy_build_dirs=("build", "build-tidy")
-    )
+def test_a_worktree_lints_through_its_own_build_test(tmp_path):
     project = tmp_path / "project"
-    cmake = calls(lines, "cmake")[0]
-    assert f"-S {project} -B {project}/build-tidy" in cmake
-    assert "-DCMAKE_BUILD_TYPE=Release" in cmake
+    _, lines, _ = run_lint(
+        tmp_path,
+        build_source=tmp_path / "main",
+        build_test_source=project,
+        tidy_build_dirs=("build", "build-test"),
+    )
+    assert f"-S {project} -B {project}/build-test" in calls(lines, "cmake")[0]
     tidy = calls(lines, "run-clang-tidy-18")[0]
-    assert f"-p {project}/build-tidy " in tidy
+    assert f"-p {project}/build-test " in tidy
     assert f"^{project}/src/" in tidy
 
 
-def test_a_failed_cmake_configure_fails_clang_tidy(tmp_path):
-    result, lines, _ = run_lint(tmp_path, "--only=clang-tidy", with_cmake_failure=True)
-    assert result.returncode != 0 and "Failed: clang-tidy" in result.stdout
-    assert "cmake configure of" in result.stdout
-    assert not calls(lines, "run-clang-tidy-18")
+def test_tidy_build_names_the_compile_database(tmp_path):
+    ci_build = tmp_path / "ci-build"
+    ci_build.mkdir()
+    (ci_build / "compile_commands.json").write_text("[]")
+    _, lines, _ = run_lint(
+        tmp_path, "--only=clang-tidy", f"--tidy-build={ci_build}", build_source=tmp_path / "main"
+    )
+    assert f"-p {ci_build} " in calls(lines, "run-clang-tidy-18")[0]
 
 
-def test_a_missing_compile_database_names_it_and_fails(tmp_path):
+def test_a_tree_with_no_compile_database_of_its_own_fails_and_names_build_test(tmp_path):
     result, lines, _ = run_lint(
         tmp_path, "--only=clang-tidy", build_source=tmp_path / "main", tidy_build_dirs=()
     )
     assert result.returncode != 0 and "Failed: clang-tidy" in result.stdout
-    assert "build-tidy/compile_commands.json" in result.stdout
+    assert "configure build-test/" in result.stdout
+    assert not calls(lines, "run-clang-tidy-18") and not calls(lines, "cmake")
+
+
+def test_a_failed_cmake_reconfigure_fails_clang_tidy(tmp_path):
+    result, lines, _ = run_lint(tmp_path, "--only=clang-tidy", with_cmake_failure=True)
+    assert result.returncode != 0 and "Failed: clang-tidy" in result.stdout
+    assert "cmake reconfigure of" in result.stdout
+    assert not calls(lines, "run-clang-tidy-18")
+
+
+def git(project: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        cwd=project,
+        check=True,
+        capture_output=True,
+    )
+
+
+def branch_off_main(project: Path, edit: Callable[[Path], None] | None = None) -> None:
+    (project / "src" / "nav").mkdir(parents=True)
+    for name in ("a.cpp", "nav/b.cpp", "c.cpp"):
+        (project / "src" / name).write_text("int x;\n")
+    git(project, "init", "-q", "-b", "main")
+    git(project, "add", "src")
+    git(project, "commit", "-q", "-m", "base")
+    git(project, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(project, "switch", "-q", "-c", "benw/1-x")
+    if edit is not None:
+        edit(project)
+
+
+def change_two_files(project: Path) -> None:
+    (project / "src" / "nav" / "b.cpp").write_text("int y;\n")
+    git(project, "commit", "-qam", "change b")
+    (project / "src" / "c.cpp").write_text("int z;\n")
+    (project / "src" / "d.hpp").write_text("int w;\n")
+
+
+def test_tidy_changed_checks_only_sources_changed_since_origin_main(tmp_path):
+    _, lines, _ = run_lint(
+        tmp_path,
+        "--only=clang-tidy",
+        "--tidy-changed",
+        before_lint=lambda project: branch_off_main(project, change_two_files),
+    )
+    project = tmp_path / "project"
+    tidy = calls(lines, "run-clang-tidy-18")[0]
+    assert f"^{project}/src/nav/b\\.cpp$" in tidy
+    assert f"^{project}/src/c\\.cpp$" in tidy
+    assert "a\\.cpp" not in tidy and ".*" not in tidy
+
+
+def test_tidy_changed_with_nothing_changed_passes_without_running(tmp_path):
+    result, lines, _ = run_lint(
+        tmp_path, "--only=clang-tidy", "--tidy-changed", before_lint=branch_off_main
+    )
+    assert result.returncode == 0
+    assert "no src/*.cpp changed since origin/main" in result.stdout
+    assert not calls(lines, "run-clang-tidy-18")
+
+
+def test_tidy_changed_without_origin_main_fails(tmp_path):
+    result, lines, _ = run_lint(tmp_path, "--only=clang-tidy", "--tidy-changed")
+    assert result.returncode != 0 and "no merge base with origin/main" in result.stdout
     assert not calls(lines, "run-clang-tidy-18")

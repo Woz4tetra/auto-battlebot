@@ -36,13 +36,14 @@ git push origin <branch>
   package. Change the venv only from the main checkout, and only when no other agent is running
   lint, tests, or a replay. Running tools from it is safe: lint and pytest write their caches
   inside the worktree.
-- clang-tidy needs a compile database whose paths are this worktree's `src/`. The linked `build/`
-  was configured from the main checkout, so lint sees that its `CMakeCache.txt` names another
-  source tree and configures `build-tidy/` in the worktree instead (Release, configure only, no
-  compile). That configure needs the `third_party/foxglove` link from "C++ build and tests"
-  below; without it the clang-tidy step fails and names `build-tidy/`. The first run in a fresh
-  worktree took 2 min 10 s on the dev box (configure plus all 139 files); a rerun took 8 s from
-  the ctcache.
+- clang-tidy reads the compile database of whichever of `build/` and `build-test/` was configured
+  from this tree, by the `CMAKE_HOME_DIRECTORY` in its `CMakeCache.txt`. The linked `build/` names
+  the main checkout, so a worktree needs its own `build-test/` from "C++ build and tests" below
+  (configure is enough). Without one, the clang-tidy step fails and says to configure it.
+- The pre-push hook passes `--tidy-changed`, so it checks only the `src/*.cpp` files that differ
+  from the merge base with `origin/main`. A branch with no C++ changes passes that step without
+  a `build-test/`. CI runs clang-tidy over all of `src/` on the Jetson after its gtest build.
+- The linked `build/` still supplies `remote_protocol_dump` for the protocol.ts step.
 - `build` is gitignored, so the link leaves the status clean.
 - svelte-check skips itself without `web/node_modules`. Link it to run it:
   `ln -s /home/ben/auto-battlebot/web/node_modules web/node_modules`.
