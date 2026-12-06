@@ -110,7 +110,8 @@ class Replay {
         advance_to(t);
         if (topic == kFrameMeta || (topic == kVideo && !has_frame_meta_)) {
             monitor_.add_link_events(MonitorLink::CAMERA_FRAMES, t);
-            if (last_camera_t_ && t - *last_camera_t_ > config_.camera_frames_max_age_s) {
+            if (last_camera_t_ &&
+                t - *last_camera_t_ > config_.link(MonitorLink::CAMERA_FRAMES).max_age_s) {
                 camera_silences_.push_back({.from_s = *last_camera_t_, .to_s = t});
             }
             last_camera_t_ = t;

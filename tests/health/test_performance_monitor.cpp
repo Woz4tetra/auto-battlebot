@@ -55,7 +55,7 @@ TEST(PerformanceMonitorLinkTest, SilentConfiguredLinkGoesRedOnlyAfterTheGracePer
     PerformanceMonitorConfiguration config;
     PerformanceMonitor monitor(config);
     monitor.set_link_expected(MonitorLink::ESPNOW, true, 0.0);
-    ASSERT_GT(config.link_grace_s, config.espnow_max_age_s);
+    ASSERT_GT(config.link_grace_s, config.link(MonitorLink::ESPNOW).max_age_s);
 
     monitor.evaluate(config.link_grace_s - 0.1);
     EXPECT_FALSE(find_active(monitor, PerformanceCheck::ESPNOW_LINK));
@@ -64,16 +64,16 @@ TEST(PerformanceMonitorLinkTest, SilentConfiguredLinkGoesRedOnlyAfterTheGracePer
     const auto warning = find_active(monitor, PerformanceCheck::ESPNOW_LINK);
     ASSERT_TRUE(warning);
     EXPECT_EQ(warning->severity, WarningSeverity::RED);
-    EXPECT_GT(warning->values.at("age_s"), config.espnow_max_age_s);
+    EXPECT_GT(warning->values.at("age_s"), config.link(MonitorLink::ESPNOW).max_age_s);
 }
 
 TEST(PerformanceMonitorLinkTest, CrsfTelemetryGoesRedPastItsMaxAge) {
     PerformanceMonitorConfiguration config;
     PerformanceMonitor monitor(config);
     monitor.set_link_expected(MonitorLink::CRSF_TELEMETRY, true, 0.0);
-    monitor.evaluate(config.crsf_telemetry_max_age_s - 0.1);
+    monitor.evaluate(config.link(MonitorLink::CRSF_TELEMETRY).max_age_s - 0.1);
     EXPECT_TRUE(monitor.active().empty()) << "a zero rate waits for the silence check";
-    monitor.evaluate(config.crsf_telemetry_max_age_s + 0.1);
+    monitor.evaluate(config.link(MonitorLink::CRSF_TELEMETRY).max_age_s + 0.1);
     const auto warning = find_active(monitor, PerformanceCheck::CRSF_TELEMETRY_LINK);
     ASSERT_TRUE(warning);
     EXPECT_EQ(warning->severity, WarningSeverity::RED);
@@ -150,6 +150,25 @@ TEST(PerformanceMonitorLinkTest, PushedLinkAgeCountsFromTheEventNotTheEvaluate) 
     EXPECT_NEAR(age_at(1.20), 0.08, 1e-9);
     monitor.add_link_events(MonitorLink::CAMERA_FRAMES, 1.21);
     EXPECT_NEAR(age_at(1.22), 0.01, 1e-9);
+}
+
+TEST(PerformanceMonitorLinkTest, PerLinkOverrideMovesTheSilenceThreshold) {
+    PerformanceMonitorConfiguration config;
+    config.links[static_cast<size_t>(MonitorLink::CRSF_TELEMETRY)].max_age_s = 4.0;
+    PerformanceMonitor monitor(config);
+    monitor.set_link_expected(MonitorLink::CRSF_TELEMETRY, true, 0.0);
+    monitor.evaluate(3.9);
+    EXPECT_FALSE(find_active(monitor, PerformanceCheck::CRSF_TELEMETRY_LINK));
+    monitor.evaluate(4.1);
+    const auto warning = find_active(monitor, PerformanceCheck::CRSF_TELEMETRY_LINK);
+    ASSERT_TRUE(warning);
+    EXPECT_DOUBLE_EQ(warning->values.at("max_age_s"), 4.0);
+}
+
+TEST(PerformanceMonitorLinkTest, EveryLinkMapsToItsOwnCheck) {
+    for (const LinkSpec &spec : kLinkSpecs) {
+        EXPECT_EQ(check_name(link_check(spec.link)), link_name(spec.link) + "_link");
+    }
 }
 
 TEST(PerformanceMonitorLinkTest, UnconfiguredLinkNeverWarns) {
