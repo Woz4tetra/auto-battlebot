@@ -42,7 +42,7 @@ jobs:
         if: ${{ !cancelled() && steps.link.outcome == 'success' && inputs.runs-on == 'x86' }}
         run: scripts/verify ${{ inputs.args }} --stream --group lint
       - name: gtest
-        if: ${{ !cancelled() && steps.link.outcome == 'success' && inputs.runs-on == 'jetson' }}
+        if: ${{ !cancelled() && steps.link.outcome == 'success' && (inputs.runs-on == 'jetson' || contains(inputs.args, '--nightly')) }}
         run: scripts/verify ${{ inputs.args }} --stream --group gtest
       - name: clang-tidy
         if: ${{ !cancelled() && steps.link.outcome == 'success' }}

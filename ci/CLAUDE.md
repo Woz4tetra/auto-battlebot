@@ -151,7 +151,7 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
 
 | Suite | push, `jetson` | push, `x86` | nightly, `jetson` | nightly, `x86` |
 | --- | --- | --- | --- | --- |
-| gtest, debug build in `build-test/` | yes | | yes | |
+| gtest, debug build in `build-test/` | yes | | yes | yes |
 | pytest | `-m "jetson and not slow and not gpu"` | `-m "not slow and not gpu"` | `-m jetson` | all, or `-m "not gpu"` while the GPU is busy |
 | pytest `training/synthetic` (Python 3.11) | | yes | | yes |
 | firmware native (`pio test -e native`) | | yes | | yes |
@@ -164,7 +164,8 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
 | release build of every target in `build/` | | | yes | |
 | gtest under ASan in `build-asan/` | | | yes | |
 
-- Suites per target: `suites.TARGET_SUITES`. The Jetson runs its groups one after another (16 GB);
+- Suites per target: `suites.target_suites`, which adds `NIGHTLY_TARGET_SUITES` (gtest on x86) to
+  `TARGET_SUITES` with `--nightly`. The Jetson runs its groups one after another (16 GB);
   megamind runs them in parallel.
 - `jetson` marker: also run on the Jetson; megamind runs those tests too. `gpu` marker: needs a
   CUDA device beyond a smoke check, push skips it. The GPU check is
