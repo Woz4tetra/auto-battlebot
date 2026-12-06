@@ -197,7 +197,7 @@ class Replay {
         if (!has_system_ && (recorded_[MonitorLink::ESPNOW] || recorded_[MonitorLink::IMU])) {
             grade_.notes.push_back("no /status/system: ESP-NOW and IMU links not judged");
         }
-        grade_.notes.push_back("relay publish is not recorded: its link did not run");
+        grade_.notes.push_back("relay_publish link not judged: relay sends are not recorded");
     }
 
    private:
