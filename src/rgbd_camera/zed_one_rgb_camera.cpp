@@ -5,12 +5,11 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
-#include <foxglove/schemas.hpp>
 #include <magic_enum.hpp>
 #include <stdexcept>
 #include <utility>
 
-#include "foxglove_adapters/common.hpp"
+#include "diagnostics_logger/diagnostics_logger.hpp"
 #include "rgbd_camera/camera_calibration.hpp"
 #include "rgbd_camera/zed_device.hpp"
 #include "rgbd_camera/zed_one_device.hpp"
@@ -29,7 +28,6 @@ CameraSettings default_manual_settings(const CameraSettingLimits &limits) {
 constexpr auto kGrabErrorWindow = std::chrono::seconds(10);
 constexpr double kGrabErrorExitThreshold = 0.70;
 constexpr auto kGetWaitTimeout = std::chrono::milliseconds(100);
-constexpr const char *kVideoTopic = "/camera/video";
 
 std::chrono::milliseconds to_milliseconds(double seconds) {
     return std::chrono::round<std::chrono::milliseconds>(std::chrono::duration<double>(seconds));
@@ -42,12 +40,11 @@ ZedOneRgbCamera::ZedOneRgbCamera(const ZedOneRgbCameraConfiguration &config,
                                  VideoEncoder::BackendFactory encoder_factory)
     : config_(config),
       device_(std::move(device)),
-      encoder_factory_(std::move(encoder_factory)),
       grab_health_(kGrabErrorWindow, kGrabErrorExitThreshold),
       mcap_recorder_(std::move(mcap_recorder)),
-      diagnostics_logger_(DiagnosticsLogger::get_logger("zed_one_rgb_camera")) {
-    recording_desired_.store(config_.video_recording);
-}
+      video_recorder_("ZedOneRgbCamera", mcap_recorder_, config_.video_recording,
+                      DiagnosticsLogger::get_logger("zed_one_rgb_camera"),
+                      std::move(encoder_factory)) {}
 
 ZedOneRgbCamera::~ZedOneRgbCamera() {
     stop_thread_.store(true);
@@ -70,7 +67,7 @@ ZedOneRgbCamera::~ZedOneRgbCamera() {
         }
         capture_thread_.join();
     }
-    encoder_.stop();
+    video_recorder_.stop();
     device_->close();
 }
 
@@ -130,35 +127,17 @@ void ZedOneRgbCamera::read_calibration() {
                  height_, information.camera_configuration.fps, rectified.fx, rectified.fy);
 }
 
-bool ZedOneRgbCamera::start_encoder() {
-    video_channel_ = std::make_unique<OutputChannel>(
-        kVideoTopic, "protobuf", VizSchema::from_sdk(foxglove::schemas::CompressedVideo::schema()),
-        false, nullptr, mcap_recorder_);
-    VideoEncoderOptions encoder_options;
-    encoder_options.width = width_;
-    encoder_options.height = height_;
-    encoder_options.fps = config_.camera_fps;
-    encoder_options.bitrate = config_.video_bitrate_kbps * 1000;
-    encoder_options.input_format = VideoInputFormat::BGRA;
-    encoder_options.max_queued_frames = config_.video_max_queued_frames;
-    encoder_options.stall_timeout = to_milliseconds(config_.video_stall_timeout_s);
-    encoder_options.finish_timeout = to_milliseconds(config_.video_finish_timeout_s);
-    if (!encoder_.start(
-            encoder_options,
-            [this](const std::byte *data, size_t len, uint64_t log_time_ns, bool) {
-                foxglove::schemas::CompressedVideo message;
-                message.timestamp =
-                    foxglove_adapters::to_timestamp(static_cast<double>(log_time_ns) * 1e-9);
-                message.frame_id = "camera";
-                message.format = "h264";
-                message.data.assign(data, data + len);
-                video_channel_->log_message(message, log_time_ns);
-            },
-            encoder_factory_)) {
-        video_channel_.reset();
-        return false;
-    }
-    return true;
+VideoEncoderOptions ZedOneRgbCamera::video_encoder_options() const {
+    VideoEncoderOptions options;
+    options.width = width_;
+    options.height = height_;
+    options.fps = config_.camera_fps;
+    options.bitrate = config_.video_bitrate_kbps * 1000;
+    options.input_format = VideoInputFormat::BGRA;
+    options.max_queued_frames = config_.video_max_queued_frames;
+    options.stall_timeout = to_milliseconds(config_.video_stall_timeout_s);
+    options.finish_timeout = to_milliseconds(config_.video_finish_timeout_s);
+    return options;
 }
 
 bool ZedOneRgbCamera::initialize() {
@@ -178,7 +157,7 @@ bool ZedOneRgbCamera::initialize() {
         mcap_recorder_->write_metadata(kCameraCalibrationMetadataKey,
                                        camera_calibration_to_toml(calibration_));
     }
-    if (mcap_recorder_ && recording_desired_.load() && !start_encoder()) {
+    if (!video_recorder_.open(video_encoder_options())) {
         throw std::runtime_error(
             "[ZedOneRgbCamera] video_recording is on but no H.264 encoder opened (tried " +
             VideoEncoder::candidate_names() +
@@ -218,7 +197,7 @@ bool ZedOneRgbCamera::capture_frame() {
     bgr.allocator = PinnedMatAllocator::instance();
     cv::cvtColor(bgra, bgr, cv::COLOR_BGRA2BGR);
 
-    const int64_t video_frame_index = encoder_.submit(bgra, mcap_log_time_ns());
+    const int64_t video_frame_index = video_recorder_.submit(bgra, mcap_log_time_ns());
 
     {
         std::lock_guard<std::mutex> lock(data_mutex_);
@@ -271,37 +250,15 @@ bool ZedOneRgbCamera::get(CameraData &data) {
     data = latest_data_;
     last_returned_frame_counter_ = frame_counter_;
 
-    const uint64_t drops = encoder_.dropped_frames();
-    if (drops != reported_drops_) {
-        spdlog::warn("[ZedOneRgbCamera] Encoder has dropped {} frame(s); it is behind the capture",
-                     drops);
-        diagnostics_logger_->log(DiagnosticLevel::WARN, "video_encoder",
-                                 {{"dropped_frames", std::to_string(drops)}});
-        reported_drops_ = drops;
-    }
+    video_recorder_.report_dropped_frames();
     return true;
 }
 
 bool ZedOneRgbCamera::set_recording_enabled(bool enabled) {
-    recording_desired_.store(enabled);
-    if (!is_initialized_.load()) {
-        return true;
-    }
-    if (!enabled) {
-        encoder_.stop();
-        return true;
-    }
-    if (encoder_.running()) {
-        return true;
-    }
-    if (!mcap_recorder_ || !start_encoder()) {
-        spdlog::error("[ZedOneRgbCamera] Recording toggled on but no H.264 encoder opened");
-        return false;
-    }
-    return true;
+    return video_recorder_.set_enabled(enabled);
 }
 
-bool ZedOneRgbCamera::is_recording_enabled() const { return encoder_.running(); }
+bool ZedOneRgbCamera::is_recording_enabled() const { return video_recorder_.enabled(); }
 void ZedOneRgbCamera::request_camera_settings(std::optional<CameraSettings> settings) {
     std::lock_guard<std::mutex> lock(settings_mutex_);
     if (settings) {

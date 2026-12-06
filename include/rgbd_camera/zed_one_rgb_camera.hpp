@@ -12,10 +12,9 @@
 #include <thread>
 #include <variant>
 
-#include "diagnostics_logger/diagnostics_logger.hpp"
 #include "mcap_recorder/mcap_recorder.hpp"
-#include "publisher/output_channel.hpp"
 #include "rgbd_camera/camera_calibration.hpp"
+#include "rgbd_camera/camera_video_recorder.hpp"
 #include "rgbd_camera/config.hpp"
 #include "rgbd_camera/grab_health_monitor.hpp"
 #include "rgbd_camera/rgbd_camera_interface.hpp"
@@ -37,7 +36,7 @@ class ZedOneRgbCamera : public RgbdCameraInterface {
     bool should_close() override { return should_close_.load(); }
     bool set_recording_enabled(bool enabled) override;
     bool is_recording_enabled() const override;
-    bool recording_encoder_stalled() const override { return encoder_.broken(); }
+    bool recording_encoder_stalled() const override { return video_recorder_.stalled(); }
     bool supports_camera_settings() const override { return true; }
     void request_camera_settings(std::optional<CameraSettings> settings) override;
     std::optional<CameraSettingsState> camera_settings() const override;
@@ -49,13 +48,12 @@ class ZedOneRgbCamera : public RgbdCameraInterface {
     void apply_settings(const CameraSettings &settings);
     void service_settings(const CameraSettings &opened_settings);
     void read_calibration();
-    bool start_encoder();
+    VideoEncoderOptions video_encoder_options() const;
     void capture_thread_loop(CameraSettings opened_settings);
     bool capture_frame();
 
     ZedOneRgbCameraConfiguration config_;
     std::unique_ptr<ZedOneDevice> device_;
-    VideoEncoder::BackendFactory encoder_factory_;
     std::atomic<bool> cancel_open_{false};
     int width_ = 0;
     int height_ = 0;
@@ -76,10 +74,7 @@ class ZedOneRgbCamera : public RgbdCameraInterface {
     GrabHealthMonitor grab_health_;
 
     std::shared_ptr<McapRecorder> mcap_recorder_;
-    std::unique_ptr<OutputChannel> video_channel_;
-    VideoEncoder encoder_;
-    std::atomic<bool> recording_desired_{true};
-    uint64_t reported_drops_ = 0;
+    CameraVideoRecorder video_recorder_;
 
     mutable std::mutex settings_mutex_;
     struct RestoreOpenedSettings {};
@@ -87,7 +82,5 @@ class ZedOneRgbCamera : public RgbdCameraInterface {
     std::optional<SettingsRequest> pending_settings_;
     std::optional<CameraSettingsState> settings_state_;
     int frames_since_settings_read_ = 0;
-
-    std::shared_ptr<DiagnosticsModuleLogger> diagnostics_logger_;
 };
 }  // namespace auto_battlebot
