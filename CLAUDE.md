@@ -20,9 +20,9 @@ reach `main` only through a Forgejo PR, one PR per independent change.
    without opening another.
 2. Set up the worktree: `docs/guides/git_worktrees.md`.
 3. Once the change is committed and `scripts/lint` and `scripts/verify --changed` pass, push the
-   branch and open the PR with `scripts/forge pr create`, which adds `Closes #<issue>` to the
-   body. Don't wait to be asked. Say in the PR body what is not yet run (a hardware check, a
-   replay).
+   branch and open the PR with `scripts/forge pr create -b "$(cat <file>)"` (it has no `-F`),
+   which adds `Closes #<issue>` to the body. Don't wait to be asked. Say in the PR body what is
+   not yet run (a hardware check, a replay).
 
 - Never create a branch with `git checkout -b`, `git switch -c`, `git worktree add -b`, or
   `git branch <name>`. A PreToolUse hook (`auto_battlebot/ci/branch_guard.py`) blocks them for
