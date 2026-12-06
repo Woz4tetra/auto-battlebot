@@ -385,17 +385,17 @@ run_clang_tidy() {
         skipped_quick "clang-tidy"
     elif [ -z "$RUN_CLANG_TIDY" ] || [ -z "$CLANG_TIDY" ]; then
         missing "clang-tidy" "clang-tidy-$LLVM_VERSION ($LLVM_HINT)"
+    elif ! patterns=$(tidy_file_patterns); then
+        tidy_failed "--tidy-changed found no origin/main"
+    elif [ -z "$patterns" ]; then
+        echo "    no src/*.cpp changed since origin/main"
+        record "clang-tidy" 0
     elif ! select_tidy_build_dir; then
         tidy_failed "neither build/ nor build-test/ was configured from $PROJECT_ROOT; configure build-test/ as in docs/guides/git_worktrees.md"
     elif ! cmake -S "$PROJECT_ROOT" -B "$TIDY_BUILD_DIR" >/dev/null; then
         tidy_failed "cmake reconfigure of $TIDY_BUILD_DIR failed"
     elif [ ! -f "$TIDY_BUILD_DIR/compile_commands.json" ]; then
         tidy_failed "no $TIDY_BUILD_DIR/compile_commands.json"
-    elif ! patterns=$(tidy_file_patterns); then
-        tidy_failed "--tidy-changed found no origin/main"
-    elif [ -z "$patterns" ]; then
-        echo "    no src/*.cpp changed since origin/main"
-        record "clang-tidy" 0
     else
         local pattern_args
         mapfile -t pattern_args <<<"$patterns"
