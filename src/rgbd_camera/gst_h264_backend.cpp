@@ -17,9 +17,6 @@ namespace auto_battlebot {
 namespace {
 constexpr const char *kNvv4l2Factory = "nvv4l2h264enc";
 constexpr const char *kX264Factory = "x264enc";
-constexpr guint64 kMaxQueuedFrames = 2;
-constexpr auto kStallTimeout = std::chrono::milliseconds(1000);
-constexpr GstClockTime kFinishTimeout = 2 * GST_SECOND;
 
 bool ensure_gst_initialized() {
     static std::once_flag once;
@@ -168,8 +165,10 @@ class GstH264Backend : public H264Backend {
         if (appsrc_ == nullptr || image.empty()) {
             return false;
         }
-        const auto deadline = std::chrono::steady_clock::now() + kStallTimeout;
-        while (gst_app_src_get_current_level_bytes(appsrc_) >= kMaxQueuedFrames * frame_bytes_) {
+        const auto deadline = std::chrono::steady_clock::now() + options_.stall_timeout;
+        const guint64 max_queued_bytes =
+            static_cast<guint64>(options_.max_queued_frames) * frame_bytes_;
+        while (gst_app_src_get_current_level_bytes(appsrc_) >= max_queued_bytes) {
             if (std::chrono::steady_clock::now() >= deadline) {
                 return false;
             }
@@ -207,11 +206,14 @@ class GstH264Backend : public H264Backend {
         }
         gst_app_src_end_of_stream(appsrc_);
         GstBus *bus = gst_element_get_bus(pipeline_);
+        const auto finish_timeout =
+            std::chrono::duration_cast<std::chrono::nanoseconds>(options_.finish_timeout);
         GstMessage *message = gst_bus_timed_pop_filtered(
-            bus, kFinishTimeout, static_cast<GstMessageType>(GST_MESSAGE_EOS | GST_MESSAGE_ERROR));
+            bus, static_cast<GstClockTime>(finish_timeout.count()),
+            static_cast<GstMessageType>(GST_MESSAGE_EOS | GST_MESSAGE_ERROR));
         if (message == nullptr) {
-            spdlog::warn("[VideoEncoder] {} did not drain within {} s; the last frames are lost",
-                         name_, kFinishTimeout / GST_SECOND);
+            spdlog::warn("[VideoEncoder] {} did not drain within {} ms; the last frames are lost",
+                         name_, options_.finish_timeout.count());
         } else {
             gst_message_unref(message);
         }

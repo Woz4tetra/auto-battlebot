@@ -3,6 +3,7 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -113,6 +114,35 @@ TEST(TrtEngineTest, FailedLoadLeavesObjectClean) {
         EXPECT_FALSE(engine.execute(small, small));
     }
     std::filesystem::remove(garbage);
+}
+
+void load_whole_header_without_a_cuda_device_then_exit() {
+    setenv("CUDA_VISIBLE_DEVICES", "", 1);
+    const auto path = write_engine_header("auto_battlebot_no_cuda.engine", 4096, 4096);
+    auto sink = std::make_shared<spdlog::sinks::ringbuffer_sink_mt>(64);
+    spdlog::default_logger()->sinks().push_back(sink);
+    bool loaded = true;
+    {
+        TrtEngine engine;
+        TrtEngine::ScopedQuietLogging quiet;
+        loaded = engine.load(path.string());
+    }
+    std::filesystem::remove(path);
+    bool logged_cuda_error = false;
+    for (const auto &message : sink->last_raw()) {
+        const std::string text(message.payload.data(), message.payload.size());
+        if (message.level >= spdlog::level::err &&
+            text.find("CUDA initialization failed") != std::string::npos) {
+            logged_cuda_error = true;
+        }
+    }
+    std::exit(!loaded && logged_cuda_error ? 0 : 1);
+}
+
+TEST(TrtEngineDeathTest, LoadWithoutACudaDeviceFailsWithAnErrorInsteadOfCrashing) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    EXPECT_EXIT(load_whole_header_without_a_cuda_device_then_exit(), testing::ExitedWithCode(0),
+                "");
 }
 
 TEST(TrtEngineTest, FailedLoadLeavesObjectReusable) {

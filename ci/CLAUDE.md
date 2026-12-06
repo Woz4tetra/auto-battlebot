@@ -43,6 +43,12 @@ python -m auto_battlebot.ci.forge pr create          # PR from the current branc
 python -m auto_battlebot.ci.forge pr view --comments # current branch's PR, with review comments
 python -m auto_battlebot.ci.forge pr edit [N] -t <title> -b <body> | -F <file>  # change a PR's title or body, default: current branch's PR
 python -m auto_battlebot.ci.forge pr list
+python -m auto_battlebot.ci.forge issue list [-s open|closed|all] [-l <label>] [-S <words>]  # issues only, no PRs
+python -m auto_battlebot.ci.forge issue view N --comments
+python -m auto_battlebot.ci.forge issue create -t <title> -b <body> | -F <file>  # issue with no branch
+python -m auto_battlebot.ci.forge issue edit N -t <title> -b <body> | -F <file>
+python -m auto_battlebot.ci.forge issue close N [-c <comment>]  # also reopen
+python -m auto_battlebot.ci.forge issue comment N "<body>" | -F <file>  # prefixed 'Claude: '
 python -m auto_battlebot.ci.forge run list
 python -m auto_battlebot.ci.forge run view [N|URL] --log-failed
 python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure, 2 pending, 3 unknown or dirty, 4 unreachable
@@ -54,6 +60,8 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
 - `branch new` writes the issue body as `## Problem` and an `## Acceptance criteria` checklist.
   Both flags are required; `--criterion` repeats.
 - `branch new` always starts from `origin/main` and has no base option.
+- `issue comment` and `issue close -c` prefix the body with `Claude: `, as `pr reply` does,
+  because the token posts as the user. `issue create` and `issue edit` do not.
 - `branch new --field` stores the issue body in `branch.<name>.description`; `promote` reads it
   back, or takes `--problem` and `--criterion` instead. `push-github` pushes by the `github`
   fetch URL because the remote's push URL is `DISABLED`. A GitHub-only `field/` branch is never
