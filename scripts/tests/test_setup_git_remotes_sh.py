@@ -1,0 +1,89 @@
+"""scripts/setup_git_remotes.sh points a clone at Forgejo and is safe to re-run."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+from auto_battlebot.paths import REPO_ROOT
+
+SCRIPT = REPO_ROOT / "scripts" / "setup_git_remotes.sh"
+GITHUB = "git@github.com:Woz4tetra/auto-battlebot.git"
+
+
+def clone(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    (repo / "scripts").mkdir(parents=True)
+    shutil.copy(SCRIPT, repo / "scripts" / SCRIPT.name)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", GITHUB], check=True)
+    return repo
+
+
+def run(repo: Path, home: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    env = {**os.environ, "HOME": str(home)}
+    return subprocess.run(
+        [str(repo / "scripts" / SCRIPT.name), "--no-auth-check", *args],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+
+def git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True
+    ).stdout.strip()
+
+
+def test_moves_origin_to_forgejo_and_keeps_github_fetch_only(tmp_path: Path) -> None:
+    repo, home = clone(tmp_path), tmp_path / "home"
+    result = run(repo, home, "--prefix", "benw/")
+    assert git(repo, "remote", "get-url", "origin") == "forgejo:beb/auto-battlebot.git"
+    assert git(repo, "remote", "get-url", "--push", "origin") == "forgejo:beb/auto-battlebot.git"
+    assert git(repo, "remote", "get-url", "github") == GITHUB
+    assert git(repo, "remote", "get-url", "--push", "github") == "DISABLED"
+    assert git(repo, "config", "core.hooksPath") == "scripts/git-hooks"
+    ssh = (home / ".ssh" / "config").read_text()
+    assert "Host forgejo" in ssh and "Port 2222" in ssh
+    assert f"IdentityFile {home / '.ssh' / 'id_ed25519'}" in ssh
+    assert (home / ".ssh" / "id_ed25519.pub").exists()
+    toml = (home / ".config" / "auto-battlebot" / "forgejo.toml").read_text()
+    assert 'branch_prefix = "benw"' in toml and 'repo = "beb/auto-battlebot"' in toml
+    assert result.returncode == 1 and "forgejo_token" in result.stdout
+
+
+def test_rerun_changes_nothing(tmp_path: Path) -> None:
+    repo, home = clone(tmp_path), tmp_path / "home"
+    token = home / ".config" / "auto-battlebot" / "forgejo_token"
+    token.parent.mkdir(parents=True)
+    token.write_text("t\n")
+    assert run(repo, home, "--prefix", "benw").returncode == 0
+    files = [home / ".ssh" / "config", home / ".config" / "auto-battlebot" / "forgejo.toml"]
+    before = [f.read_text() for f in files] + [git(repo, "config", "--list", "--local")]
+    assert run(repo, home, "--prefix", "benw").returncode == 0
+    after = [f.read_text() for f in files] + [git(repo, "config", "--list", "--local")]
+    assert after == before
+
+
+def test_keeps_an_existing_forgejo_host_and_replaces_the_prefix(tmp_path: Path) -> None:
+    repo, home = clone(tmp_path), tmp_path / "home"
+    (home / ".ssh").mkdir(parents=True)
+    (home / ".ssh" / "config").write_text("Host forgejo\n  IdentityFile ~/.ssh/mine\n")
+    (home / ".ssh" / "mine").write_text("key\n")
+    config = home / ".config" / "auto-battlebot"
+    config.mkdir(parents=True)
+    (config / "forgejo.toml").write_text('url = "u"\nrepo = "r"\nbranch_prefix = "old"\n')
+    run(repo, home, "--prefix", "benw", "--identity", str(home / ".ssh" / "mine"))
+    assert (home / ".ssh" / "config").read_text() == "Host forgejo\n  IdentityFile ~/.ssh/mine\n"
+    assert (
+        config / "forgejo.toml"
+    ).read_text() == 'url = "u"\nrepo = "r"\nbranch_prefix = "benw"\n'
+
+
+def test_refuses_a_missing_given_identity(tmp_path: Path) -> None:
+    repo, home = clone(tmp_path), tmp_path / "home"
+    result = run(repo, home, "--prefix", "benw", "--identity", str(home / "nope"))
+    assert result.returncode == 1 and "No key at" in result.stderr
