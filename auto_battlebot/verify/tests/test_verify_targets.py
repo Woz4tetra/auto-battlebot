@@ -50,8 +50,14 @@ def test_jetson_plan_runs_gtest_then_lints_protocol_and_clang_tidy_on_its_build(
     assert "--only=protocol" in protocol and "--dry-run" in protocol
     assert f"--protocol-dump={tmp_path / 'build-test' / 'remote_protocol_dump'}" in protocol
     tidy = gtest.steps[-1].command
-    assert "--only=clang-tidy" in tidy and "--strict" in tidy and "--tidy-changed" not in tidy
+    assert "--only=clang-tidy" in tidy and "--strict" in tidy and "--tidy-changed" in tidy
     assert f"--tidy-build={tmp_path / 'build-test'}" in tidy
+
+
+def test_jetson_nightly_runs_clang_tidy_over_all_of_src(tmp_path: Path) -> None:
+    groups = suites.plan(tmp_path, everything(), target="jetson", nightly=True)
+    tidy = groups[0].steps[-1].command
+    assert "--only=clang-tidy" in tidy and "--tidy-changed" not in tidy
 
 
 def test_local_plan_leaves_protocol_and_clang_tidy_to_lint(tmp_path: Path) -> None:
