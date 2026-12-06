@@ -23,8 +23,16 @@ dashboard's `WarningStrip` banner (it shows the worst module).
 | Subsection | Level | Values |
 | --- | --- | --- |
 | A firing check, e.g. `calibration` | WARN, or ERROR for red | the values that triggered it, `start_s`, `duration_s` |
-| A check that just cleared | OK, message `cleared` | `start_s`, `end_s` |
+| A check that fired and ended since the last publish | WARN, or ERROR for red | the values that triggered it, `start_s`, `end_s`, `duration_s` |
+| A check published at WARN or ERROR last time that has since ended | OK, message `cleared` | `start_s`, `end_s` |
 | Each expected link with no warning, e.g. `espnow_link` | OK | `total`, `age_s`, `rate_hz` once a window has passed |
+
+`MonitorPublisher` (`include/health/monitor_publisher.hpp`) builds each publish from the ledger.
+It reads every warning that ended since the previous publish, so a span shorter than
+`publish_period_s`, such as a 0.1 s camera silence, appears once at its own level with `end_s`
+and is `cleared` in the publish after. When one check ended more than once in the interval, the
+most severe span is published, the latest on a tie. A check that is active again publishes its
+active warning instead.
 
 Red is `WarningSeverity::RED`, published as ERROR. A severity change ends the warning and starts a
 new one, so a link that goes silent and then comes back slow records a red span and a warn span.
@@ -92,7 +100,8 @@ An unknown link name, an unknown key, `min_rate_hz < 0`, or `max_age_s <= 0` fai
 ## Code layout
 
 `PerformanceMonitor` schedules the checks and keeps the warning ledger (`evaluate`, `apply`,
-`active`, `ended`). Each check is a `MonitorCheck` (`include/health/monitor_check.hpp`) with
+`active`, `ended`). `MonitorPublisher` turns the ledger into `/diagnostics/performance_monitor`
+for `ControlLoop::publish_monitor`. Each check is a `MonitorCheck` (`include/health/monitor_check.hpp`) with
 `record(tick)`, `prune(boundary)` and `evaluate(now, firing)`. `evaluate` updates every link
 tracker, prunes every check to `now - window_s`, collects what fires, then applies it. When two
 results name the same check, the more severe one wins, and on a tie the first in build order wins
