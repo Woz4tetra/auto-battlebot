@@ -36,11 +36,12 @@ Topology diagram: `docs/diagrams/forgejo_ci_topology.svg`.
 git remote -v   # origin = forgejo:beb/auto-battlebot.git (fetch, push); github = fetch only, push DISABLED
 scripts/forge branch new <slug> --problem "<sentence>" --criterion "<check>"  # issue + branch <prefix>/<issue>-<slug> off origin/main
 scripts/forge branch new <slug> --problem ... --criterion ... -w .claude/worktrees/<name>  # same, in a new worktree
+scripts/forge branch new <slug> --issue N [-w .claude/worktrees/<name>]  # branch <prefix>/N-<slug> for open issue N, no new issue
 scripts/forge branch new --field <slug> --problem ... --criterion ...  # Forgejo down: field/<slug>, no issue, no fetch
 scripts/forge branch promote [field/<slug>]  # open the stored issue, rename to <prefix>/<issue>-<slug>
 scripts/forge branch push-github  # push the current field/ branch to GitHub by URL
 scripts/forge branch prune [--yes]  # list, or remove, local branches and worktrees of merged PRs
-scripts/forge pr create          # PR from the current branch into main, Closes #<issue>
+scripts/forge pr create [-t <title>] [-b <body>]  # PR from the current branch into main, Closes #<issue>; no -F, use -b "$(cat <file>)"
 scripts/forge pr view --comments # current branch's PR, with review comments
 scripts/forge pr edit [N] -t <title> -b <body> | -F <file>  # change a PR's title or body, default: current branch's PR
 scripts/forge pr list
@@ -62,8 +63,21 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
   optional `branch_prefix`, e.g. `"benw"`) and `~/.config/auto-battlebot/forgejo_token` (a
   `write:repository` and `write:issue` token).
 - `branch new` writes the issue body as `## Problem` and an `## Acceptance criteria` checklist.
-  Both flags are required; `--criterion` repeats.
+  Both flags are required unless `--issue N` is given, which takes neither; `--criterion` repeats.
+- `branch new --issue N` reads issue N and refuses a closed or missing one. It does not combine
+  with `--field`.
 - `branch new` always starts from `origin/main` and has no base option.
+- `status --wait` holds a shared `flock` on `<git-dir>/ci-wait.lock` and writes
+  `<git-dir>/ci-wait/<sha>.<id>` while it polls. `auto_battlebot.ci.wait_guard` (PreToolUse) probes
+  the lock with a non-blocking exclusive `flock` and refuses Write, Edit, MultiEdit, NotebookEdit,
+  and git commit, push, pull, rebase, reset, merge, cherry-pick, revert, am, stash, restore,
+  switch, and checkout in that worktree. It finds the worktree from `file_path` or from the Bash
+  `cwd` plus a leading `cd` or `git -C`. The kernel drops the lock when the wait exits or dies, so
+  a stale file blocks nothing. Other worktrees and edits outside a repository are not affected.
+  Shell writes (`sed -i`, `>`) are not parsed.
+- `-F <file>` exists only on `pr edit`, `issue create`, `issue edit` and `issue comment`. `pr create`
+  and `pr reply` reject it with `unrecognized arguments` and post nothing; pass a body file as
+  `-b "$(cat <file>)"`. Check the URL `pr create` prints before moving on.
 - `issue comment` and `issue close -c` prefix the body with `Claude: `, as `pr reply` does,
   because the token posts as the user. `issue create` and `issue edit` do not.
 - `branch new --field` stores the issue body in `branch.<name>.description`; `promote` reads it
@@ -139,7 +153,7 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
 | pytest `training/synthetic` (Python 3.11) | | yes | | yes |
 | firmware native (`pio test -e native`) | | yes | | yes |
 | web check and vitest | | yes | | yes |
-| lint (`scripts/lint --dry-run --strict` plus) | `--only=protocol`, after the gtest build | `--skip=protocol --quick` | `--only=protocol`, after the gtest build | `--skip=protocol --skip=clang-tidy` |
+| lint (`scripts/lint --dry-run --strict` plus) | `--only=protocol`, then `--only=clang-tidy --tidy-build=build-test --tidy-changed`, after the gtest build | `--skip=protocol --quick` | `--only=protocol`, then `--only=clang-tidy --tidy-build=build-test` (all of `src/`), after the gtest build | `--skip=protocol --skip=clang-tidy` |
 | playback lockstep (`--playback`) | | | against the past nightlies | |
 | playback real time | | | yes | |
 | metrics report and post | | | yes | |

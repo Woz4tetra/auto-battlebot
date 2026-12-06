@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from auto_battlebot.ci.field import GATEWAY_CODES, UNREACHABLE_HINT
+from auto_battlebot.ci.wait_lock import hold
 from auto_battlebot.compat import tomllib
 from auto_battlebot.json_types import JsonValue, ParsedValue, as_dict, as_list
 
@@ -149,7 +150,8 @@ def run(ref: str, root: Path, forge: Forge, timeout: float, wait_for_result: boo
         return Result(UNKNOWN, ["dirty tree: CI never saw these changes"])
     sha = git(root, "rev-parse", ref)
     if wait_for_result:
-        return wait(lambda: check(forge, sha, timeout))
+        with hold(root, sha):
+            return wait(lambda: check(forge, sha, timeout))
     return check(forge, sha, timeout)
 
 
