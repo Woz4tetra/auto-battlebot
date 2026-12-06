@@ -32,6 +32,9 @@ Topology diagram: `docs/diagrams/forgejo_ci_topology.svg`.
 
 ## Remotes and PRs
 
+Set up a dev machine's remotes, `forgejo` SSH host and branch prefix with
+`scripts/setup_git_remotes.sh --prefix <name> --identity <key>` (`docs/setup/git_remotes.md`).
+
 ```bash
 git remote -v   # origin = forgejo:beb/auto-battlebot.git (fetch, push); github = fetch only, push DISABLED
 scripts/forge branch new <slug> --problem "<sentence>" --criterion "<check>"  # issue + branch <prefix>/<issue>-<slug> off origin/main
