@@ -271,6 +271,33 @@ def test_tidy_changed_in_a_shallow_clone_diffs_against_origin_main(tmp_path):
     assert "a\\.cpp" not in tidy
 
 
+def test_tidy_changed_with_nothing_changed_needs_no_compile_database(tmp_path):
+    result, lines, _ = run_lint(
+        tmp_path,
+        "--only=clang-tidy",
+        "--tidy-changed",
+        build_source=tmp_path / "main",
+        tidy_build_dirs=(),
+        before_lint=branch_off_main,
+    )
+    assert result.returncode == 0
+    assert "no src/*.cpp changed since origin/main" in result.stdout
+    assert not calls(lines, "cmake") and not calls(lines, "run-clang-tidy-18")
+
+
+def test_tidy_changed_with_changes_and_no_compile_database_fails(tmp_path):
+    result, lines, _ = run_lint(
+        tmp_path,
+        "--only=clang-tidy",
+        "--tidy-changed",
+        build_source=tmp_path / "main",
+        tidy_build_dirs=(),
+        before_lint=lambda project: branch_off_main(project, change_two_files),
+    )
+    assert result.returncode != 0 and "configure build-test/" in result.stdout
+    assert not calls(lines, "run-clang-tidy-18")
+
+
 def test_tidy_changed_without_origin_main_fails(tmp_path):
     result, lines, _ = run_lint(tmp_path, "--only=clang-tidy", "--tidy-changed")
     assert result.returncode != 0 and "found no origin/main" in result.stdout
