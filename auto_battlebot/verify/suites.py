@@ -38,6 +38,7 @@ TARGETS = ("jetson", "x86")
 GROUPS = (
     "lint",
     "gtest",
+    "clang-tidy",
     "pytest",
     "synthetic",
     "firmware",
@@ -154,31 +155,16 @@ def debug_configure_steps(
     return [Step(f"{label} configure", command, root)]
 
 
-def tidy_step(root: Path, build: Path, changed: bool) -> Step:
-    """Check-only clang-tidy against `build`'s compile database, changed sources or all of src/."""
-    command = [
-        str(root / "scripts" / "lint"),
-        "--dry-run",
-        "--strict",
-        "--only=clang-tidy",
-        f"--tidy-build={build}",
-        *(["--tidy-changed"] if changed else []),
-    ]
-    return Step("lint clang-tidy", command, root)
-
-
 def gtest_group(
     root: Path,
     selection: Selection,
     protocol_check: bool = False,
-    tidy_check: bool = False,
-    tidy_changed: bool = False,
     build_dir: str = GTEST_BUILD_DIR,
     label: str = "gtest",
     extra_cmake: tuple[str, ...] = (),
     run_env: dict[str, str] | None = None,
 ) -> Group:
-    """Configure if needed, build and run gtest; optionally lint protocol.ts and C++ on it."""
+    """Configure if needed, build and run gtest; optionally lint protocol.ts on it."""
     build = root / build_dir
     steps = debug_configure_steps(root, build, label, extra_cmake)
     steps.append(make_step(f"{label} build", build, GTEST_TARGET, root))
@@ -204,9 +190,22 @@ def gtest_group(
                 root,
             )
         )
-    if tidy_check:
-        steps.append(tidy_step(root, build, tidy_changed))
     return Group(label, steps)
+
+
+def tidy_group(root: Path, nightly: bool) -> Group:
+    """CI clang-tidy on build-test/, configured if needed: changed sources on push, all nightly."""
+    build = root / GTEST_BUILD_DIR
+    command = [
+        str(root / "scripts" / "lint"),
+        "--dry-run",
+        "--strict",
+        "--only=clang-tidy",
+        f"--tidy-build={build}",
+        *([] if nightly else ["--tidy-changed"]),
+    ]
+    steps = [*debug_configure_steps(root, build, "tidy"), Step("lint clang-tidy", command, root)]
+    return Group("clang-tidy", steps)
 
 
 def asan_group(root: Path, selection: Selection) -> Group:
@@ -345,19 +344,14 @@ def playback_group(root: Path, tier: str, nightly: bool = False) -> Group:
 
 
 def lint_steps(root: Path, target: str | None = None, nightly: bool = False) -> list[Step]:
-    """Lint before the suites: apply locally, check plus clang-tidy on x86, none on Jetson."""
+    """Lint before the suites: apply locally, check-only on x86, none on the Jetson."""
     lint = str(root / "scripts" / "lint")
     if target is None:
         return [Step("lint --quick", [lint, "--quick"], root)]
     if target == "jetson":
         return []
-    depth = ["--skip=clang-tidy"] if nightly else ["--quick"]
-    build = root / GTEST_BUILD_DIR
-    return [
-        Step("lint", [lint, "--dry-run", "--strict", "--skip=protocol", *depth], root),
-        *debug_configure_steps(root, build, "tidy"),
-        tidy_step(root, build, changed=not nightly),
-    ]
+    skips = ["--skip=protocol", "--skip=clang-tidy", *([] if nightly else ["--skip=mypy"])]
+    return [Step("lint", [lint, "--dry-run", "--strict", *skips], root)]
 
 
 def gpu_idle() -> bool:
@@ -376,9 +370,7 @@ def plan(
     """The suite groups a selection runs, in a fixed order."""
     jetson = target == "jetson"
     builders: dict[str, Callable[[], Group]] = {
-        "gtest": lambda: gtest_group(
-            root, selection, protocol_check=jetson, tidy_check=jetson, tidy_changed=not nightly
-        ),
+        "gtest": lambda: gtest_group(root, selection, protocol_check=jetson),
         "pytest": lambda: pytest_group(root, selection, fast, target, nightly, gpu_ok),
         "synthetic": lambda: synthetic_group(root),
         "firmware": lambda: firmware_group(root),
@@ -387,6 +379,9 @@ def plan(
     if target == "jetson" and pytest_targets(root, selection, target) == []:
         selection.scopes["pytest"].run = False
     groups = [builders[name]() for name, scope in selection.scopes.items() if scope.run]
+    cpp = selection.scopes["gtest"]
+    if target is not None and (cpp.everything or cpp.items):
+        groups.insert(1 if groups and groups[0].name == "gtest" else 0, tidy_group(root, nightly))
     if jetson and nightly:
         groups += [release_group(root), asan_group(root, selection)]
     return groups
