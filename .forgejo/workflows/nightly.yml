@@ -37,3 +37,23 @@ jobs:
       runs-on: x86
       args: --nightly --playback --target x86
       playback-data: true
+  report:
+    needs: [changed, jetson, x86]
+    if: ${{ failure() && needs.changed.outputs.run == 'true' }}
+    runs-on: x86
+    steps:
+      - name: checkout
+        env:
+          TOKEN: ${{ github.token }}
+          SERVER: ${{ github.server_url }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          git -c init.defaultBranch=main init -q .
+          git -c http.extraHeader="Authorization: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)" \
+            fetch -q --depth=1 "$SERVER/$REPO.git" "$SHA"
+          git checkout -q --detach FETCH_HEAD
+      - name: open issue
+        env:
+          FORGEJO_TOKEN: ${{ github.token }}
+        run: python3 -m auto_battlebot.ci.nightly_issue --job report

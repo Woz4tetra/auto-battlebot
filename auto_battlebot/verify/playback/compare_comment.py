@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import os
-
 from auto_battlebot.ci.forge.api import CREATE_ISSUE_COMMENT, Client
-from auto_battlebot.ci.status import Forge, load_forge
+from auto_battlebot.ci.status import Forge
 from auto_battlebot.json_types import as_dict
 from auto_battlebot.verify.playback.metrics_report import ClipEntry, Report
 
@@ -68,18 +66,6 @@ def body(base_report: Report, head_report: Report, run_url: str | None = None) -
         f"Over the nightly gate: {', '.join(failed)}." if failed else "Inside the nightly gate."
     )
     return "\n".join(lines + ["", *details, "", verdict, ""])
-
-
-def forge_from_env() -> Forge:
-    """The forge a workflow runs against, else the one in forgejo.toml."""
-    server, repo, token = (
-        os.environ.get("GITHUB_SERVER_URL"),
-        os.environ.get("GITHUB_REPOSITORY"),
-        os.environ.get("FORGEJO_TOKEN"),
-    )
-    if server and repo and token:
-        return Forge(server.rstrip("/"), repo, token)
-    return load_forge()
 
 
 def run_url(forge: Forge, run: int | None) -> str | None:
