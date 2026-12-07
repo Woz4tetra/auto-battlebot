@@ -26,9 +26,10 @@ cv::aruco::DetectorParameters small_apriltag_detector_parameters() {
 }
 
 namespace {
-cv::aruco::DetectorParameters board_detector_parameters() {
+cv::aruco::DetectorParameters board_detector_parameters(int min_white_black_diff) {
     cv::aruco::DetectorParameters parameters = small_apriltag_detector_parameters();
     parameters.cornerRefinementMethod = cv::aruco::CORNER_REFINE_APRILTAG;
+    parameters.aprilTagMinWhiteBlackDiff = min_white_black_diff;
     return parameters;
 }
 
@@ -97,7 +98,7 @@ FiducialFieldFilter::FiducialFieldFilter(const FiducialFieldFilterConfiguration 
              static_cast<float>(config.marker_separation), dictionary_,
              cv::Mat(floor_board_ids(config.board_cols, config.board_rows, config.first_marker_id),
                      true)),
-      detector_(dictionary_, board_detector_parameters()),
+      detector_(dictionary_, board_detector_parameters(config.min_white_black_diff)),
       board_ids_(floor_board_ids(config.board_cols, config.board_rows, config.first_marker_id)),
       diagnostics_logger_(DiagnosticsLogger::get_logger("fiducial_field_filter")) {
     spdlog::info("FiducialFieldFilter: {}x{} board, ids {}..{}, {:.0f} mm markers",

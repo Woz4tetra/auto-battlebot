@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <magic_enum.hpp>
 #include <optional>
 #include <string>
 #include <vector>
@@ -20,7 +21,7 @@ enum class MonitorLink {
     RELAY_PUBLISH,
 };
 
-inline constexpr int kMonitorLinkCount = 8;
+inline constexpr int kMonitorLinkCount = static_cast<int>(magic_enum::enum_count<MonitorLink>());
 
 struct FirmwareInfo {
     uint16_t protocol_version = 0;

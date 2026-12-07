@@ -13,7 +13,7 @@ from typing import TypeAlias
 import pytest
 
 from auto_battlebot.ci import field
-from auto_battlebot.ci.forge import api, cli, git, issues, pulls, runs
+from auto_battlebot.ci.forge import api, cli, git, issues, prune, pulls, runs
 from auto_battlebot.ci.status import Forge
 from auto_battlebot.json_types import JsonValue
 
@@ -655,9 +655,55 @@ def test_branch_new_refuses_an_incomplete_ticket_before_opening_an_issue(
     assert stub.posts == []
 
 
-def test_branch_new_requires_a_problem_and_a_criterion() -> None:
-    with pytest.raises(SystemExit):
-        cli.parser().parse_args(["branch", "new", "fix-it", "--problem", "Broken."])
+def test_branch_new_requires_a_problem_and_a_criterion(stub: Forgejo, tmp_path: Path) -> None:
+    args = cli.parser().parse_args(
+        ["branch", "new", "fix-it", "--problem", "Broken.", "--root", str(tmp_path)]
+    )
+    with pytest.raises(api.ForgeError, match="--issue N"):
+        pulls.cmd_branch_new(stub.client(), args, NOW)
+    assert stub.posts == []
+
+
+def test_branch_new_issue_branches_an_open_issue_without_opening_one(
+    stub: Forgejo, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = remote_repo(tmp_path)
+    stub.routes[f"{REPO}/issues/97"] = issue(97)
+    tree = tmp_path / "tree"
+    client = stub.client()
+    client.forge.branch_prefix = "benw"
+    args = cli.parser().parse_args(
+        ["branch", "new", "fix-it", "--issue", "97", "-w", str(tree), "--root", str(root)]
+    )
+    assert pulls.cmd_branch_new(client, args, NOW) == 0
+    assert stub.posts == []
+    assert run_git(tree, "branch", "--show-current") == "benw/97-fix-it"
+    assert run_git(tree, "rev-parse", "HEAD") == run_git(root, "rev-parse", "origin/main")
+    assert upstream_of(root, "benw/97-fix-it") == "refs/remotes/origin/benw/97-fix-it"
+    assert capsys.readouterr().out.splitlines() == ["benw/97-fix-it", "https://forge/issues/97"]
+
+
+@pytest.mark.parametrize(("state", "match"), [("closed", "closed"), (None, "HTTP 404")])
+def test_branch_new_issue_refuses_a_closed_or_missing_issue(
+    stub: Forgejo, tmp_path: Path, state: str | None, match: str
+) -> None:
+    root = remote_repo(tmp_path)
+    if state is not None:
+        stub.routes[f"{REPO}/issues/97"] = issue(97, state=state)
+    args = cli.parser().parse_args(
+        ["branch", "new", "fix-it", "--issue", "97", "--root", str(root)]
+    )
+    with pytest.raises(api.ForgeError, match=match):
+        pulls.cmd_branch_new(stub.client(), args, NOW)
+    assert run_git(root, "branch", "--list", "*fix-it") == ""
+
+
+def test_branch_new_issue_refuses_a_ticket(stub: Forgejo, tmp_path: Path) -> None:
+    args = cli.parser().parse_args(
+        ["branch", "new", "fix-it", "--issue", "97", *TICKET, "--root", str(tmp_path)]
+    )
+    with pytest.raises(api.ForgeError, match="drop them"):
+        pulls.cmd_branch_new(stub.client(), args, NOW)
 
 
 def field_args(root: Path, *extra: str) -> list[str]:
@@ -844,3 +890,116 @@ def test_issue_comment_refuses_an_empty_body(stub: Forgejo) -> None:
     with pytest.raises(api.ForgeError, match="comment body"):
         issues.cmd_issue_comment(stub.client(), args, NOW)
     assert stub.posts == []
+
+
+def merged_pull(number: int, branch: str, sha: str, merged: bool = True) -> JsonValue:
+    return {
+        "number": number,
+        "title": f"PR {number}",
+        "state": "closed",
+        "merged": merged,
+        "head": {"ref": f"refs/pull/{number}/head", "label": branch, "sha": sha},
+        "base": {"ref": "main"},
+        "html_url": f"https://forge/pulls/{number}",
+        "body": "",
+    }
+
+
+def test_head_branch_comes_from_the_label_once_the_ref_is_gone() -> None:
+    assert api.PullRequest.from_api(merged_pull(4, "benw/3-x", "a")).head_branch == "benw/3-x"
+    fork = {"number": 5, "head": {"ref": "refs/pull/5/head", "label": "someone:fix"}}
+    assert api.PullRequest.from_api(fork).head_branch == "fix"
+    assert api.PullRequest.from_api(pull(6, "benw/6-y")).head_branch == "benw/6-y"
+
+
+def prune_repo(tmp_path: Path) -> tuple[Path, dict[str, str]]:
+    root = remote_repo(tmp_path)
+    for name in ["a/1-done", "a/2-dirty", "a/3-extra", "a/4-open", "a/5-nopr", "a/7-here"]:
+        run_git(root, "branch", name)
+    for name, tree in [("a/1-done", "t1"), ("a/2-dirty", "t2"), ("a/7-here", "t7")]:
+        run_git(root, "worktree", "add", "-q", str(tmp_path / tree), name)
+    (tmp_path / "t2" / "notes.txt").write_text("work in progress\n")
+    tips = {name: run_git(root, "rev-parse", name) for name in ["a/1-done", "a/2-dirty"]}
+    tips |= {name: run_git(root, "rev-parse", name) for name in ["a/3-extra", "a/4-open"]}
+    tips |= {name: run_git(root, "rev-parse", name) for name in ["a/5-nopr", "a/7-here"]}
+    run_git(root, "switch", "-q", "a/3-extra")
+    run_git(root, "commit", "-q", "--allow-empty", "-m", "after the merge")
+    run_git(root, "switch", "-q", "-c", "a/6-main", "main")
+    tips["a/6-main"] = run_git(root, "rev-parse", "HEAD")
+    return root, tips
+
+
+def prune_stub(stub: Forgejo, tips: dict[str, str]) -> None:
+    numbered = [(11, "a/1-done"), (12, "a/2-dirty"), (13, "a/3-extra"), (14, "a/4-open")]
+    numbered += [(16, "a/6-main"), (17, "a/7-here")]
+    closed = [merged_pull(number, name, tips[name]) for number, name in numbered]
+    closed.append(merged_pull(15, "a/5-nopr", tips["a/5-nopr"], merged=False))
+    still_open = [pull(20, "a/4-open")]
+
+    def pulls_page(query: dict[str, list[str]]) -> str:
+        if query["page"] != ["1"]:
+            return "[]"
+        return json.dumps(closed if query["state"] == ["closed"] else still_open)
+
+    stub.routes[f"{REPO}/pulls"] = pulls_page
+
+
+def prune_actions(out: str) -> dict[str, str]:
+    rows = [line.split("\t") for line in out.splitlines() if "\t" in line]
+    return {row[0]: row[-1] for row in rows}
+
+
+def test_branch_prune_lists_merged_branches_and_changes_nothing(
+    stub: Forgejo, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root, tips = prune_repo(tmp_path)
+    prune_stub(stub, tips)
+    args = cli.parser().parse_args(["branch", "prune", "--root", str(tmp_path / "t7")])
+    assert prune.cmd_branch_prune(stub.client(), args, NOW) == 0
+    assert prune_actions(capsys.readouterr().out) == {
+        "a/1-done": "remove",
+        "a/2-dirty": "skip: worktree has uncommitted changes",
+        "a/3-extra": "skip: has commits not in PR #13",
+        "a/6-main": "skip: checked out in the main checkout",
+        "a/7-here": "skip: current worktree",
+    }
+    assert (tmp_path / "t1").exists()
+    assert run_git(root, "branch", "--list", "a/1-done")
+    assert {(q["state"][0], q["page"][0]) for _, q in stub.queries} == {
+        ("closed", "1"),
+        ("open", "1"),
+    }
+
+
+def test_branch_prune_yes_removes_only_clean_merged_worktrees_and_branches(
+    stub: Forgejo, tmp_path: Path
+) -> None:
+    root, tips = prune_repo(tmp_path)
+    prune_stub(stub, tips)
+    run_git(root, "worktree", "remove", str(tmp_path / "t7"))
+    args = cli.parser().parse_args(["branch", "prune", "--yes", "--root", str(root)])
+    assert prune.cmd_branch_prune(stub.client(), args, NOW) == 0
+    left = set(run_git(root, "for-each-ref", "--format=%(refname:short)", "refs/heads").split())
+    assert left == {"main", "a/2-dirty", "a/3-extra", "a/4-open", "a/5-nopr", "a/6-main"}
+    assert not (tmp_path / "t1").exists()
+    assert (tmp_path / "t2" / "notes.txt").exists()
+
+
+def test_branch_prune_reads_every_page_until_a_short_one(stub: Forgejo) -> None:
+    full = [merged_pull(n, f"b/{n}-x", "a") for n in range(prune.PAGE_SIZE)]
+    stub.routes[f"{REPO}/pulls"] = lambda q: json.dumps(full if q["page"] == ["1"] else [])
+    assert len(prune.merged_pulls(stub.client(), 5)) == prune.PAGE_SIZE
+    assert [q["page"] for _, q in stub.queries] == [["1"], ["2"]]
+
+
+def test_parse_worktrees_reads_branch_detached_and_locked() -> None:
+    porcelain = (
+        "worktree /r\nHEAD aaa\nbranch refs/heads/main\n\n"
+        "worktree /r/t\nHEAD bbb\ndetached\n\n"
+        "worktree /r/l\nHEAD ccc\nbranch refs/heads/x\nlocked reason\n"
+    )
+    assert prune.parse_worktrees(porcelain) == [
+        prune.Worktree(Path("/r"), "main", False),
+        prune.Worktree(Path("/r/t"), None, False),
+        prune.Worktree(Path("/r/l"), "x", True),
+    ]

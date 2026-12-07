@@ -20,6 +20,7 @@ from auto_battlebot.ci.forge.issues import (
     cmd_issue_reopen,
     cmd_issue_view,
 )
+from auto_battlebot.ci.forge.prune import cmd_branch_prune
 from auto_battlebot.ci.forge.pulls import (
     cmd_branch_new,
     cmd_branch_promote,
@@ -101,15 +102,20 @@ def parser() -> argparse.ArgumentParser:
 
     branch = groups.add_parser("branch", help="Branches").add_subparsers(dest="cmd", required=True)
     new = branch.add_parser(
-        "new", help="Open an issue and branch <prefix>/<number>-<slug> off origin/main"
+        "new",
+        help="Open an issue, or take --issue N, and branch <prefix>/<N>-<slug> off origin/main",
     )
     new.add_argument("slug", help="Short descriptor, e.g. adds-a-feature")
-    new.add_argument("--problem", required=True, help="One sentence: the problem the branch solves")
+    new.add_argument("--problem", help="One sentence: the problem the branch solves")
     new.add_argument(
         "--criterion",
         action="append",
-        required=True,
         help="One acceptance criterion; repeat for each",
+    )
+    new.add_argument(
+        "--issue",
+        type=int,
+        help="Branch for this open issue instead of opening one; takes no --problem or --criterion",
     )
     new.add_argument("-w", "--worktree", type=Path, help="Add a worktree here instead of switching")
     new.add_argument(
@@ -134,6 +140,16 @@ def parser() -> argparse.ArgumentParser:
     )
     push_github.add_argument("--root", type=Path, default=Path.cwd(), help=argparse.SUPPRESS)
     push_github.set_defaults(handler=cmd_branch_push_github)
+
+    prune = branch.add_parser(
+        "prune", help="List, or with --yes remove, local branches and worktrees of merged PRs"
+    )
+    prune.add_argument("--yes", action="store_true", help="Remove them; default: only list")
+    prune.add_argument(
+        "--pages", type=int, default=10, help="Closed-PR pages of 50 to search, newest first"
+    )
+    prune.add_argument("--root", type=Path, default=Path.cwd(), help=argparse.SUPPRESS)
+    prune.set_defaults(handler=cmd_branch_prune)
     return top
 
 

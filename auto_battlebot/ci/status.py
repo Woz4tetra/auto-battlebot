@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import time
@@ -14,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from auto_battlebot.ci.field import GATEWAY_CODES, UNREACHABLE_HINT
+from auto_battlebot.ci.wait_lock import hold
 from auto_battlebot.compat import tomllib
 from auto_battlebot.json_types import JsonValue, ParsedValue, as_dict, as_list
 
@@ -76,6 +78,18 @@ def load_forge(config: Path = CONFIG_FILE, token_file: Path = TOKEN_FILE) -> For
     token = token_file.read_text().strip() if token_file.exists() else None
     prefix = str(data.get("branch_prefix", "")).strip("/")
     return Forge(str(data["url"]).rstrip("/"), str(data["repo"]), token, prefix)
+
+
+def forge_from_env() -> Forge:
+    """The forge a workflow runs against, else the one in forgejo.toml."""
+    server, repo, token = (
+        os.environ.get("GITHUB_SERVER_URL"),
+        os.environ.get("GITHUB_REPOSITORY"),
+        os.environ.get("FORGEJO_TOKEN"),
+    )
+    if server and repo and token:
+        return Forge(server.rstrip("/"), repo, token)
+    return load_forge()
 
 
 def git(root: Path, *args: str) -> str:
@@ -149,7 +163,8 @@ def run(ref: str, root: Path, forge: Forge, timeout: float, wait_for_result: boo
         return Result(UNKNOWN, ["dirty tree: CI never saw these changes"])
     sha = git(root, "rev-parse", ref)
     if wait_for_result:
-        return wait(lambda: check(forge, sha, timeout))
+        with hold(root, sha):
+            return wait(lambda: check(forge, sha, timeout))
     return check(forge, sha, timeout)
 
 

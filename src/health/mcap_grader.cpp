@@ -9,7 +9,6 @@
 #include <numbers>
 #include <set>
 #include <string_view>
-#include <vector>
 
 namespace auto_battlebot {
 namespace {
@@ -61,11 +60,6 @@ std::optional<double> fresh(const std::optional<Sample> &sample, double now) {
     return sample->value;
 }
 
-struct CameraSilence {
-    double from_s;
-    double to_s;
-};
-
 class Replay {
    public:
     Replay(const PerformanceMonitorConfiguration &config, McapGrade &grade)
@@ -110,15 +104,11 @@ class Replay {
         advance_to(t);
         if (topic == kFrameMeta || (topic == kVideo && !has_frame_meta_)) {
             monitor_.add_link_events(MonitorLink::CAMERA_FRAMES, t);
-            if (last_camera_t_ && t - *last_camera_t_ > config_.camera_frames_max_age_s) {
-                camera_silences_.push_back({.from_s = *last_camera_t_, .to_s = t});
-            }
-            last_camera_t_ = t;
         } else if (topic == kDetections) {
             if (!has_system_) initialized_ = true;
             monitor_.add_link_events(MonitorLink::PERCEPTION, t);
         } else if (topic == kSystem) {
-            handle_system(t, parse(payload));
+            handle_system(parse(payload));
         } else if (topic == kTracks) {
             monitor_.add_link_events(MonitorLink::FILTER, t);
             handle_tracks(t, parse(payload));
@@ -178,12 +168,6 @@ class Replay {
         }
         int shutdown_tail = 0;
         for (PerformanceWarning &warning : warnings) {
-            if (const CameraSilence *silence = field_init_silence(warning, t_end)) {
-                grade_.notes.push_back(fmt::format(
-                    "camera_frames silent {:.2f} s at {:.1f} s while the field initialized",
-                    silence->to_s - silence->from_s, silence->from_s));
-                continue;
-            }
             if (warning.start_s > t_end - kShutdownTailS) {
                 ++shutdown_tail;
                 continue;
@@ -213,7 +197,7 @@ class Replay {
         if (!has_system_ && (recorded_[MonitorLink::ESPNOW] || recorded_[MonitorLink::IMU])) {
             grade_.notes.push_back("no /status/system: ESP-NOW and IMU links not judged");
         }
-        grade_.notes.push_back("relay publish is not recorded: its link did not run");
+        grade_.notes.push_back("relay_publish link not judged: relay sends are not recorded");
     }
 
    private:
@@ -228,24 +212,6 @@ class Replay {
             if (!subsection.is_object() || boolean(subsection, "held", false)) continue;
             f(name, subsection);
         }
-    }
-
-    const CameraSilence *field_init_silence(const PerformanceWarning &warning, double t_end) const {
-        if (warning.check != PerformanceCheck::CAMERA_FRAMES_LINK) return nullptr;
-        const double slack = config_.evaluate_period_s;
-        const double end = warning.end_s.value_or(t_end);
-        for (const CameraSilence &silence : camera_silences_) {
-            const bool flags_this_silence = warning.start_s >= silence.from_s &&
-                                            warning.start_s <= silence.to_s + slack &&
-                                            end >= silence.from_s;
-            if (!flags_this_silence) continue;
-            if (silence.to_s - silence.from_s > config_.field_init_max_silence_s) return nullptr;
-            for (const double done_s : field_init_done_s_) {
-                if (done_s >= silence.from_s && done_s <= silence.to_s + slack) return &silence;
-            }
-            return nullptr;
-        }
-        return nullptr;
     }
 
     void advance_to(double t) {
@@ -275,11 +241,9 @@ class Replay {
         expect(MonitorLink::CRSF_TELEMETRY, saw_switch_ && switch_on_, t);
     }
 
-    void handle_system(double t, const json &message) {
+    void handle_system(const json &message) {
         if (!message.is_object()) return;
-        const bool was_initialized = initialized_;
         initialized_ = boolean(message, "initialized", initialized_);
-        if (!was_initialized && initialized_) field_init_done_s_.push_back(t);
         autonomy_enabled_ = boolean(message, "autonomy_enabled", autonomy_enabled_);
         const auto it = message.find("autonomy_switch_on");
         if (it != message.end() && it->is_boolean()) {
@@ -325,7 +289,7 @@ class Replay {
         const auto field_x = number(message, "field_x");
         const auto field_y = number(message, "field_y");
         if (field_x && field_y && *field_x > 0.0 && *field_y > 0.0) {
-            tick.field = FieldBox{.half_x = 0.5 * *field_x, .half_y = 0.5 * *field_y};
+            tick.field = Size{.x = *field_x, .y = *field_y};
         }
         tick.opponent_expected = true;
         std::map<std::string, Pose2D> positions;
@@ -380,9 +344,6 @@ class Replay {
     bool saw_tracks_ = false;
     bool saw_policy_ = false;
     std::map<std::string, double> sigma_by_track_;
-    std::optional<double> last_camera_t_;
-    std::vector<CameraSilence> camera_silences_;
-    std::vector<double> field_init_done_s_;
     std::map<std::string, Pose2D> last_positions_;
     double last_tracks_t_ = 0.0;
     double imu_sum_ = 0.0;

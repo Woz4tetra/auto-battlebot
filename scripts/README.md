@@ -36,6 +36,7 @@ here so they read as tools rather than as dead files.
 | `activate_python.sh` | `source` it to activate `venv/`. |
 | `setup_simulation.sh` | Install the simulation dependencies. |
 | `setup_claude_code.sh` | Only for headless or CI setups. Interactive use needs nothing: `.claude/settings.json` already declares the plugin and the wording hook. |
+| `setup_git_remotes.sh` | Point `origin` at Forgejo, keep `github` fetch-only, add the `forgejo` SSH host and branch prefix (`docs/setup/git_remotes.md`). |
 | `deploy_to_jetson.sh` | Push a build to the robot. Honors `.deployignore`. |
 | `jetson_ssh.sh` | Sourced by `deploy_to_jetson.sh`, `download_recordings.sh` and `firmware/mr_stabs_mk2/scripts/ota`: parses `[user@]host` and resolves the ssh key and user. |
 | `sync_models.py` | Sync model and engine files. |

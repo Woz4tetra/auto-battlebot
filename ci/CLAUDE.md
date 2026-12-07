@@ -32,40 +32,68 @@ Topology diagram: `docs/diagrams/forgejo_ci_topology.svg`.
 
 ## Remotes and PRs
 
+Set up a dev machine's remotes, `forgejo` SSH host and branch prefix with
+`scripts/setup_git_remotes.sh --prefix <name> --identity <key>` (`docs/setup/git_remotes.md`).
+
 ```bash
 git remote -v   # origin = forgejo:beb/auto-battlebot.git (fetch, push); github = fetch only, push DISABLED
-python -m auto_battlebot.ci.forge branch new <slug> --problem "<sentence>" --criterion "<check>"  # issue + branch <prefix>/<issue>-<slug> off origin/main
-python -m auto_battlebot.ci.forge branch new <slug> --problem ... --criterion ... -w .claude/worktrees/<name>  # same, in a new worktree
-python -m auto_battlebot.ci.forge branch new --field <slug> --problem ... --criterion ...  # Forgejo down: field/<slug>, no issue, no fetch
-python -m auto_battlebot.ci.forge branch promote [field/<slug>]  # open the stored issue, rename to <prefix>/<issue>-<slug>
-python -m auto_battlebot.ci.forge branch push-github  # push the current field/ branch to GitHub by URL
-python -m auto_battlebot.ci.forge pr create          # PR from the current branch into main, Closes #<issue>
-python -m auto_battlebot.ci.forge pr view --comments # current branch's PR, with review comments
-python -m auto_battlebot.ci.forge pr edit [N] -t <title> -b <body> | -F <file>  # change a PR's title or body, default: current branch's PR
-python -m auto_battlebot.ci.forge pr list
-python -m auto_battlebot.ci.forge issue list [-s open|closed|all] [-l <label>] [-S <words>]  # issues only, no PRs
-python -m auto_battlebot.ci.forge issue view N --comments
-python -m auto_battlebot.ci.forge issue create -t <title> -b <body> | -F <file>  # issue with no branch
-python -m auto_battlebot.ci.forge issue edit N -t <title> -b <body> | -F <file>
-python -m auto_battlebot.ci.forge issue close N [-c <comment>]  # also reopen
-python -m auto_battlebot.ci.forge issue comment N "<body>" | -F <file>  # prefixed 'Claude: '
-python -m auto_battlebot.ci.forge run list
-python -m auto_battlebot.ci.forge run view [N|URL] --log-failed
+scripts/forge branch new <slug> --problem "<sentence>" --criterion "<check>"  # issue + branch <prefix>/<issue>-<slug> off origin/main
+scripts/forge branch new <slug> --problem ... --criterion ... -w .claude/worktrees/<name>  # same, in a new worktree
+scripts/forge branch new <slug> --issue N [-w .claude/worktrees/<name>]  # branch <prefix>/N-<slug> for open issue N, no new issue
+scripts/forge branch new --field <slug> --problem ... --criterion ...  # Forgejo down: field/<slug>, no issue, no fetch
+scripts/forge branch promote [field/<slug>]  # open the stored issue, rename to <prefix>/<issue>-<slug>
+scripts/forge branch push-github  # push the current field/ branch to GitHub by URL
+scripts/forge branch prune [--yes]  # list, or remove, local branches and worktrees of merged PRs
+scripts/forge pr create [-t <title>] [-b <body>]  # PR from the current branch into main, Closes #<issue>; no -F, use -b "$(cat <file>)"
+scripts/forge pr view --comments # current branch's PR, with review comments
+scripts/forge pr edit [N] -t <title> -b <body> | -F <file>  # change a PR's title or body, default: current branch's PR
+scripts/forge pr list
+scripts/forge issue list [-s open|closed|all] [-l <label>] [-S <words>]  # issues only, no PRs
+scripts/forge issue view N --comments
+scripts/forge issue create -t <title> -b <body> | -F <file>  # issue with no branch
+scripts/forge issue edit N -t <title> -b <body> | -F <file>
+scripts/forge issue close N [-c <comment>]  # also reopen
+scripts/forge issue comment N "<body>" | -F <file>  # prefixed 'Claude: '
+scripts/forge run list
+scripts/forge run view [N|URL] --log-failed
 python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure, 2 pending, 3 unknown or dirty, 4 unreachable
 ```
 
+- `scripts/forge` runs `python -m auto_battlebot.ci.forge` with the checkout's `venv/bin/python`
+  (else `python3`) and the checkout's root first on `PYTHONPATH`, so a worktree runs its own
+  copy, from any directory, with no venv sourced.
 - `forge` and `status` read `~/.config/auto-battlebot/forgejo.toml` (`url`, `repo`, and the
   optional `branch_prefix`, e.g. `"benw"`) and `~/.config/auto-battlebot/forgejo_token` (a
   `write:repository` and `write:issue` token).
 - `branch new` writes the issue body as `## Problem` and an `## Acceptance criteria` checklist.
-  Both flags are required; `--criterion` repeats.
+  Both flags are required unless `--issue N` is given, which takes neither; `--criterion` repeats.
+- `branch new --issue N` reads issue N and refuses a closed or missing one. It does not combine
+  with `--field`.
 - `branch new` always starts from `origin/main` and has no base option.
+- `status --wait` holds a shared `flock` on `<git-dir>/ci-wait.lock` and writes
+  `<git-dir>/ci-wait/<sha>.<id>` while it polls. `auto_battlebot.ci.wait_guard` (PreToolUse) probes
+  the lock with a non-blocking exclusive `flock` and refuses Write, Edit, MultiEdit, NotebookEdit,
+  and git commit, push, pull, rebase, reset, merge, cherry-pick, revert, am, stash, restore,
+  switch, and checkout in that worktree. It finds the worktree from `file_path` or from the Bash
+  `cwd` plus a leading `cd` or `git -C`. The kernel drops the lock when the wait exits or dies, so
+  a stale file blocks nothing. Other worktrees and edits outside a repository are not affected.
+  Shell writes (`sed -i`, `>`) are not parsed.
+- `-F <file>` exists only on `pr edit`, `issue create`, `issue edit` and `issue comment`. `pr create`
+  and `pr reply` reject it with `unrecognized arguments` and post nothing; pass a body file as
+  `-b "$(cat <file>)"`. Check the URL `pr create` prints before moving on.
 - `issue comment` and `issue close -c` prefix the body with `Claude: `, as `pr reply` does,
   because the token posts as the user. `issue create` and `issue edit` do not.
 - `branch new --field` stores the issue body in `branch.<name>.description`; `promote` reads it
   back, or takes `--problem` and `--criterion` instead. `push-github` pushes by the `github`
   fetch URL because the remote's push URL is `DISABLED`. A GitHub-only `field/` branch is never
   touched by `github-sync`, which deletes only branches it pushed itself.
+- `branch prune` runs `git fetch --prune origin`, then matches local branches to merged PRs by
+  the head label (Forgejo rewrites `head.ref` to `refs/pull/N/head` once it deletes the branch).
+  It skips a branch with an open PR, a tip that is not the PR head or behind it, the main
+  checkout's branch, the current worktree, a locked worktree, and a worktree with uncommitted or
+  untracked changes. Without `--yes` it only prints `branch PR worktree action` rows. With
+  `--yes` it runs `git worktree remove` (never `--force`) and `git branch -D`. `--pages` (default
+  10) caps the closed-PR pages of 50 it reads.
 - Forgejo counts as unreachable on a connection error, a timeout, an HTTP 502, 503 or 504, or a
   failed `git fetch origin main`.
 - `branch new` takes the branch number from the issue Forgejo creates, so two machines or agents
@@ -81,7 +109,7 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
 | File | Trigger | Jobs |
 | --- | --- | --- |
 | `.forgejo/workflows/push.yml` | every branch push | `verify jetson`: `--fast --target jetson`; `verify x86`: `--fast --target x86` |
-| `.forgejo/workflows/nightly.yml` | 03:00 America/New_York, `workflow_dispatch` | `verify jetson`: `--nightly --playback --target jetson`; `verify x86`: `--nightly --target x86` |
+| `.forgejo/workflows/nightly.yml` | 03:00 America/New_York, `workflow_dispatch` | `verify jetson`: `--nightly --playback --target jetson`; `verify x86`: `--nightly --target x86`; `report` on x86 when either fails |
 | `.forgejo/workflows/compare.yml` | `workflow_dispatch` with `pr` | `compare PR <n>` on the Jetson: lockstep clips at the PR's merge base and head, one PR comment, both documents to the metrics app |
 | `.forgejo/workflows/verify.yml` | `workflow_call` | checkout, `ci/link_data.sh`, on the Jetson `ci_clips check` and `ci/build_engines.sh`, then one `scripts/verify <args> --stream --group <name>` step per group, gated on `runs-on` and `--nightly` |
 
@@ -94,6 +122,11 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
   it pass or fail. A separate job would queue behind push jobs on the one-slot Jetson runner.
   `workflow_dispatch` always runs. Forgejo runs `schedule` only from the default branch, so a
   nightly change takes effect after it merges.
+- A failed nightly opens a Forgejo issue. The `report` job (`needs` both verify callers, `if:
+  failure()`) runs `python3 -m auto_battlebot.ci.nightly_issue` with `github.token`. It names each
+  failed job and its failed steps, leaving out the runner's `Set up job` and `Complete job`, in the
+  title `Nightly failed: <job> / <steps>; ...`. An open issue with that exact title gets a comment
+  instead of a second issue. `--dry-run --run-id <id>` prints what a past run would post.
 - `compare.yml` checks out the dispatched `main` for the harness and adds worktrees
   `sides/base` (merge base) and `sides/head` (`refs/pull/<n>/head`). Each side gets this
   checkout's `ci/link_data.sh --data-only` and `ci/build_engines.sh --root sides/<side>`, and a
@@ -123,19 +156,21 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
 
 | Suite | push, `jetson` | push, `x86` | nightly, `jetson` | nightly, `x86` |
 | --- | --- | --- | --- | --- |
-| gtest, debug build in `build-test/` | yes | | yes | |
+| gtest, debug build in `build-test/` | yes | | yes | yes |
 | pytest | `-m "jetson and not slow and not gpu"` | `-m "not slow and not gpu"` | `-m jetson` | all, or `-m "not gpu"` while the GPU is busy |
 | pytest `training/synthetic` (Python 3.11) | | yes | | yes |
 | firmware native (`pio test -e native`) | | yes | | yes |
 | web check and vitest | | yes | | yes |
-| lint (`scripts/lint --dry-run --strict` plus) | `--only=protocol`, after the gtest build | `--skip=protocol --quick` | `--only=protocol`, after the gtest build | `--skip=protocol --skip=clang-tidy` |
+| lint (`scripts/lint --dry-run --strict` plus) | `--only=protocol`, after the gtest build | `--skip=protocol --skip=clang-tidy --skip=mypy` | `--only=protocol`, after the gtest build | `--skip=protocol --skip=clang-tidy` |
+| clang-tidy step (`--only=clang-tidy --tidy-build=build-test`) | `--tidy-changed`, after the gtest build | `--tidy-changed`, on a configure-only `build-test/` | all of `src/`, after the gtest build | all of `src/`, on a configure-only `build-test/` |
 | playback lockstep (`--playback`) | | | against the past nightlies | |
 | playback real time | | | yes | |
 | metrics report and post | | | yes | |
 | release build of every target in `build/` | | | yes | |
 | gtest under ASan in `build-asan/` | | | yes | |
 
-- Suites per target: `suites.TARGET_SUITES`. The Jetson runs its groups one after another (16 GB);
+- Suites per target: `suites.target_suites`, which adds `NIGHTLY_TARGET_SUITES` (gtest on x86) to
+  `TARGET_SUITES` with `--nightly`. The Jetson runs its groups one after another (16 GB);
   megamind runs them in parallel.
 - `jetson` marker: also run on the Jetson; megamind runs those tests too. `gpu` marker: needs a
   CUDA device beyond a smoke check, push skips it. The GPU check is

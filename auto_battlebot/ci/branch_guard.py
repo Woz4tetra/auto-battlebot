@@ -45,7 +45,7 @@ BRANCH_QUERY_FLAGS = {
 }
 BRANCH_RENAME_FLAGS = {"-m", "-M", "--move", "-c", "-C", "--copy"}
 MESSAGE = (
-    "Blocked: start branches with `python -m auto_battlebot.ci.forge branch new <slug> "
+    "Blocked: start branches with `scripts/forge branch new <slug> "
     '--problem "<sentence>" --criterion "<check>" [-w .claude/worktrees/<name>]`. '
     "It opens the Forgejo issue and numbers the branch. That covers experiment branches too. "
     f"If Forgejo is down, add --field; only {FIELD_PREFIX} branches may be made with plain git. "
@@ -67,8 +67,8 @@ def segments(command: str) -> list[list[str]]:
     return [s for s in out if s]
 
 
-def git_args(words: Sequence[str]) -> list[str] | None:
-    """The words after `git` and its global options, or None when this is not a git call."""
+def git_invocation(words: Sequence[str]) -> tuple[list[str], list[str]] | None:
+    """A git call's global options and the words after them, or None when this is not one."""
     i = 0
     while i < len(words) and (words[i] in WRAPPERS or re.fullmatch(r"\w+=.*", words[i])):
         i += 1
@@ -77,9 +77,16 @@ def git_args(words: Sequence[str]) -> list[str] | None:
     if i >= len(words) or words[i].rsplit("/", 1)[-1] != "git":
         return None
     i += 1
+    start = i
     while i < len(words) and words[i].startswith("-"):
         i += 2 if words[i] in GIT_VALUE_OPTIONS else 1
-    return list(words[i:])
+    return list(words[start:i]), list(words[i:])
+
+
+def git_args(words: Sequence[str]) -> list[str] | None:
+    """The words after `git` and its global options, or None when this is not a git call."""
+    invocation = git_invocation(words)
+    return None if invocation is None else invocation[1]
 
 
 def option_value(args: Sequence[str], short: set[str], long: set[str]) -> list[str]:

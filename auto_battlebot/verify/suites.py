@@ -38,6 +38,7 @@ TARGETS = ("jetson", "x86")
 GROUPS = (
     "lint",
     "gtest",
+    "clang-tidy",
     "pytest",
     "synthetic",
     "firmware",
@@ -52,10 +53,18 @@ TARGET_SUITES = {
     "jetson": ("gtest", "pytest"),
     "x86": ("pytest", "synthetic", "firmware", "web"),
 }
+NIGHTLY_TARGET_SUITES = {"jetson": (), "x86": ("gtest",)}
+
+
 FIRMWARE_DIR = "firmware/mr_stabs_mk2"
 DEFAULT_JOBS = 6
 MEMORY_CAP = "16G"
 FAILURE_TAIL_LINES = 40
+
+
+def target_suites(target: str, nightly: bool) -> tuple[str, ...]:
+    """Suites a CI target runs: its push suites, plus its nightly-only ones with --nightly."""
+    return TARGET_SUITES[target] + (NIGHTLY_TARGET_SUITES[target] if nightly else ())
 
 
 @dataclass
@@ -134,6 +143,26 @@ def make_step(name: str, build: Path, target: str, root: Path) -> Step:
     return Step(name, command, root)
 
 
+def debug_configure_steps(
+    root: Path, build: Path, label: str, extra_cmake: tuple[str, ...] = ()
+) -> list[Step]:
+    """Configure `build` as the Debug test build, or nothing when it already has a Makefile."""
+    if (build / "Makefile").exists():
+        return []
+    command = [
+        "cmake",
+        "-S",
+        str(root),
+        "-B",
+        str(build),
+        "-DCMAKE_BUILD_TYPE=Debug",
+        "-DBUILD_TESTING=ON",
+        "-DBUILD_DEBUG=ON",
+        *extra_cmake,
+    ]
+    return [Step(f"{label} configure", command, root)]
+
+
 def gtest_group(
     root: Path,
     selection: Selection,
@@ -143,27 +172,9 @@ def gtest_group(
     extra_cmake: tuple[str, ...] = (),
     run_env: dict[str, str] | None = None,
 ) -> Group:
-    """Configure if needed, build and run gtest; optionally check protocol.ts against the build."""
+    """Configure if needed, build and run gtest; optionally lint protocol.ts on it."""
     build = root / build_dir
-    steps = []
-    if not (build / "Makefile").exists():
-        steps.append(
-            Step(
-                f"{label} configure",
-                [
-                    "cmake",
-                    "-S",
-                    str(root),
-                    "-B",
-                    str(build),
-                    "-DCMAKE_BUILD_TYPE=Debug",
-                    "-DBUILD_TESTING=ON",
-                    "-DBUILD_DEBUG=ON",
-                    *extra_cmake,
-                ],
-                root,
-            )
-        )
+    steps = debug_configure_steps(root, build, label, extra_cmake)
     steps.append(make_step(f"{label} build", build, GTEST_TARGET, root))
     command = [str(build / GTEST_TARGET), "--gtest_brief=1"]
     scope = selection.scopes["gtest"]
@@ -188,6 +199,21 @@ def gtest_group(
             )
         )
     return Group(label, steps)
+
+
+def tidy_group(root: Path, nightly: bool) -> Group:
+    """CI clang-tidy on build-test/, configured if needed: changed sources on push, all nightly."""
+    build = root / GTEST_BUILD_DIR
+    command = [
+        str(root / "scripts" / "lint"),
+        "--dry-run",
+        "--strict",
+        "--only=clang-tidy",
+        f"--tidy-build={build}",
+        *([] if nightly else ["--tidy-changed"]),
+    ]
+    steps = [*debug_configure_steps(root, build, "tidy"), Step("lint clang-tidy", command, root)]
+    return Group("clang-tidy", steps)
 
 
 def asan_group(root: Path, selection: Selection) -> Group:
@@ -325,15 +351,15 @@ def playback_group(root: Path, tier: str, nightly: bool = False) -> Group:
     return Group(f"playback {tier}", steps)
 
 
-def lint_step(root: Path, target: str | None = None, nightly: bool = False) -> Step | None:
-    """Lint before the suites: apply locally, check-only in CI, none on the Jetson."""
+def lint_steps(root: Path, target: str | None = None, nightly: bool = False) -> list[Step]:
+    """Lint before the suites: apply locally, check-only on x86, none on the Jetson."""
     lint = str(root / "scripts" / "lint")
     if target is None:
-        return Step("lint --quick", [lint, "--quick"], root)
+        return [Step("lint --quick", [lint, "--quick"], root)]
     if target == "jetson":
-        return None
-    depth = ["--skip=clang-tidy"] if nightly else ["--quick"]
-    return Step("lint", [lint, "--dry-run", "--strict", "--skip=protocol", *depth], root)
+        return []
+    skips = ["--skip=protocol", "--skip=clang-tidy", *([] if nightly else ["--skip=mypy"])]
+    return [Step("lint", [lint, "--dry-run", "--strict", *skips], root)]
 
 
 def gpu_idle() -> bool:
@@ -361,6 +387,9 @@ def plan(
     if target == "jetson" and pytest_targets(root, selection, target) == []:
         selection.scopes["pytest"].run = False
     groups = [builders[name]() for name, scope in selection.scopes.items() if scope.run]
+    cpp = selection.scopes["gtest"]
+    if target is not None and (cpp.everything or cpp.items):
+        groups.insert(1 if groups and groups[0].name == "gtest" else 0, tidy_group(root, nightly))
     if jetson and nightly:
         groups += [release_group(root), asan_group(root, selection)]
     return groups

@@ -117,11 +117,10 @@ def verify(
     if only:
         selection = restrict(selection, only)
     if target is not None:
-        selection = restrict(selection, suites.TARGET_SUITES[target])
+        selection = restrict(selection, suites.target_suites(target, nightly))
     if not suites_too:
         selection = restrict(selection, [])
-    lint = suites.lint_step(root, target, nightly) if fast or nightly else None
-    before = [lint] if lint else []
+    before = suites.lint_steps(root, target, nightly) if fast or nightly else []
     gpu_ok = True
     if nightly and target == "x86":
         gpu_ok = suites.gpu_idle()
@@ -221,7 +220,7 @@ def print_selection(
     if args.suite:
         selection = restrict(selection, args.suite)
     if args.target:
-        selection = restrict(selection, suites.TARGET_SUITES[args.target])
+        selection = restrict(selection, suites.target_suites(args.target, args.nightly))
     if not suites_too:
         selection = restrict(selection, [])
     tiers = playback + nightly_tiers(args.target, args.nightly)
