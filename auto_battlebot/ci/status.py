@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import time
@@ -77,6 +78,18 @@ def load_forge(config: Path = CONFIG_FILE, token_file: Path = TOKEN_FILE) -> For
     token = token_file.read_text().strip() if token_file.exists() else None
     prefix = str(data.get("branch_prefix", "")).strip("/")
     return Forge(str(data["url"]).rstrip("/"), str(data["repo"]), token, prefix)
+
+
+def forge_from_env() -> Forge:
+    """The forge a workflow runs against, else the one in forgejo.toml."""
+    server, repo, token = (
+        os.environ.get("GITHUB_SERVER_URL"),
+        os.environ.get("GITHUB_REPOSITORY"),
+        os.environ.get("FORGEJO_TOKEN"),
+    )
+    if server and repo and token:
+        return Forge(server.rstrip("/"), repo, token)
+    return load_forge()
 
 
 def git(root: Path, *args: str) -> str:

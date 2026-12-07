@@ -109,7 +109,7 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
 | File | Trigger | Jobs |
 | --- | --- | --- |
 | `.forgejo/workflows/push.yml` | every branch push | `verify jetson`: `--fast --target jetson`; `verify x86`: `--fast --target x86` |
-| `.forgejo/workflows/nightly.yml` | 03:00 America/New_York, `workflow_dispatch` | `verify jetson`: `--nightly --playback --target jetson`; `verify x86`: `--nightly --target x86` |
+| `.forgejo/workflows/nightly.yml` | 03:00 America/New_York, `workflow_dispatch` | `verify jetson`: `--nightly --playback --target jetson`; `verify x86`: `--nightly --target x86`; `report` on x86 when either fails |
 | `.forgejo/workflows/compare.yml` | `workflow_dispatch` with `pr` | `compare PR <n>` on the Jetson: lockstep clips at the PR's merge base and head, one PR comment, both documents to the metrics app |
 | `.forgejo/workflows/verify.yml` | `workflow_call` | checkout, `ci/link_data.sh`, on the Jetson `ci_clips check` and `ci/build_engines.sh`, then one `scripts/verify <args> --stream --group <name>` step per group, gated on `runs-on` and `--nightly` |
 
@@ -122,6 +122,11 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
   it pass or fail. A separate job would queue behind push jobs on the one-slot Jetson runner.
   `workflow_dispatch` always runs. Forgejo runs `schedule` only from the default branch, so a
   nightly change takes effect after it merges.
+- A failed nightly opens a Forgejo issue. The `report` job (`needs` both verify callers, `if:
+  failure()`) runs `python3 -m auto_battlebot.ci.nightly_issue` with `github.token`. It names each
+  failed job and its failed steps, leaving out the runner's `Set up job` and `Complete job`, in the
+  title `Nightly failed: <job> / <steps>; ...`. An open issue with that exact title gets a comment
+  instead of a second issue. `--dry-run --run-id <id>` prints what a past run would post.
 - `compare.yml` checks out the dispatched `main` for the harness and adds worktrees
   `sides/base` (merge base) and `sides/head` (`refs/pull/<n>/head`). Each side gets this
   checkout's `ci/link_data.sh --data-only` and `ci/build_engines.sh --root sides/<side>`, and a

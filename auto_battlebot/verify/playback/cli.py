@@ -6,6 +6,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from auto_battlebot.ci.status import forge_from_env
 from auto_battlebot.paths import REPO_ROOT
 from auto_battlebot.verify.playback import compare_comment, metrics_report
 from auto_battlebot.verify.playback.check import check
@@ -105,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
         return report(args)
     if args.action == "comment":
         base, head = (metrics_report.Report.read(path) for path in (args.base, args.head))
-        forge = compare_comment.forge_from_env()
+        forge = forge_from_env()
         print(f"commented on PR {args.pr}: {compare_comment.post(args.pr, base, head, forge)}")
         return 0
     if args.action == "post":
