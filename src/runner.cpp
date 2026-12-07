@@ -71,6 +71,17 @@ void Runner::quit_from_signal_handler() {
 }
 
 void Runner::publish_system_status(bool camera_ok, double loop_rate_hz) {
+    remote::SystemStatusMessage message = status_without_camera(camera_ok, loop_rate_hz);
+    message.camera_recording = camera_->is_recording_enabled();
+    send_system_status(message);
+    publish_camera_settings(false);
+}
+
+void Runner::publish_status_while_camera_opens() {
+    send_system_status(status_without_camera(false, 0.0));
+}
+
+remote::SystemStatusMessage Runner::status_without_camera(bool camera_ok, double loop_rate_hz) {
     const TransmitterStatus transmitter = control_loop_->transmitter_status();
     remote::SystemStatusMessage message;
     message.camera_ok = camera_ok;
@@ -80,7 +91,6 @@ void Runner::publish_system_status(bool camera_ok, double loop_rate_hz) {
     message.initialized = initialized_;
     message.selected_opponent_count = runtime_opponent_count_;
     message.autonomy_enabled = autonomy_enabled_;
-    message.camera_recording = camera_->is_recording_enabled();
     message.mcap_recording = mcap_recorder_ ? mcap_recorder_->is_enabled() : true;
     if (health_logger_) {
         message.jetson_temperature_c = health_logger_->soc_temperature_c();
@@ -93,12 +103,15 @@ void Runner::publish_system_status(bool camera_ok, double loop_rate_hz) {
     if (mcap_recorder_) message.mcap_file_s = mcap_recorder_->file_age_s();
     message.behavior_mode = behavior_mode_;
     message.auto_tracking = auto_tracking_;
+    return message;
+}
+
+void Runner::send_system_status(const remote::SystemStatusMessage &message) {
     last_status_ = message;
     if (!remote_.status) return;
     remote_.status->publish(message);
     remote_.status->publish(remote_.app_info);
     remote_.status->publish(remote_.resolved_config);
-    publish_camera_settings(false);
 }
 
 double Runner::uptime_s() const {
@@ -468,9 +481,7 @@ bool Runner::recover_camera_after_failure() {
     };
     while (is_running()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        const CameraOpen open = open_camera_serving_commands();
-        if (open == CameraOpen::OPENED) break;
-        if (open == CameraOpen::STOPPED) return false;
+        if (open_camera_publishing_status()) break;
 
         bool unused_reinit = false;
         handle_commands(unused_reinit);
@@ -484,28 +495,15 @@ bool Runner::recover_camera_after_failure() {
     return true;
 }
 
-Runner::CameraOpen Runner::open_camera_serving_commands() {
+bool Runner::open_camera_publishing_status() {
     std::future<bool> pending = std::async(std::launch::async, [this] {
         std::lock_guard<std::mutex> lock(recording_mutex_);
         return camera_->initialize();
     });
-    bool stopping = false;
     while (pending.wait_for(std::chrono::milliseconds(100)) != std::future_status::ready) {
-        if (stopping || quit_requested_.load()) continue;
-        publish_system_status(false, 0.0);
-        bool unused_reinit = false;
-        if (!handle_commands(unused_reinit)) {
-            stopping = true;
-            camera_->cancel_initialize();
-        }
+        publish_status_while_camera_opens();
     }
-    const bool opened = pending.get();
-    bool unused_reinit = false;
-    if (!opened && !stopping && !quit_requested_.load() && !handle_commands(unused_reinit)) {
-        stopping = true;
-    }
-    if (stopping || quit_requested_.load()) return CameraOpen::STOPPED;
-    return opened ? CameraOpen::OPENED : CameraOpen::FAILED;
+    return pending.get();
 }
 
 bool Runner::handle_uninitialized_tick(const CameraData &camera_data, double loop_rate_hz) {
@@ -515,12 +513,7 @@ bool Runner::handle_uninitialized_tick(const CameraData &camera_data, double loo
 }
 
 void Runner::initialize() {
-    const CameraOpen camera_open = open_camera_serving_commands();
-    if (camera_open == CameraOpen::STOPPED) {
-        stopped_during_initialize_ = true;
-        return;
-    }
-    if (camera_open == CameraOpen::FAILED) {
+    if (!open_camera_publishing_status()) {
         spdlog::error("Failed to initialize camera");
     }
     if (!field_model_->initialize()) {
@@ -639,10 +632,6 @@ bool Runner::tick() {
     if (quit_requested_.load()) {
         spdlog::warn("Quit requested via signal; shutting down runner.");
         stop_recordings_for_shutdown();
-        return false;
-    }
-    if (stopped_during_initialize_) {
-        spdlog::warn("Stop requested while the camera opened; shutting down runner.");
         return false;
     }
 
