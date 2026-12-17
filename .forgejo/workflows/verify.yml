@@ -8,7 +8,7 @@ on:
       args:
         type: string
         required: true
-      jetson-data:
+      playback-data:
         type: boolean
         default: false
 jobs:
@@ -33,10 +33,10 @@ jobs:
         id: link
         run: ci/link_data.sh
       - name: check clips
-        if: ${{ inputs.jetson-data }}
+        if: ${{ inputs.playback-data }}
         run: venv/bin/python -m auto_battlebot.verify.ci_clips check
       - name: build engines
-        if: ${{ inputs.jetson-data }}
+        if: ${{ inputs.playback-data }}
         run: ci/build_engines.sh
       - name: lint
         if: ${{ !cancelled() && steps.link.outcome == 'success' && inputs.runs-on == 'x86' }}
