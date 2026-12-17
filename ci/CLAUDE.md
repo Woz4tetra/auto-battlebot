@@ -167,7 +167,9 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
 | playback real time | | | yes | |
 | metrics report and post | | | yes | |
 | release build of every target in `build/` | | | yes | |
-| gtest under ASan in `build-asan/` | | | yes | |
+| gtest under ASan in `build-asan/` | | | yes | yes |
+| gtest under TSan in `build-tsan/` | | | | yes |
+| `pio run` of every firmware env but `native` | | | | yes |
 
 - Suites per target: `suites.target_suites`, which adds `NIGHTLY_TARGET_SUITES` (gtest on x86) to
   `TARGET_SUITES` with `--nightly`. The Jetson runs its groups one after another (16 GB);

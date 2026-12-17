@@ -293,3 +293,59 @@ def test_playback_data_gates_the_clip_check_and_engine_build() -> None:
     }
     assert gated["check clips"] == "${{ inputs.playback-data }}"
     assert gated["build engines"] == "${{ inputs.playback-data }}"
+
+
+def test_x86_nightly_adds_asan_tsan_and_firmware_builds(tmp_path: Path) -> None:
+    nightly = cli.restrict(everything(), suites.target_suites("x86", nightly=True))
+    planned = names(suites.plan(tmp_path, nightly, target="x86", nightly=True))
+    assert planned[-3:] == ["gtest asan", "gtest tsan", "firmware build"]
+    push = cli.restrict(everything(), suites.target_suites("x86", nightly=False))
+    pushed = names(suites.plan(tmp_path, push, target="x86"))
+    assert not {"gtest asan", "gtest tsan", "firmware build"} & set(pushed)
+
+
+def test_tsan_group_builds_build_tsan_and_runs_without_aslr(tmp_path: Path) -> None:
+    tsan = suites.tsan_group(tmp_path, everything())
+    assert "-DAUTO_BATTLEBOT_SANITIZER=thread" in tsan.steps[0].command
+    assert str(tmp_path / "build-tsan") in tsan.steps[0].command
+    run = tsan.steps[-1]
+    assert run.command[:3] == [
+        "setarch",
+        "-R",
+        str(tmp_path / "build-tsan" / "auto_battlebot_test"),
+    ]
+    assert run.env["TSAN_OPTIONS"] == f"suppressions={tmp_path / 'tsan.supp'}"
+
+
+def test_firmware_build_runs_every_device_env_and_skips_native(tmp_path: Path) -> None:
+    write_test(tmp_path, "firmware/b/platformio.ini", "[env]\nx = 1\n[env:native]\n[env:board]\n")
+    write_test(tmp_path, "firmware/a/platformio.ini", "[platformio]\n[env:one]\n[env:two]\n")
+    group = suites.firmware_build_group(tmp_path)
+    assert step_names(group) == ["pio run a one", "pio run a two", "pio run b board"]
+    assert group.steps[2].command[1:] == ["run", "-e", "board"]
+    assert group.steps[2].cwd == tmp_path / "firmware" / "b"
+
+
+def test_firmware_build_covers_every_device_env_in_the_repo() -> None:
+    steps = set(step_names(suites.firmware_build_group(REPO_ROOT)))
+    assert {
+        "pio run mr_stabs_mk2 local",
+        "pio run mr_stabs_mk2 ota",
+        "pio run espnow_dongle qtpy_nopsram",
+        "pio run BlHeli-Passthrough qtpy_esp32s3",
+        "pio run velocity_jig adalogger",
+    } <= steps
+    assert not any(name.endswith(" native") for name in steps)
+
+
+def test_verify_yml_runs_sanitizers_and_firmware_builds_on_the_x86_nightly() -> None:
+    jobs = as_dict(workflow_yaml("verify.yml")["jobs"], "jobs")
+    steps = as_list(as_dict(jobs["verify"], "verify")["steps"], "steps")
+    gated = {
+        str(as_dict(step, "step")["name"]): str(as_dict(step, "step").get("if")) for step in steps
+    }
+    assert "inputs.runs-on" not in gated["gtest asan"]
+    for name in ("gtest asan", "gtest tsan", "firmware build"):
+        assert "contains(inputs.args, '--nightly')" in gated[name]
+    for name in ("gtest tsan", "firmware build"):
+        assert "inputs.runs-on == 'x86'" in gated[name]
