@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import configparser
 import os
 import shutil
 import subprocess
@@ -34,6 +35,7 @@ GTEST_TARGET = "auto_battlebot_test"
 PROTOCOL_DUMP_TARGET = "remote_protocol_dump"
 RELEASE_BUILD_DIR = "build"
 ASAN_BUILD_DIR = "build-asan"
+TSAN_BUILD_DIR = "build-tsan"
 TARGETS = ("jetson", "x86")
 GROUPS = (
     "lint",
@@ -45,6 +47,8 @@ GROUPS = (
     "web",
     "release",
     "gtest-asan",
+    "gtest-tsan",
+    "firmware-build",
     "playback-lockstep",
     "playback-realtime",
 )
@@ -57,6 +61,7 @@ NIGHTLY_TARGET_SUITES = {"jetson": (), "x86": ("gtest",)}
 
 
 FIRMWARE_DIR = "firmware/mr_stabs_mk2"
+FIRMWARE_TEST_ENV = "native"
 DEFAULT_JOBS = 6
 MEMORY_CAP = "16G"
 FAILURE_TAIL_LINES = 40
@@ -171,12 +176,13 @@ def gtest_group(
     label: str = "gtest",
     extra_cmake: tuple[str, ...] = (),
     run_env: dict[str, str] | None = None,
+    run_prefix: tuple[str, ...] = (),
 ) -> Group:
     """Configure if needed, build and run gtest; optionally lint protocol.ts on it."""
     build = root / build_dir
     steps = debug_configure_steps(root, build, label, extra_cmake)
     steps.append(make_step(f"{label} build", build, GTEST_TARGET, root))
-    command = [str(build / GTEST_TARGET), "--gtest_brief=1"]
+    command = [*run_prefix, str(build / GTEST_TARGET), "--gtest_brief=1"]
     scope = selection.scopes["gtest"]
     if not scope.everything:
         command.append(f"--gtest_filter={gtest_filter(scope.items)}")
@@ -227,6 +233,18 @@ def asan_group(root: Path, selection: Selection) -> Group:
             "ASAN_OPTIONS": "protect_shadow_gap=0:replace_intrin=0:alloc_dealloc_mismatch=0",
             "LSAN_OPTIONS": f"suppressions={root / 'lsan.supp'}",
         },
+    )
+
+
+def tsan_group(root: Path, selection: Selection) -> Group:
+    return gtest_group(
+        root,
+        selection,
+        build_dir=TSAN_BUILD_DIR,
+        label="gtest tsan",
+        extra_cmake=("-DAUTO_BATTLEBOT_SANITIZER=thread",),
+        run_env={"TSAN_OPTIONS": f"suppressions={root / 'tsan.supp'}"},
+        run_prefix=("setarch", "-R"),
     )
 
 
@@ -298,8 +316,26 @@ def synthetic_group(root: Path) -> Group:
 
 
 def firmware_group(root: Path) -> Group:
-    command = [pio_bin(root), "test", "-e", "native"]
+    command = [pio_bin(root), "test", "-e", FIRMWARE_TEST_ENV]
     return Group("firmware", [Step("firmware native", command, root / FIRMWARE_DIR)])
+
+
+def firmware_envs(ini: Path) -> list[str]:
+    """Every device env in a platformio.ini, in file order, without the native test env."""
+    parser = configparser.ConfigParser(interpolation=None)
+    parser.read(ini)
+    envs = [section.removeprefix("env:") for section in parser if section.startswith("env:")]
+    return [env for env in envs if env != FIRMWARE_TEST_ENV]
+
+
+def firmware_build_group(root: Path) -> Group:
+    """`pio run` for each device env of each firmware project."""
+    steps = [
+        Step(f"pio run {ini.parent.name} {env}", [pio_bin(root), "run", "-e", env], ini.parent)
+        for ini in sorted((root / "firmware").glob("*/platformio.ini"))
+        for env in firmware_envs(ini)
+    ]
+    return Group("firmware build", steps)
 
 
 def web_group(root: Path) -> Group:
@@ -392,6 +428,12 @@ def plan(
         groups.insert(1 if groups and groups[0].name == "gtest" else 0, tidy_group(root, nightly))
     if jetson and nightly:
         groups += [release_group(root), asan_group(root, selection)]
+    if target == "x86" and nightly:
+        groups += [
+            asan_group(root, selection),
+            tsan_group(root, selection),
+            firmware_build_group(root),
+        ]
     return groups
 
 

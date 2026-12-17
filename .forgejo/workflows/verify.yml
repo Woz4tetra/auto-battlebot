@@ -63,8 +63,14 @@ jobs:
         if: ${{ !cancelled() && steps.link.outcome == 'success' && inputs.runs-on == 'jetson' && contains(inputs.args, '--nightly') }}
         run: scripts/verify ${{ inputs.args }} --stream --group release
       - name: gtest asan
-        if: ${{ !cancelled() && steps.link.outcome == 'success' && inputs.runs-on == 'jetson' && contains(inputs.args, '--nightly') }}
+        if: ${{ !cancelled() && steps.link.outcome == 'success' && contains(inputs.args, '--nightly') }}
         run: scripts/verify ${{ inputs.args }} --stream --group gtest-asan
+      - name: gtest tsan
+        if: ${{ !cancelled() && steps.link.outcome == 'success' && inputs.runs-on == 'x86' && contains(inputs.args, '--nightly') }}
+        run: scripts/verify ${{ inputs.args }} --stream --group gtest-tsan
+      - name: firmware build
+        if: ${{ !cancelled() && steps.link.outcome == 'success' && inputs.runs-on == 'x86' && contains(inputs.args, '--nightly') }}
+        run: scripts/verify ${{ inputs.args }} --stream --group firmware-build
       - name: playback lockstep
         if: ${{ !cancelled() && steps.link.outcome == 'success' && contains(inputs.args, '--playback') }}
         run: scripts/verify ${{ inputs.args }} --stream --group playback-lockstep
