@@ -149,11 +149,6 @@ int run_application(const auto_battlebot::ClassConfiguration& class_config,
         },
         mcap_recorder, clock, std::move(remote));
 
-    runner.initialize();
-
-    std::optional<ScopedSignalQuit> signal_quit;
-    signal_quit.emplace(runner);
-
     if (viz_sink) {
         viz_sink->set_client_message_handler(
             [command_queue](const std::string& topic, const std::byte* data, size_t len) {
@@ -162,6 +157,11 @@ int run_application(const auto_battlebot::ClassConfiguration& class_config,
                 }
             });
     }
+
+    runner.initialize();
+
+    std::optional<ScopedSignalQuit> signal_quit;
+    signal_quit.emplace(runner);
 
     int result = runner.run();
     spdlog::warn("Runner returned with code {}", result);

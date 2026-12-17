@@ -89,6 +89,7 @@ struct ZedOneRgbCameraConfiguration : public RgbdCameraConfiguration {
     double video_stall_timeout_s = 1.0;
     double video_finish_timeout_s = 2.0;
     double capture_thread_join_timeout_s = 3.0;
+    double grab_timeout_s = 2.0;
 
     ZedOneRgbCameraConfiguration() { type = "ZedOneRgbCamera"; }
 
@@ -102,6 +103,7 @@ struct ZedOneRgbCameraConfiguration : public RgbdCameraConfiguration {
         PARSE_FIELD_DOUBLE(video_stall_timeout_s)
         PARSE_FIELD_DOUBLE(video_finish_timeout_s)
         PARSE_FIELD_DOUBLE(capture_thread_join_timeout_s)
+        PARSE_FIELD_DOUBLE(grab_timeout_s)
     )
     // clang-format on
 };
