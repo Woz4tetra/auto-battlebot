@@ -8,7 +8,7 @@ Deploy source files (respecting .gitignore) and the data/models/ directory to a 
 Only changed files are transferred; files absent on the host are deleted on the remote.
 
 Usage:
-  scripts/deploy_to_jetson.sh [[USER@]HOST] [--skip-service-restart -s] [--sync-only -n]
+  scripts/deploy_to_jetson.sh [[USER@]HOST] [--skip-service-restart -s] [--sync-only -n] [--debug]
 
 Configuration (env vars, all optional):
   JETSON_HOST  - hostname or IP of the Jetson (default: jetson)
@@ -30,6 +30,8 @@ Options:
                           Use it for a first deploy too: on a box with no build/ yet the
                           camera profile step is skipped and the box's install script is named
                           (e.g. scripts/install_zed_box.sh or scripts/install_jetson_ci.sh)
+  --debug                 Build Debug (BUILD_DEBUG ON, no tests) in build-debug/ on the box and
+                          install it. The next deploy without --debug installs Release again
 
 Examples:
   scripts/deploy_to_jetson.sh
@@ -37,6 +39,7 @@ Examples:
   scripts/deploy_to_jetson.sh user@auto-battlebot-compute-2.local --sync-only
   scripts/deploy_to_jetson.sh --skip-service-restart
   scripts/deploy_to_jetson.sh --sync-only
+  scripts/deploy_to_jetson.sh user@auto-battlebot-compute-2 --debug
   JETSON_HOST=ubuntu JETSON_USER=ubuntu scripts/deploy_to_jetson.sh
 EOF
 }
@@ -44,11 +47,13 @@ EOF
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
+source "$SCRIPT_DIR/jetson_ssh.sh"
 
 JETSON_HOST="${JETSON_HOST:-jetson}"
 JETSON_PATH="${JETSON_PATH:-~/auto-battlebot}"
 SKIP_SERVICE_RESTART=0
 SYNC_ONLY=0
+BUILD_ARGS=""
 
 for arg in "$@"; do
     case "$arg" in
@@ -57,6 +62,9 @@ for arg in "$@"; do
             ;;
         --sync-only|-n)
             SYNC_ONLY=1
+            ;;
+        --debug)
+            BUILD_ARGS="--debug"
             ;;
         --help|-h)
             usage
@@ -67,38 +75,13 @@ for arg in "$@"; do
             usage
             exit 1
             ;;
-        *@*)
-            JETSON_USER="${arg%%@*}"
-            JETSON_HOST="${arg#*@}"
-            ;;
         *)
-            JETSON_HOST="$arg"
+            set_jetson_target "$arg"
             ;;
     esac
 done
 
-if [ -z "${JETSON_KEY:-}" ] && [ -f "$HOME/.ssh/${JETSON_HOST%%.*}" ]; then
-    JETSON_KEY="$HOME/.ssh/${JETSON_HOST%%.*}"
-fi
-SSH_OPTS=()
-if [ -n "${JETSON_KEY:-}" ]; then
-    SSH_OPTS=(-i "$JETSON_KEY" -o IdentitiesOnly=yes)
-    echo "Using key ${JETSON_KEY}"
-fi
-
-if [ -z "${JETSON_USER:-}" ]; then
-    CANDIDATE_USERS=("$(ssh -G "$JETSON_HOST" 2>/dev/null | awk '$1 == "user" { print $2; exit }')" ben user)
-    JETSON_USER="${CANDIDATE_USERS[0]}"
-    if [ -n "${JETSON_KEY:-}" ]; then
-        for candidate in "${CANDIDATE_USERS[@]}"; do
-            if ssh "${SSH_OPTS[@]}" -o BatchMode=yes -o ConnectTimeout=5 \
-                "${candidate}@${JETSON_HOST}" true 2>/dev/null; then
-                JETSON_USER="$candidate"
-                break
-            fi
-        done
-    fi
-fi
+resolve_jetson_ssh
 SSH_TARGET="${JETSON_USER}@${JETSON_HOST}"
 REMOTE_DEST="${SSH_TARGET}:${JETSON_PATH}"
 RSYNC_SSH="ssh${JETSON_KEY:+ -i '${JETSON_KEY}' -o IdentitiesOnly=yes}"
@@ -287,9 +270,9 @@ remote_build_and_install() {
     echo "Running remote build/install on ${JETSON_HOST}..."
     if [ "$SKIP_SERVICE_RESTART" -eq 1 ]; then
         echo "Skipping service restart as requested."
-        ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "bash -lc 'cd ${JETSON_PATH} && scripts/build_and_install.sh'"
+        ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "bash -lc 'cd ${JETSON_PATH} && scripts/build_and_install.sh ${BUILD_ARGS}'"
     else
-        ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "bash -lc 'cd ${JETSON_PATH} && service/build_and_install_service.sh'"
+        ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "bash -lc 'cd ${JETSON_PATH} && service/build_and_install_service.sh ${BUILD_ARGS}'"
     fi
 }
 remote_build_and_install

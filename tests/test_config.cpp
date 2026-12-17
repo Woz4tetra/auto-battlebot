@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 
@@ -13,6 +14,7 @@
 #include "navigation/config.hpp"
 #include "publisher/config.hpp"
 #include "rgbd_camera/config.hpp"
+#include "rgbd_camera/video_encoder.hpp"
 #include "robot_filter/config.hpp"
 #include "transmitter/config.hpp"
 
@@ -353,6 +355,9 @@ type = "ZedOneRgbCamera"
 camera_resolution = "RES_960x600"
 camera_fps = 120
 video_recording = false
+video_max_queued_frames = 3
+video_stall_timeout_s = 0.25
+video_finish_timeout_s = 4.0
 
 [field_model]
 type = "NoopMaskModel"
@@ -405,6 +410,22 @@ c_drift_bias = 0.0
     EXPECT_FALSE(zed_one_config->video_recording);
     EXPECT_EQ(zed_one_config->video_bitrate_kbps,
               ZedOneRgbCameraConfiguration{}.video_bitrate_kbps);
+    EXPECT_EQ(zed_one_config->video_max_queued_frames, 3);
+    EXPECT_DOUBLE_EQ(zed_one_config->video_stall_timeout_s, 0.25);
+    EXPECT_DOUBLE_EQ(zed_one_config->video_finish_timeout_s, 4.0);
+}
+
+TEST(ZedOneRgbCameraConfigurationDefaults, MatchTheVideoEncoderOptionDefaults) {
+    const ZedOneRgbCameraConfiguration config;
+    const VideoEncoderOptions options;
+    EXPECT_EQ(config.video_max_queued_frames, options.max_queued_frames);
+    EXPECT_EQ(config.video_stall_timeout_s * 1000.0,
+              static_cast<double>(options.stall_timeout.count()));
+    EXPECT_EQ(config.video_finish_timeout_s * 1000.0,
+              static_cast<double>(options.finish_timeout.count()));
+    EXPECT_EQ(options.max_queued_frames, 2);
+    EXPECT_EQ(options.stall_timeout, std::chrono::milliseconds(1000));
+    EXPECT_EQ(options.finish_timeout, std::chrono::seconds(2));
 }
 
 TEST_F(ConfigTest, ZedOneRgbCameraRejectsDepthMode) {

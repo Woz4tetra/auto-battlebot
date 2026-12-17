@@ -276,10 +276,8 @@ Two rules decide which C++ type a message uses:
   `from_msg` pair per type and a round-trip test. That covers `CameraSettings` (camera code and
   the TOML profile store), the `include/enums/` enums, and `DiagnosticsData`.
 
-`include/remote/protocol.hpp` stays the topic table (topic, latch, rate) and its rows name the
-generated types: `StatusTopic<msg::status::System>{"/status/system", Latch::NO, 10.0}`. Its
-`static_assert`s stay. `remote_protocol_dump` shrinks to dumping that table (topic, type name,
-latch, rate) for the web, which takes its types from `protoc-gen-es`.
+The topic table (topic, latch, rate) moves into the `.proto` files as message options
+(decision 12). `include/remote/protocol.hpp` keeps only the list of generated types.
 
 ### 6. Enums
 
@@ -398,6 +396,33 @@ language at once: `protoc` copies them into the generated C++, Python stubs, and
   (Phase 4).
 - `espnow_protocol.h` is not exempt, which is why the retired type IDs are enum entries
   (decision 9).
+
+### 12. The topic table lives in `.proto`, and `remote_protocol_dump` goes
+
+Decided 2026-12-06 on PR #111. Each remote message carries its topic as a custom message option,
+so `protoc` is the only source of topic names, latch, and rate for every language.
+
+- `proto/auto_battlebot/msg/topic.proto` extends `google.protobuf.MessageOptions` with
+  `StatusTopic status_topic` (name, latch, rate_hz) and `CommandTopic command_topic` (name), at
+  extension numbers in the 50000-99999 in-house range. Each message in `status.proto` and
+  `command.proto` sets one:
+  `option (status_topic) = {name: "/status/system", latch: false, rate_hz: 10.0};`.
+- One type per topic holds today: `status_topic<T>()` and `command_topic<T>()` look rows up by
+  type with `std::get`, which does not compile on a duplicate.
+- **Web**: builds its topic table from the generated schemas with `getOption()` and
+  `hasOption()` from `@bufbuild/protobuf`. `protoc-gen-es` needs no C++ build, so `scripts/lint`
+  regenerates and checks everything the web reads from `proto/` alone.
+- **C++**: `include/remote/protocol.hpp` keeps the tuple of generated types that the command
+  variant and the status bus are built from. The topic row for a type is read once at startup
+  from `T::descriptor()->options().GetExtension(...)`, off the main loop. A gtest walks the
+  tuple and fails on a type with no option, with both options, or with a name another type
+  already uses.
+- **Deleted**: `tools/remote_protocol_dump.cpp`, `web/scripts/gen-protocol.mjs`, and
+  `web/src/generated/protocol.ts`. Lint then needs no C++ binary, so a worktree checks its
+  own protocol without the main checkout's `build/`.
+- Rejected, keep the table in `protocol.hpp` and dump it for the web: the dump is a C++ binary,
+  so lint in a worktree checks the web against whatever `build/` it finds. Building the dump
+  per worktree means compiling all of `auto_battlebot_lib`, which it links, inside lint.
 
 ## Message specs
 
@@ -1336,16 +1361,18 @@ The C++ side has no grep: `mcap_grader.cpp` is the one C++ reader besides
 
 ### Phase 4: remote protocol (gates W1, L1)
 
-1. Generated types replace `messages.hpp`, and `protocol.hpp` rows name them.
-   `json_message.hpp` is deleted. `CameraSettings` and the enums get `to_msg`/`from_msg` with
+1. Generated types replace `messages.hpp`. Each remote message gets its `status_topic` or
+   `command_topic` option, and `protocol.hpp` shrinks to the type list with topic rows read
+   from the options (decision 12). `json_message.hpp` is deleted. `CameraSettings` and the enums get `to_msg`/`from_msg` with
    round-trip tests and the name `static_assert`s.
 2. `StatusBus` and `CommandLog` use `log_proto`. `decode_command` parses by topic and rejects
    `UNSPECIFIED` enums.
 3. `viz_relay`: `supported_encodings = {"json", "protobuf"}`. JSON stays until the web is moved
    over, then goes.
 4. Web:
-   - protobuf-es types replace `protocol.ts`, `gen-protocol.mjs`, and the schema half of
-     `remote_protocol_dump`. `ResolvedConfig.svelte` and `status.svelte.ts` read
+   - protobuf-es types and the topic options replace `protocol.ts`, `gen-protocol.mjs`, and
+     `remote_protocol_dump`, which are deleted along with lint's protocol.ts step.
+     `ResolvedConfig.svelte` and `status.svelte.ts` read
      `/status/config` from the generated type.
    - `connection.ts` decodes by topic and advertises command channels as protobuf, with the
      `FileDescriptorSet` from the generated file.

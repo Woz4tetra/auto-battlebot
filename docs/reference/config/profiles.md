@@ -198,8 +198,7 @@ live-vs-replay tag comparison shows the 15 Mbps default loses nothing.
   against a MuJoCo plant fitted to the jig plant rather than to Mk3 recordings, and has no
   HazardAvoidance layer.
 - `field_filters/fiducial_1p5m.toml`: `accumulate_frames = 1` because the AprilTag corner fit lands
-  at 0.55 px from one frame and its error is bias, so stacking frames buys nothing. One frame stalls
-  the loop about 530 ms on the ZED Box, once per lock.
+  at 0.55 px from one frame and its error is bias, so stacking frames buys nothing.
 
 ## Playback profiles
 

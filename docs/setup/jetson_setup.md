@@ -154,6 +154,8 @@ GPU letterbox: a frame in pinned host memory is read in place. The Orin's GPU an
 
 `scripts/deploy_to_jetson.sh --help` lists the options and the `JETSON_*` environment variables.
 
+`--debug` builds Debug in `build-debug/` on the box (`BUILD_DEBUG` ON, `BUILD_TESTING` OFF) and installs it over the Release binary in `~/.local`, so the service runs it. The next deploy without `--debug` builds `build/` and installs Release again. `scripts/build_and_install.sh --debug` does the same on the box itself.
+
 ### What gets synced
 
 - Code: `rsync --delete` with a `--filter` that reads each `.gitignore` it meets during traversal, so every gitignored path is excluded. `/data` is excluded by the root `.gitignore`, so `--delete` never touches it on the remote. `.git/` is excluded explicitly.

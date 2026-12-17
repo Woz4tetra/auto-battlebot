@@ -11,6 +11,7 @@
 #include "diagnostics_logger/diagnostics_logger.hpp"
 #include "enums/behavior_mode.hpp"
 #include "hazards/hazard_assembler.hpp"
+#include "health/monitor_publisher.hpp"
 #include "health/performance_monitor.hpp"
 #include "navigation/navigation_interface.hpp"
 #include "robot_filter/robot_filter_interface.hpp"
@@ -112,7 +113,7 @@ class ControlLoop {
     std::optional<double> next_evaluate_s_;
     std::optional<double> next_publish_s_;
     uint64_t last_commands_sent_ = 0;
-    std::vector<PerformanceCheck> published_warnings_;
+    MonitorPublisher monitor_publisher_;
 
     TargetSelection resolve_target(const RobotDescriptionsStamped &robots,
                                    const FieldDescription &field_description, BehaviorMode mode,

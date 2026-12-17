@@ -227,6 +227,15 @@ def systemctl(action: str) -> None:
     subprocess.run(["sudo", "systemctl", action, SERVICE], check=True)
 
 
+def service_active() -> bool:
+    """True when systemd reports SERVICE running; False when it is stopped or not installed."""
+    try:
+        result = subprocess.run(["systemctl", "is-active", "--quiet", SERVICE], check=False)
+    except FileNotFoundError:
+        return False
+    return result.returncode == 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("image", type=Path, help="firmware.bin from pio run")
@@ -234,14 +243,14 @@ def main() -> int:
     parser.add_argument(
         "--manage-service",
         action="store_true",
-        help=f"stop {SERVICE} to free the dongle, and start it again afterward, even on failure",
+        help=f"stop {SERVICE} if it is running, and start it again afterward, even on failure",
     )
     args = parser.parse_args()
 
     image = args.image.read_bytes()
     stopped = False
     try:
-        if args.manage_service:
+        if args.manage_service and service_active():
             print(f"stopping {SERVICE}")
             systemctl("stop")
             stopped = True

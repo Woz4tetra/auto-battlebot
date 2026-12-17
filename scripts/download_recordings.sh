@@ -3,6 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
+source "$SCRIPT_DIR/jetson_ssh.sh"
 
 JETSON_HOST="${JETSON_HOST:-jetson}"
 JETSON_PATH="${JETSON_PATH:-auto-battlebot}"
@@ -65,8 +66,7 @@ while [ "$#" -gt 0 ]; do
         --autonomy-only) AUTONOMY_ONLY=1 ;;
         -h|--help) usage; exit 0 ;;
         --*|-*) echo "Unknown option: $1" >&2; usage >&2; exit 1 ;;
-        *@*) JETSON_USER="${1%%@*}"; JETSON_HOST="${1#*@}" ;;
-        *) JETSON_HOST="$1" ;;
+        *) set_jetson_target "$1" ;;
     esac
     shift
 done
@@ -76,28 +76,7 @@ case "$MAX_AGE_HOURS" in
 esac
 MAX_AGE_MIN=$((MAX_AGE_HOURS * 60))
 
-if [ -z "${JETSON_KEY:-}" ] && [ -f "$HOME/.ssh/${JETSON_HOST%%.*}" ]; then
-    JETSON_KEY="$HOME/.ssh/${JETSON_HOST%%.*}"
-fi
-SSH_OPTS=()
-if [ -n "${JETSON_KEY:-}" ]; then
-    SSH_OPTS=(-i "$JETSON_KEY" -o IdentitiesOnly=yes)
-    echo "Using key ${JETSON_KEY}"
-fi
-
-if [ -z "${JETSON_USER:-}" ]; then
-    CANDIDATE_USERS=("$(ssh -G "$JETSON_HOST" 2>/dev/null | awk '$1 == "user" { print $2; exit }')" ben user)
-    JETSON_USER="${CANDIDATE_USERS[0]}"
-    if [ -n "${JETSON_KEY:-}" ]; then
-        for candidate in "${CANDIDATE_USERS[@]}"; do
-            if ssh "${SSH_OPTS[@]}" -o BatchMode=yes -o ConnectTimeout=5 \
-                "${candidate}@${JETSON_HOST}" true 2>/dev/null; then
-                JETSON_USER="$candidate"
-                break
-            fi
-        done
-    fi
-fi
+resolve_jetson_ssh
 REMOTE="${JETSON_USER}@${JETSON_HOST}"
 RSYNC_SSH="ssh${JETSON_KEY:+ -i '${JETSON_KEY}' -o IdentitiesOnly=yes}"
 echo "Downloading as ${REMOTE}"

@@ -47,7 +47,7 @@ def test_push_runs_dry_run_lint_and_takes_its_result(
     repo = make_repo(tmp_path, lint_exit)
     result = push(repo, f"refs/heads/a {SHA} refs/heads/benw/7-a {ZERO}\n")
     assert result.returncode == hook_exit
-    assert (repo / "scripts/lint_args").read_text().split() == ["--dry-run"]
+    assert (repo / "scripts/lint_args").read_text().split() == ["--dry-run", "--tidy-changed"]
     assert ("--no-verify" in result.stderr) == bool(hook_exit)
 
 
@@ -90,7 +90,7 @@ def test_other_remotes_take_field_branches(tmp_path: Path) -> None:
     repo = make_repo(tmp_path, 0)
     result = push(repo, f"refs/heads/x {SHA} refs/heads/field/hotfix {ZERO}\n", remote="github")
     assert result.returncode == 0
-    assert (repo / "scripts/lint_args").read_text().split() == ["--dry-run"]
+    assert (repo / "scripts/lint_args").read_text().split() == ["--dry-run", "--tidy-changed"]
 
 
 def test_deletes_and_tags_skip_the_name_check(tmp_path: Path) -> None:

@@ -17,6 +17,13 @@ Facts behind the choices in `install/*.sh` and `CMakeLists.txt`.
 - `cv::aruco` moved from the contrib module `opencv_aruco` into core `opencv_objdetect` at 4.7, and the API changed with it. `FiducialFieldFilter` needs 4.7 or newer everywhere, or it needs version guards it would never shed. apt ships 4.5.4 on jammy and 4.6.0 on noble, both on the wrong side of that break.
 - 4.14.0 rather than the 4.10.0 that JetPack 6 produced: OpenCV only gained CUDA 13 support in opencv#27636, merged after the 4.12.0 release, and JetPack 7 is CUDA 13.2.
 - `opencv_contrib` is fetched only for CUDA builds. Nothing here compiles against a contrib module, but `cudev` and the `cuda*` modules live there and `WITH_CUDA=ON` fails configure without them.
+- On JetPack 6 (L4T R36) the venv imports this build's `cv2`, with CUDA and GStreamer.
+  `install_python_environment` uninstalls the `opencv-python` wheel after the project install and
+  writes `jetson_system_opencv.pth` pointing at `/usr/local/lib/python3.10/dist-packages`, then
+  fails unless the venv's `cv2` loads from there with CUDA and GStreamer and `PYTHONPATH` unset.
+  The bindings compile against the system numpy 1.21, which the venv's pinned numpy 1.26 can
+  load. JetPack 7 keeps the wheel: its venv runs numpy 2.4, which cannot load bindings built
+  against the system numpy 1.26.
 - The apt runtime libraries stay installed, because other packages link them and removing `libopencv-dev` cascades. CMake searches `/usr/local` first, and `CMakeLists.txt` asserts the version floor (`find_package(OpenCV 4.10 ...)`), so the source build wins without uninstalling anything.
 - If configure fails after an install, `build/CMakeCache.txt` still pins the old `OpenCV_DIR`. Run `./scripts/clean_build.sh`.
 - A CUDA build exports the imported target `opencv_cudaarithm`. A CPU-only build of the same version does not. The installer uses it as the CUDA marker.

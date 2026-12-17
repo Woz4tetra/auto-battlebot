@@ -138,6 +138,14 @@ bool TrtEngine::load(const std::string& engine_path) {
         return false;
     }
 
+    const cudaError_t cuda_init = cudaFree(nullptr);
+    if (cuda_init != cudaSuccess) {
+        spdlog::error("TrtEngine: CUDA initialization failed ({} {}: {}), not loading {}",
+                      static_cast<int>(cuda_init), cudaGetErrorName(cuda_init),
+                      cudaGetErrorString(cuda_init), engine_path);
+        return false;
+    }
+
     nvinfer1::IRuntime* rt = nvinfer1::createInferRuntime(g_trt_logger);
     if (!rt) {
         log_load_failure("TrtEngine: createInferRuntime failed");

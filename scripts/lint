@@ -15,7 +15,7 @@ Steps (in order):
   5. protocol.ts    web/src/generated/protocol.ts from remote_protocol_dump (regenerate,
                     or --dry-run check; needs build/ and web/node_modules)
   6. prettier       web/src, firmware web pages         (apply, or --dry-run check)
-  7. clang-tidy     C/C++ lint over src/  [cached]      (report; needs build/)
+  7. clang-tidy     C/C++ lint over src/  [cached]      (report; this tree's build/ or build-test/)
   8. mypy           Python type check (scope from mypy.ini)  [slow]
   9. svelte-check   web/ types  [slow]
 
@@ -29,6 +29,13 @@ Options:
               comment-budget protocol prettier clang-tidy mypy svelte-check
   --protocol-dump=PATH
               remote_protocol_dump to read (default: build/remote_protocol_dump).
+  --tidy-build=DIR
+              Compile database for clang-tidy (default: whichever of build/ and
+              build-test/ was configured from this tree).
+  --tidy-changed
+              clang-tidy checks only the src/*.cpp files that differ from the
+              merge base with origin/main, or from origin/main itself in a
+              shallow clone with no merge base (pre-push and push CI pass this).
   -h, --help  Show this help.
 
 Every step runs even if an earlier one fails; the script exits non-zero if any
@@ -48,6 +55,8 @@ STRICT=false
 ONLY=""
 SKIP=()
 PROTOCOL_DUMP="$BUILD_DIR/remote_protocol_dump"
+TIDY_BUILD_DIR=""
+TIDY_CHANGED=false
 for arg in "$@"; do
     case "$arg" in
         --dry-run) DRY_RUN=true ;;
@@ -56,6 +65,8 @@ for arg in "$@"; do
         --only=*) ONLY="${arg#--only=}" ;;
         --skip=*) SKIP+=("${arg#--skip=}") ;;
         --protocol-dump=*) PROTOCOL_DUMP="${arg#--protocol-dump=}" ;;
+        --tidy-build=*) TIDY_BUILD_DIR="${arg#--tidy-build=}" ;;
+        --tidy-changed) TIDY_CHANGED=true ;;
         -h | --help)
             usage
             exit 0
@@ -326,25 +337,71 @@ run_prettier() {
 }
 runs prettier && run_prettier
 
-refresh_compile_commands_after_renames() {
-    if ! cmake -S "$PROJECT_ROOT" -B "$BUILD_DIR" >/dev/null; then
-        echo -e "${RED}    ✗ cmake reconfigure of build/ failed${NC}"
+cmake_source_dir() {
+    sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "$1/CMakeCache.txt" 2>/dev/null
+}
+
+select_tidy_build_dir() {
+    [ -n "$TIDY_BUILD_DIR" ] && return 0
+    local dir
+    for dir in "$BUILD_DIR" "$PROJECT_ROOT/build-test"; do
+        if [ "$(cmake_source_dir "$dir")" = "$PROJECT_ROOT" ]; then
+            TIDY_BUILD_DIR="$dir"
+            return 0
+        fi
+    done
+    return 1
+}
+
+changed_tidy_sources() {
+    local base
+    base=$(git -C "$PROJECT_ROOT" merge-base origin/main HEAD 2>/dev/null) ||
+        base=$(git -C "$PROJECT_ROOT" rev-parse --verify -q origin/main) || return 1
+    git -C "$PROJECT_ROOT" diff --name-only --diff-filter=d "$base" -- 'src/*.cpp'
+}
+
+tidy_file_patterns() {
+    if [ "$TIDY_CHANGED" = false ]; then
+        echo "^${PROJECT_ROOT}/src/.*\.cpp$"
+        return 0
     fi
+    local files path
+    files=$(changed_tidy_sources) || return 1
+    while IFS= read -r path; do
+        [ -n "$path" ] && echo "^${PROJECT_ROOT}/${path//./\\.}$"
+    done <<<"$files"
+    return 0
+}
+
+tidy_failed() {
+    echo -e "${RED}    ✗ clang-tidy ($1)${NC}"
+    FAILED+=("clang-tidy")
 }
 
 run_clang_tidy() {
     header "clang-tidy"
+    local patterns
     if [ "$QUICK" = true ]; then
         skipped_quick "clang-tidy"
     elif [ -z "$RUN_CLANG_TIDY" ] || [ -z "$CLANG_TIDY" ]; then
         missing "clang-tidy" "clang-tidy-$LLVM_VERSION ($LLVM_HINT)"
-    elif [ ! -f "$BUILD_DIR/compile_commands.json" ]; then
-        echo -e "${RED}    ✗ clang-tidy (no build/compile_commands.json — run scripts/build.sh)${NC}"
-        FAILED+=("clang-tidy")
+    elif ! patterns=$(tidy_file_patterns); then
+        tidy_failed "--tidy-changed found no origin/main"
+    elif [ -z "$patterns" ]; then
+        echo "    no src/*.cpp changed since origin/main"
+        record "clang-tidy" 0
+    elif ! select_tidy_build_dir; then
+        tidy_failed "neither build/ nor build-test/ was configured from $PROJECT_ROOT; configure build-test/ as in docs/guides/git_worktrees.md"
+    elif ! cmake -S "$PROJECT_ROOT" -B "$TIDY_BUILD_DIR" >/dev/null; then
+        tidy_failed "cmake reconfigure of $TIDY_BUILD_DIR failed"
+    elif [ ! -f "$TIDY_BUILD_DIR/compile_commands.json" ]; then
+        tidy_failed "no $TIDY_BUILD_DIR/compile_commands.json"
     else
-        refresh_compile_commands_after_renames
-        "$RUN_CLANG_TIDY" -p "$BUILD_DIR" -clang-tidy-binary "$TIDY_BINARY" \
-            -extra-arg=-Wthread-safety -warnings-as-errors='*' "^${PROJECT_ROOT}/src/.*\.cpp$"
+        local pattern_args
+        mapfile -t pattern_args <<<"$patterns"
+        echo "    compile database: $TIDY_BUILD_DIR, files: ${#pattern_args[@]} pattern(s)"
+        "$RUN_CLANG_TIDY" -p "$TIDY_BUILD_DIR" -clang-tidy-binary "$TIDY_BINARY" \
+            -extra-arg=-Wthread-safety -warnings-as-errors='*' "${pattern_args[@]}"
         record "clang-tidy" $?
     fi
 }

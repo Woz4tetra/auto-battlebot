@@ -130,6 +130,7 @@ struct FiducialFieldFilterConfiguration : public FieldFilterConfiguration {
     int min_markers = 4;
     int accumulate_frames = 10;
     double max_reprojection_error_px = 3.0;
+    int min_white_black_diff = 20;
 
     FiducialFieldFilterConfiguration() { type = "FiducialFieldFilter"; }
 
@@ -151,6 +152,7 @@ struct FiducialFieldFilterConfiguration : public FieldFilterConfiguration {
         PARSE_FIELD(min_markers)
         PARSE_FIELD(accumulate_frames)
         PARSE_FIELD_DOUBLE(max_reprojection_error_px)
+        PARSE_FIELD(min_white_black_diff)
     )
     // clang-format on
 };

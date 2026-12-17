@@ -50,3 +50,13 @@ That is six constraints for six degrees of freedom, with the missing corners fal
 ## Fixed field filter
 
 `FixedFieldFilter` reports a configured arena size and is used by the kinematic sim, where the field is known a priori and no perception runs. It gives navigation the wall bounds it needs without a RANSAC field fit. It takes the camera-from-fieldcenter transform straight from the sim, which places its camera in the same frame it reports robot poses in. An identity transform is not harmless: the UI projects robot markers and the field border through it, and identity divides by a robot's roughly 1 cm height instead of its metres of range, throwing every marker far outside the image.
+
+## Field init
+
+`Runner::step_field_init` runs the field mask model and `compute_field` once per attempt, up to 60 attempts after a reinit request (`/command/reinit_field` or the init button).
+
+- A paced runner (`max_loop_rate_hz > 0`) hands each attempt to `FieldInitWorker`, a single background thread, with a copy of the frame. The runner keeps ticking and starts the next attempt on the latest frame once the previous result is taken. The field locks one to two attempts after the board comes into view. Attempt costs: `docs/experiments/perception/2026-12-05_fiducial_field_init_cost.md`.
+- An unpaced runner (`max_loop_rate_hz = 0`: lockstep replay, kinematic sim) runs the attempt inline, so the field locks on the same frame in every run.
+- The runner calls `reset` with the attempt frame's `tf_visodom_from_camera` only when the attempt locks. A failed reinit keeps tracking the previous field.
+- A reinit request while an attempt is in flight drops that attempt's result.
+- `compute_field` runs on the worker while `track_field` runs on the runner thread. A filter's `compute_field` must not touch state `track_field` reads.

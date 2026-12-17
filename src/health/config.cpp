@@ -1,12 +1,54 @@
 #include "health/config.hpp"
 
+#include <string>
+
 #include "config/config_parser.hpp"
 #include "health/performance_monitor_config.hpp"
 
 namespace auto_battlebot {
+namespace {
 
-HealthConfiguration load_health_from_toml(const toml::table& toml_data,
-                                          std::vector<std::string>& parsed_sections) {
+std::string link_names() {
+    std::string names;
+    for (const LinkSpec &spec : kLinkSpecs) {
+        names += (names.empty() ? "" : ", ") + link_name(spec.link);
+    }
+    return names;
+}
+
+const LinkSpec *find_link(std::string_view name) {
+    for (const LinkSpec &spec : kLinkSpecs) {
+        if (link_name(spec.link) == name) return &spec;
+    }
+    return nullptr;
+}
+
+void parse_link_limits(const toml::table &links, std::array<LinkLimits, kMonitorLinkCount> &out) {
+    for (const auto &[key, value] : links) {
+        const std::string name(key.str());
+        const std::string section = "performance_monitor.links." + name;
+        const LinkSpec *spec = find_link(name);
+        if (spec == nullptr) {
+            throw ConfigValidationError("[" + section +
+                                        "] is not a link; valid links: " + link_names());
+        }
+        const toml::table *table = value.as_table();
+        if (table == nullptr) throw ConfigValidationError("[" + section + "] must be a table");
+        LinkLimits &limits = out[static_cast<size_t>(spec->link)];
+        ConfigParser parser(*table, section);
+        limits.min_rate_hz = parser.get_optional_double("min_rate_hz", limits.min_rate_hz);
+        limits.max_age_s = parser.get_optional_double("max_age_s", limits.max_age_s);
+        parser.validate_no_extra_fields();
+        if (limits.min_rate_hz < 0.0 || limits.max_age_s <= 0.0) {
+            throw ConfigValidationError(section + ": min_rate_hz must be >= 0 and max_age_s > 0");
+        }
+    }
+}
+
+}  // namespace
+
+HealthConfiguration load_health_from_toml(const toml::table &toml_data,
+                                          std::vector<std::string> &parsed_sections) {
     HealthConfiguration config;
     auto section = toml_data["health"].as_table();
     if (!section) {
@@ -36,13 +78,16 @@ HealthConfiguration load_health_from_toml(const toml::table& toml_data,
 }
 
 PerformanceMonitorConfiguration load_performance_monitor_from_toml(
-    const toml::table& toml_data, std::vector<std::string>& parsed_sections) {
+    const toml::table &toml_data, std::vector<std::string> &parsed_sections) {
     PerformanceMonitorConfiguration config;
     auto section = toml_data["performance_monitor"].as_table();
     if (!section) return config;
 
     ConfigParser parser(*section, "performance_monitor");
     config.parse_fields(parser);
+    if (const toml::table *links = parser.get_table("links")) {
+        parse_link_limits(*links, config.links);
+    }
     if (config.window_s <= 0.0) {
         throw ConfigValidationError("performance_monitor.window_s must be > 0");
     }

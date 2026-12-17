@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from auto_battlebot.ci.status import forge_from_env
 from auto_battlebot.verify.playback import compare_comment
 from auto_battlebot.verify.playback.metrics_report import ClipEntry, Report
 
@@ -53,7 +54,7 @@ def test_the_workflow_token_wins_over_the_config_file(monkeypatch: pytest.Monkey
     monkeypatch.setenv("GITHUB_SERVER_URL", "https://h/forgejo/")
     monkeypatch.setenv("GITHUB_REPOSITORY", "beb/auto-battlebot")
     monkeypatch.setenv("FORGEJO_TOKEN", "t")
-    forge = compare_comment.forge_from_env()
+    forge = forge_from_env()
     assert (forge.url, forge.repo, forge.token) == ("https://h/forgejo", "beb/auto-battlebot", "t")
     assert (
         compare_comment.run_url(forge, 70) == "https://h/forgejo/beb/auto-battlebot/actions/runs/70"

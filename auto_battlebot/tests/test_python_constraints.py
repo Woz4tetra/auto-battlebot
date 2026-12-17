@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import sys
 from importlib.metadata import PackageNotFoundError, version
+from importlib.util import find_spec
+from pathlib import Path
 
 import pytest
 from packaging.requirements import Requirement
@@ -30,9 +33,20 @@ def test_each_package_has_one_pin_on_this_platform() -> None:
     assert len(names) == len(set(names))
 
 
+def cv2_comes_from_a_system_build() -> bool:
+    """True when the venv imports a source-built cv2 in place of the opencv-python wheel."""
+    spec = find_spec("cv2")
+    if spec is None or spec.origin is None:
+        return False
+    return not Path(spec.origin).resolve().is_relative_to(Path(sys.prefix).resolve())
+
+
 def test_installed_versions_match_the_constraints() -> None:
     drifted = []
+    system_cv2 = cv2_comes_from_a_system_build()
     for pin in applicable_pins():
+        if system_cv2 and pin.name.lower() == "opencv-python":
+            continue
         try:
             installed = version(pin.name)
         except PackageNotFoundError:

@@ -55,7 +55,7 @@ done; done; done
 venv/bin/python training/deeplab/score_masks.py <corpus>/val --field-index <corpus>/field_index.json \
   $ARGS --baseline bgr_imagenet_deployed --by-field --score-resolution native
 
-venv/bin/python -m playground.deeplab_preprocess.recorded_mask_agreement \
+venv/bin/python -m auto_battlebot.segmentation.recorded_mask_agreement \
   'data/saved_recordings/MassD_2026-08-29/*.mcap' 'data/saved_recordings/NHRL_2026-05-02/*.mcap' \
   --checkpoint $CK --every 300
 ```

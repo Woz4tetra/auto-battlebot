@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <functional>
 #include <map>
 #include <memory>
@@ -8,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "encode_until_accepted.hpp"
 #include "nvidia_codec_under_tsan.hpp"
 #include "rgbd_camera/h264_backend.hpp"
 
@@ -19,6 +21,7 @@ constexpr int kKeyframeInterval = 10;
 constexpr int kNalIdr = 5;
 constexpr int kNalSps = 7;
 constexpr int kNalPps = 8;
+constexpr auto kEncodeRetryDeadline = std::chrono::milliseconds(3000);
 
 struct Packet {
     int64_t pts = 0;
@@ -114,7 +117,11 @@ class H264BackendTest : public ::testing::TestWithParam<size_t> {
         for (int i = 0; i < kFrames; ++i) {
             cv::Mat frame(options.height, options.width, CV_8UC3,
                           cv::Scalar((i * 7) % 255, (i * 13) % 255, (i * 29) % 255));
-            while (!backend->encode(frame.clone(), i, i == forced_frame)) {
+            if (!encode_until_accepted(*backend, frame, i, i == forced_frame,
+                                       kEncodeRetryDeadline)) {
+                ADD_FAILURE() << opener.name << " refused frame " << i << " for "
+                              << kEncodeRetryDeadline.count() << " ms";
+                return {};
             }
         }
         backend->finish();

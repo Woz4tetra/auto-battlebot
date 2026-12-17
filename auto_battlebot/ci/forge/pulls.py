@@ -99,6 +99,19 @@ def cmd_pr_create(client: Client, args: argparse.Namespace, now: datetime) -> in
     return 0
 
 
+def cmd_pr_edit(client: Client, args: argparse.Namespace, now: datetime) -> int:
+    body = args.body
+    if args.body_file is not None:
+        body = args.body_file.read_text()
+    if args.title is None and body is None:
+        raise ForgeError("give --title, --body or --body-file")
+    number = args.number
+    if number is None:
+        number = pr_for_branch(client, current_branch(args.root)).number
+    print(client.edit_pull(number, args.title, body).html_url)
+    return 0
+
+
 def link_issue(head: str, body: str) -> str:
     """The PR body with `Closes #N` appended when the branch is `<prefix>/<N>-<slug>`."""
     match = NUMBERED_BRANCH.search(head)
@@ -142,6 +155,12 @@ def create_branch(root: Path, branch: str, start: str, worktree: Path | None) ->
         git_out(root, "worktree", "add", "--no-track", "-b", branch, str(worktree), start)
 
 
+def track_same_name(root: Path, branch: str) -> None:
+    """Point the branch at origin/<branch>, which its first push creates."""
+    git_out(root, "config", f"branch.{branch}.remote", "origin")
+    git_out(root, "config", f"branch.{branch}.merge", f"refs/heads/{branch}")
+
+
 def fetch_main(root: Path) -> None:
     try:
         git_out(root, "fetch", "origin", "main")
@@ -160,9 +179,35 @@ def field_start(root: Path) -> str:
     return "origin/main"
 
 
+def open_issue_number(client: Client, number: int) -> tuple[int, str]:
+    issue = client.issue(number)
+    if issue.state != "open":
+        raise ForgeError(f"issue #{number} is {issue.state}, not open")
+    return issue.number, issue.html_url
+
+
+def branch_existing_issue(client: Client, args: argparse.Namespace) -> int:
+    if args.problem is not None or args.criterion:
+        raise ForgeError("--issue takes its problem and criteria from the issue; drop them")
+    if args.field:
+        raise ForgeError("--issue needs Forgejo; --field cannot use it")
+    fetch_main(args.root)
+    number, url = open_issue_number(client, args.issue)
+    branch = branch_name(client.forge.branch_prefix, number, args.slug)
+    create_branch(args.root, branch, "origin/main", args.worktree)
+    track_same_name(args.root, branch)
+    print(branch)
+    print(url)
+    return 0
+
+
 def cmd_branch_new(client: Client, args: argparse.Namespace, now: datetime) -> int:
     if not SLUG.fullmatch(args.slug):
         raise ForgeError(f"slug must be lowercase words joined by dashes: {args.slug!r}")
+    if args.issue is not None:
+        return branch_existing_issue(client, args)
+    if args.problem is None or not args.criterion:
+        raise ForgeError("give --problem and at least one --criterion, or --issue N")
     ticket = Ticket(args.problem, args.criterion)
     if args.field:
         branch = FIELD_PREFIX + args.slug
@@ -175,6 +220,7 @@ def cmd_branch_new(client: Client, args: argparse.Namespace, now: datetime) -> i
     number, url = client.create_issue(issue_title(args.slug), ticket.body())
     branch = branch_name(client.forge.branch_prefix, number, args.slug)
     create_branch(args.root, branch, "origin/main", args.worktree)
+    track_same_name(args.root, branch)
     print(branch)
     print(url)
     return 0
@@ -202,6 +248,7 @@ def cmd_branch_promote(client: Client, args: argparse.Namespace, now: datetime) 
     number, url = client.create_issue(issue_title(slug), body)
     numbered = branch_name(client.forge.branch_prefix, number, slug)
     git_out(args.root, "branch", "-m", branch, numbered)
+    track_same_name(args.root, numbered)
     print(numbered)
     print(url)
     return 0

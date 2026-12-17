@@ -9,6 +9,7 @@
 #include <mcap/reader.hpp>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -169,6 +170,16 @@ class OneBytePerFrameBackend : public H264Backend {
    private:
     VideoEncoder::BackendSink sink_;
     std::string name_ = "one_byte";
+};
+
+class RefusingFramesBackend : public H264Backend {
+   public:
+    bool encode(cv::Mat, int64_t, bool) override { return false; }
+    void finish() override {}
+    const std::string &name() const override { return name_; }
+
+   private:
+    std::string name_ = "refusing_frames";
 };
 
 VideoEncoder::BackendFactory one_byte_factory() {
@@ -350,6 +361,29 @@ TEST(ZedOneFakeDeviceTest, RecordingOffInitializesWithoutAnEncoder) {
     EXPECT_TRUE(camera->initialize());
 }
 
+TEST(ZedOneFakeDeviceTest, EncoderQueueAndTimeoutsComeFromTheConfig) {
+    const auto dir = make_scratch_recordings_dir("zed_one_encoder_options");
+    auto recorder = std::make_shared<McapRecorder>("zed_one_test", dir);
+    auto config = make_config(true);
+    config.video_max_queued_frames = 5;
+    config.video_stall_timeout_s = 0.25;
+    config.video_finish_timeout_s = 4.5;
+    std::optional<VideoEncoderOptions> seen;
+    VideoEncoder::BackendFactory factory = [&seen](const VideoEncoderOptions &options,
+                                                   VideoEncoder::BackendSink sink) {
+        seen = options;
+        return std::unique_ptr<H264Backend>(new OneBytePerFrameBackend(std::move(sink)));
+    };
+    ZedOneRgbCamera camera(config, recorder,
+                           std::make_unique<FakeZedOneDevice>(std::make_shared<OneState>()),
+                           factory);
+    ASSERT_TRUE(camera.initialize());
+    ASSERT_TRUE(seen.has_value());
+    EXPECT_EQ(seen->max_queued_frames, 5);
+    EXPECT_EQ(seen->stall_timeout, std::chrono::milliseconds(250));
+    EXPECT_EQ(seen->finish_timeout, std::chrono::milliseconds(4500));
+}
+
 TEST(ZedOneFakeDeviceTest, VideoMessagesAreLoggedAtStrictlyIncreasingTimes) {
     const auto dir = make_scratch_recordings_dir("zed_one_video_times");
     auto recorder = std::make_shared<McapRecorder>("zed_one_test", dir);
@@ -374,6 +408,71 @@ TEST(ZedOneFakeDeviceTest, VideoMessagesAreLoggedAtStrictlyIncreasingTimes) {
     reader.close();
     ASSERT_GE(log_times.size(), 10u);
     for (size_t i = 1; i < log_times.size(); ++i) EXPECT_GT(log_times[i], log_times[i - 1]);
+}
+
+TEST(ZedOneFakeDeviceTest, RecordingToggleStartsAndStopsTheEncoder) {
+    const auto dir = make_scratch_recordings_dir("zed_one_toggle");
+    auto recorder = std::make_shared<McapRecorder>("zed_one_test", dir);
+    auto camera = make_camera(std::make_shared<OneState>(), false, recorder, one_byte_factory());
+    EXPECT_TRUE(camera->set_recording_enabled(true));
+    EXPECT_FALSE(camera->is_recording_enabled());
+    ASSERT_TRUE(camera->initialize());
+    EXPECT_TRUE(camera->is_recording_enabled());
+    EXPECT_TRUE(camera->set_recording_enabled(false));
+    EXPECT_FALSE(camera->is_recording_enabled());
+    EXPECT_TRUE(camera->set_recording_enabled(true));
+    EXPECT_TRUE(camera->is_recording_enabled());
+}
+
+TEST(ZedOneFakeDeviceTest, RecordingToggleWithoutAnMcapRecorderFails) {
+    auto camera = make_camera(std::make_shared<OneState>(), false, nullptr, one_byte_factory());
+    ASSERT_TRUE(camera->initialize());
+    EXPECT_FALSE(camera->set_recording_enabled(true));
+    EXPECT_FALSE(camera->is_recording_enabled());
+}
+
+TEST(ZedOneFakeDeviceTest, EncoderStallsWhenTheBackendRefusesAFrame) {
+    const auto dir = make_scratch_recordings_dir("zed_one_stalled");
+    auto recorder = std::make_shared<McapRecorder>("zed_one_test", dir);
+    VideoEncoder::BackendFactory factory = [](const VideoEncoderOptions &,
+                                              VideoEncoder::BackendSink) {
+        return std::unique_ptr<H264Backend>(new RefusingFramesBackend());
+    };
+    auto camera = make_camera(std::make_shared<OneState>(), true, recorder, factory);
+    ASSERT_TRUE(camera->initialize());
+    CameraData data;
+    EXPECT_TRUE(wait_until([&] {
+        camera->get(data);
+        return camera->recording_encoder_stalled();
+    }));
+    EXPECT_TRUE(camera->set_recording_enabled(false));
+    EXPECT_TRUE(camera->set_recording_enabled(true));
+    EXPECT_FALSE(camera->recording_encoder_stalled());
+}
+
+TEST(ZedOneFakeDeviceTest, VideoFrameIndexCountsTheVideoMessages) {
+    const auto dir = make_scratch_recordings_dir("zed_one_frame_index");
+    auto recorder = std::make_shared<McapRecorder>("zed_one_test", dir);
+    int64_t last_index = -1;
+    {
+        auto camera = make_camera(std::make_shared<OneState>(), true, recorder, one_byte_factory());
+        ASSERT_TRUE(camera->initialize());
+        CameraData data;
+        ASSERT_TRUE(wait_until([&] {
+            if (camera->get(data)) last_index = data.frame_identity.video_frame_index;
+            return last_index >= 15;
+        }));
+        ASSERT_TRUE(camera->set_recording_enabled(false));
+    }
+    recorder->close();
+    mcap::McapReader reader;
+    ASSERT_TRUE(reader.open(recorder->file_path().string()).ok());
+    int64_t video_messages = 0;
+    for (const auto &view : reader.readMessages()) {
+        if (view.channel->topic == "/camera/video") ++video_messages;
+    }
+    reader.close();
+    EXPECT_GE(video_messages, last_index + 1);
 }
 
 TEST(ZedOneFakeDeviceDeathTest, DestructorExitsWhenTheCaptureThreadIsStuckInGrab) {

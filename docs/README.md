@@ -2,7 +2,7 @@
 
 | Folder | Holds |
 | --- | --- |
-| `setup/` | How a machine or service is set up: Jetson, ZED Box Mini, megamind, Docker playback, install and build facts, the dashboard kiosk and network |
+| `setup/` | How a machine or service is set up: Jetson, ZED Box Mini, megamind, git remotes, Docker playback, install and build facts, the dashboard kiosk and network |
 | `guides/` | Procedures you follow start to finish: adding an eval recording, running a sysid session, building the cage-high video set |
 | `reference/` | How the code works, one folder per subsystem |
 | `hardware/` | Robots, PCBs, mounts, radios |

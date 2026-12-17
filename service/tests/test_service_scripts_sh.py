@@ -141,6 +141,27 @@ def test_kiosk_unit_gets_the_numeric_uid_for_xdg_runtime_dir(tmp_path):
     assert "__USER__" not in unit
 
 
+def unit_values(unit: str, key: str) -> set[str]:
+    return {
+        name
+        for line in unit.splitlines()
+        if line.startswith(f"{key}=")
+        for name in line.split("=", 1)[1].split()
+    }
+
+
+def test_app_unit_waits_for_the_zed_camera_units_without_requiring_them():
+    unit = (SERVICE_DIR / "auto-battlebot.service").read_text()
+    camera_units = {
+        "driver_zed_loader.service",
+        "zed_x_daemon.service",
+        "nvargus-daemon.service",
+    }
+    assert camera_units <= unit_values(unit, "After")
+    assert camera_units <= unit_values(unit, "Wants")
+    assert not unit_values(unit, "Requires")
+
+
 def test_installer_copies_reloads_and_enables_each_unit(tmp_path):
     result, capture, lines = run_installer(tmp_path, desktop=True)
     assert result.returncode == 0, result.stderr
