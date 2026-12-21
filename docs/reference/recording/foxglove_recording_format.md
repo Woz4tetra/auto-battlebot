@@ -36,7 +36,7 @@ the wall clock.
 | `/camera/video` | `protobuf` | `foxglove.CompressedVideo` | `protobuf` | yes |
 | `/camera/image` | `protobuf` | `foxglove.CompressedImage` | `protobuf` | yes (config may ignore) |
 | `/camera/camera_info` | `protobuf` | `foxglove.CameraCalibration` | `protobuf` | yes |
-| `/camera/frame_meta` | `json` | `auto_battlebot.FrameMeta` | `jsonschema` | yes |
+| `/camera/frame_meta` | `protobuf` | `auto_battlebot.msg.FrameMeta` | `protobuf` | yes |
 | `/tf` | `protobuf` | `foxglove.FrameTransforms` | `protobuf` | yes |
 | `/field_mask` | `protobuf` | `foxglove.CompressedImage` | `protobuf` | yes |
 | `/field_mask/camera_info` | `protobuf` | `foxglove.CameraCalibration` | `protobuf` | yes |
@@ -141,17 +141,26 @@ Seek to the last IDR at or before the target and decode forward, discarding unti
 Seeking into the middle of a GOP returns smeared frames; this is the same failure
 `sl::Camera::setSVOPosition` has, and it applies to any inter-coded stream.
 
-## `/camera/frame_meta` (JSON)
+## `/camera/frame_meta`
+
+`auto_battlebot.msg.FrameMeta` in `proto/auto_battlebot/msg/recording.proto`. The schema data is
+a `FileDescriptorSet`, so Foxglove and `mcap_protobuf` decode it without generated code.
+`image_stamp_ns` is a `uint64`.
+
+Recordings made before the protobuf change carry it as JSON with `auto_battlebot.FrameMeta` and a
+`jsonschema` schema. `image_stamp_ns` there is a string holding the decimal `uint64`, because it
+is above 2^53 and a JSON number would be rounded:
 
 ```json
 {"image_stamp_ns": "1788011445339499712", "video_frame_index": 1234}
 ```
 
-`image_stamp_ns` is a **string** holding the decimal `uint64`. It is above 2^53, so a JSON
-number would be rounded by every JavaScript consumer (Foxglove's Raw Messages panel included).
-Python readers convert it with `int()`. `video_frame_index` is an integer, `-1` when video
-recording is off. It is the return value of `VideoEncoder::submit()`: the position of the frame's
-packet in the file (0, 1, 2... for exactly the frames that become packets), `-1` for a frame the
+`mcap_io.decode_frame_meta` and `foxglove_adapters::decode_frame_meta` (which
+`VideoPlaybackCamera` uses) pick the decoder from the channel's `message_encoding` and return the
+same values from either form.
+
+`video_frame_index` is `-1` when video recording is off. It is the return value of
+`VideoEncoder::submit()`: the position of the frame's packet in the file (0, 1, 2... for exactly the frames that become packets), `-1` for a frame the
 encoder refused, and restarted from 0 each session. Playback reads it back as that position.
 
 Join frame_meta to `/camera/video` on `video_frame_index`, never on the timestamp. The two

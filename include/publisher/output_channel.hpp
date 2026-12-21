@@ -1,5 +1,7 @@
 #pragma once
 
+#include <google/protobuf/message_lite.h>
+
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -43,6 +45,14 @@ class OutputChannel {
         if (status != foxglove::FoxgloveError::Ok) return false;
         log(reinterpret_cast<const std::byte*>(buffer_.data()), encoded_len, log_time_ns);
         return true;
+    }
+
+    void log_proto(const google::protobuf::MessageLite& message, uint64_t log_time_ns) {
+        const size_t size = message.ByteSizeLong();
+        if (buffer_.size() < size) buffer_.resize(size);
+        const uint8_t* end = message.SerializeWithCachedSizesToArray(buffer_.data());
+        log(reinterpret_cast<const std::byte*>(buffer_.data()),
+            static_cast<size_t>(end - buffer_.data()), log_time_ns);
     }
 
     uint32_t num_subscribers() const;

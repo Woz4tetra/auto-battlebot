@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include <string>
+
 #include "foxglove_adapters/camera_info.hpp"
 
 namespace auto_battlebot {
@@ -80,19 +82,53 @@ TEST_F(CameraCalibrationAdapterTest, EncodesToProtobuf) {
     EXPECT_GT(encoded, 0u);
 }
 
-TEST(FrameMetaJsonTest, StampAboveTwoPow53IsJsonString) {
+TEST(FrameMetaTest, CarriesTheFullStampAndOrdinal) {
     FrameIdentity identity;
     identity.image_stamp_ns = 1788011445339499712ull;
     identity.video_frame_index = 42;
-    EXPECT_EQ(foxglove_adapters::to_frame_meta_json(identity),
-              "{\"image_stamp_ns\":\"1788011445339499712\",\"video_frame_index\":42}");
+    const auto meta = foxglove_adapters::to_frame_meta(identity);
+    EXPECT_EQ(meta.image_stamp_ns(), 1788011445339499712ull);
+    EXPECT_EQ(meta.video_frame_index(), 42);
 }
 
-TEST(FrameMetaJsonTest, NoSvoRecording) {
+TEST(FrameMetaTest, NoSvoRecording) {
     FrameIdentity identity;
     identity.image_stamp_ns = 7;
-    EXPECT_EQ(foxglove_adapters::to_frame_meta_json(identity),
-              "{\"image_stamp_ns\":\"7\",\"video_frame_index\":-1}");
+    EXPECT_EQ(foxglove_adapters::to_frame_meta(identity).video_frame_index(), -1);
+}
+
+TEST(FrameMetaTest, DecodesTheJsonOlderRecordingsCarry) {
+    const auto meta = foxglove_adapters::decode_frame_meta(
+        "json", R"({"image_stamp_ns":"1788011445339499712","video_frame_index":42})");
+    ASSERT_TRUE(meta.has_value());
+    EXPECT_EQ(meta->image_stamp_ns(), 1788011445339499712ull);
+    EXPECT_EQ(meta->video_frame_index(), 42);
+}
+
+TEST(FrameMetaTest, DecodesJsonWithoutVideo) {
+    const auto meta = foxglove_adapters::decode_frame_meta(
+        "json", R"({"image_stamp_ns":"7","video_frame_index":-1})");
+    ASSERT_TRUE(meta.has_value());
+    EXPECT_EQ(meta->video_frame_index(), -1);
+}
+
+TEST(FrameMetaTest, JsonMissingAKeyIsRejected) {
+    EXPECT_FALSE(foxglove_adapters::decode_frame_meta("json", R"({"video_frame_index":3})"));
+}
+
+TEST(FrameMetaTest, DecodesProtobuf) {
+    FrameIdentity identity;
+    identity.image_stamp_ns = 1788011445339499712ull;
+    identity.video_frame_index = 42;
+    const std::string bytes = foxglove_adapters::to_frame_meta(identity).SerializeAsString();
+    const auto meta = foxglove_adapters::decode_frame_meta("protobuf", bytes);
+    ASSERT_TRUE(meta.has_value());
+    EXPECT_EQ(meta->image_stamp_ns(), 1788011445339499712ull);
+    EXPECT_EQ(meta->video_frame_index(), 42);
+}
+
+TEST(FrameMetaTest, UnknownEncodingIsRejected) {
+    EXPECT_FALSE(foxglove_adapters::decode_frame_meta("cbor", "\x08\x01"));
 }
 
 }  // namespace auto_battlebot

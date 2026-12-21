@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import subprocess
 from contextlib import closing
 from dataclasses import dataclass
@@ -24,7 +23,7 @@ from auto_battlebot.control.plant import FULL_MODEL, PlantParams, wrap_angle
 from auto_battlebot.recording import svo2
 from auto_battlebot.recording.mcap_io import (
     decode_camera_info,
-    decode_string,
+    decode_dict,
     decode_tf_message,
     iter_messages,
 )
@@ -71,8 +70,7 @@ def frame_meta_entry(log_time_ns: int, payload: dict) -> tuple[int, int, int, st
 def load_camera_track(replay_path: Path | str) -> CameraTrack:
     metas: list[tuple[int, int, int, str]] = []
     for _topic, ts, data in iter_messages(replay_path, ["/camera/frame_meta"]):
-        payload = json.loads(decode_string(data))
-        metas.append(frame_meta_entry(ts, payload))
+        metas.append(frame_meta_entry(ts, decode_dict(data)))
     meta_lt = np.array([m[0] for m in metas], dtype=np.int64)
 
     info = None

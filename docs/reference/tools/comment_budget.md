@@ -59,7 +59,12 @@ vendored code and `.serena/`.
 
 `# noqa: E501 because the URL can't wrap` counts: the justification is prose.
 
-`DATASHEET:` is the one prose exception. One line per fact, with the document, its revision, and a
+`.proto` files are not scanned: `SUFFIX_LANGUAGES` has no `.proto` entry. A comment there may
+state a field's units, range, meaning, and when it is absent, because `protoc` copies it into the
+generated C++, Python, and TypeScript. History, plan checkpoints, and the reason for a change stay
+out of `.proto` files too.
+
+`DATASHEET:` is the one prose exception in scanned files. One line per fact, with the document, its revision, and a
 locator (`table N`, `N.N.N`, `p. N`, `fig. N`). The checker fails a malformed one regardless of
 budget. Bench measurements and anything learned by trial are not datasheet facts; they go in `docs/`.
 

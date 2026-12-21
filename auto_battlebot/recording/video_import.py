@@ -11,11 +11,8 @@ from typing import Iterator
 
 import foxglove.messages as fg
 
-from auto_battlebot.recording.mcap_write import (
-    FRAME_META_JSON_SCHEMA,
-    FRAME_META_SCHEMA_NAME,
-    McapWriter,
-)
+from auto_battlebot.msg import recording_pb2
+from auto_battlebot.recording.mcap_write import McapWriter
 
 _NS = 1_000_000_000
 CAMERA_FRAME_ID = "camera"
@@ -191,11 +188,10 @@ def convert_video(
                 ),
                 stamp_ns,
             )
-            writer.log_json(
+            writer.log_proto(
                 FRAME_META_TOPIC,
-                {"image_stamp_ns": str(stamp_ns), "video_frame_index": index},
+                recording_pb2.FrameMeta(image_stamp_ns=stamp_ns, video_frame_index=index),
                 stamp_ns,
-                schema=(FRAME_META_SCHEMA_NAME, FRAME_META_JSON_SCHEMA),
             )
             written += 1
             if progress and written % 200 == 0:

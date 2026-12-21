@@ -10,6 +10,7 @@ import pytest
 
 from auto_battlebot.compat import tomllib
 from auto_battlebot.json_types import JsonObject
+from auto_battlebot.msg import recording_pb2
 from auto_battlebot.paths import REPO_ROOT
 from auto_battlebot.recording import mcap_io, mcap_write
 from auto_battlebot.verify.cli import parse_args
@@ -70,8 +71,10 @@ def write_clip(path: Path, linear: float = 0.5, dropped_frame: int | None = None
             t = (i + 1) * FRAME_NS
             if i == dropped_frame:
                 continue
-            writer.log_json(
-                "/camera/frame_meta", {"image_stamp_ns": str(t), "video_frame_index": i}, t
+            writer.log_proto(
+                "/camera/frame_meta",
+                recording_pb2.FrameMeta(image_stamp_ns=t, video_frame_index=i),
+                t,
             )
             our_x = 0.01 * i + (1.0 if i >= 30 else 0.0)
             robots = {"our_robot_1": (our_x, 0.0)}

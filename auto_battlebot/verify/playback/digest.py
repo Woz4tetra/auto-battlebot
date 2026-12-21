@@ -283,8 +283,8 @@ class ClipReadings:
         self.tracks.frames.append(decode_robot_frame(data))
 
     def frame_meta(self, data: bytes) -> None:
-        index = json.loads(data).get("video_frame_index")
-        if isinstance(index, int) and index >= 0:
+        index = mcap_io.decode_frame_meta(data).video_frame_index
+        if index >= 0:
             self.frame_indices.append(index)
 
     def transmitter(self, data: bytes) -> None:

@@ -20,11 +20,14 @@ from typing import (
 
 import cv2
 import numpy as np
+from google.protobuf.message import Message
 from mcap.reader import McapReader, make_reader
 from mcap.records import Schema
 from mcap_protobuf.decoder import DecoderFactory as _ProtobufDecoderFactory
 
 from auto_battlebot.json_types import JsonObject, JsonValue, to_float, to_int
+from auto_battlebot.msg import recording_pb2
+from auto_battlebot.recording import proto_messages
 
 _H264_IDR_NAL_TYPE = 5
 DIAGNOSTICS_TOPIC = "/diagnostics"
@@ -412,6 +415,24 @@ def decode_json(data: bytes) -> JsonObject:
     return _json_object(value, topic_of(data) or "message")
 
 
+def _generated_message(data: bytes) -> Message:
+    name = getattr(data, "schema_name", "")
+    message_class = proto_messages.message_class(name)
+    if message_class is not None:
+        return message_class.FromString(bytes(data))
+    message = _proto(data)
+    if not isinstance(message, Message):
+        raise _not_a(data, "protobuf message")
+    return message
+
+
+def decode_dict(data: bytes) -> JsonObject:
+    """The dict a message's JSON form gives, from either encoding."""
+    if encoding_of(data) == ENCODING_PROTOBUF:
+        return proto_messages.to_dict(_generated_message(data))
+    return decode_json(data)
+
+
 def _json_list(value: JsonValue) -> list[JsonValue]:
     if not isinstance(value, list):
         raise TypeError(f"expected JSON array, got {type(value).__name__}")
@@ -425,7 +446,12 @@ class FrameMeta:
 
 
 def decode_frame_meta(data: bytes) -> FrameMeta:
-    """Decode a `/camera/frame_meta` message."""
+    """Decode a `/camera/frame_meta` message from either encoding."""
+    if encoding_of(data) == ENCODING_PROTOBUF:
+        meta = recording_pb2.FrameMeta.FromString(bytes(data))
+        return FrameMeta(
+            image_stamp_ns=int(meta.image_stamp_ns), video_frame_index=int(meta.video_frame_index)
+        )
     payload = decode_json(data)
     index = payload.get("video_frame_index", payload.get("svo_frame_index", -1))
     return FrameMeta(

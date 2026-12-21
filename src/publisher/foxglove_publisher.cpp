@@ -16,6 +16,7 @@
 #include "foxglove_adapters/json_schemas.hpp"
 #include "foxglove_adapters/scene.hpp"
 #include "foxglove_adapters/transform.hpp"
+#include "msg/proto_schema.hpp"
 #include "transform_utils.hpp"
 
 namespace auto_battlebot {
@@ -66,10 +67,8 @@ FoxglovePublisher::FoxglovePublisher(std::shared_ptr<VizSink> sink,
                  mcap_recorder_),
       camera_info_("/camera/camera_info", "protobuf", sdk_schema<CameraCalibration>(), kUnlatched,
                    sink_, mcap_recorder_),
-      frame_meta_(
-          "/camera/frame_meta", "json",
-          json_schema(foxglove_adapters::kFrameMetaSchemaName, foxglove_adapters::kFrameMetaSchema),
-          kUnlatched, sink_, mcap_recorder_),
+      frame_meta_("/camera/frame_meta", "protobuf", proto_schema<msg::FrameMeta>(), kUnlatched,
+                  sink_, mcap_recorder_),
       tf_("/tf", "protobuf", sdk_schema<FrameTransforms>(), kUnlatched, sink_, mcap_recorder_),
       field_mask_("/field_mask", "protobuf", sdk_schema<CompressedImage>(), kLatched, sink_,
                   mcap_recorder_),
@@ -202,7 +201,7 @@ void FoxglovePublisher::publish_camera_data(const CameraData &data) {
 
     if (!mcap_recorder_ ||
         data.frame_identity.recording_generation == mcap_recorder_->generation()) {
-        frame_meta_.log(foxglove_adapters::to_frame_meta_json(data.frame_identity), log_time);
+        frame_meta_.log_proto(foxglove_adapters::to_frame_meta(data.frame_identity), log_time);
     }
 
     if (sink_) {

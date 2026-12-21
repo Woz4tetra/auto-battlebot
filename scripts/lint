@@ -14,6 +14,8 @@ Steps (in order):
      object types   `object` used as a Python type      (report)
   5. protocol.ts    web/src/generated/protocol.ts from remote_protocol_dump (regenerate,
                     or --dry-run check; needs build/ and web/node_modules)
+     protobuf       buf format + lint + breaking over proto/, and the generated Python and
+                    TS from scripts/gen_proto.sh (regenerate, or --dry-run check)
   6. prettier       web/src, firmware web pages         (apply, or --dry-run check)
   7. clang-tidy     C/C++ lint over src/  [cached]      (report; this tree's build/ or build-test/)
   8. mypy           Python type check (scope from mypy.ini)  [slow]
@@ -26,7 +28,7 @@ Options:
   --strict    Fail a step whose tool is missing instead of skipping it (CI).
   --only=STEP Run one step. --skip=STEP leaves one out (repeatable). Steps:
               clang-format taplo ruff-format ruff-check object-types install-scripts
-              comment-budget protocol prettier clang-tidy mypy svelte-check
+              comment-budget protocol protobuf prettier clang-tidy mypy svelte-check
   --protocol-dump=PATH
               remote_protocol_dump to read (default: build/remote_protocol_dump).
   --tidy-build=DIR
@@ -319,6 +321,46 @@ run_protocol_codegen_check() {
     fi
 }
 runs protocol && run_protocol_codegen_check
+
+BUF="$WEB_DIR/node_modules/.bin/buf"
+run_protobuf_check() {
+    header "protobuf ($FORMATTER_MODE)"
+    if [ ! -x "$BUF" ]; then
+        missing "protobuf" "web/node_modules (run scripts/build_web.sh)"
+        return
+    fi
+    local rc=0 against
+    if [ "$DRY_RUN" = true ]; then
+        (cd "$PROJECT_ROOT" && "$BUF" format -d --exit-code) || rc=1
+    else
+        (cd "$PROJECT_ROOT" && "$BUF" format -w) || rc=1
+    fi
+    (cd "$PROJECT_ROOT" && "$BUF" lint) || rc=1
+    if against=$(proto_breaking_base); then
+        (cd "$PROJECT_ROOT" && "$BUF" breaking --against "$against") || rc=1
+    else
+        echo "    no origin/main to compare against; buf breaking skipped"
+    fi
+    local gen_args=()
+    [ "$DRY_RUN" = true ] && gen_args=(--check)
+    "$PROJECT_ROOT/scripts/gen_proto.sh" "${gen_args[@]}"
+    case $? in
+        0) ;;
+        3) missing "protobuf codegen" "protoc (run install/install_protobuf.sh)" ;;
+        *) rc=1 ;;
+    esac
+    record "protobuf" $rc
+}
+
+proto_breaking_base() {
+    local git_dir base
+    git_dir=$(git -C "$PROJECT_ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
+    base=$(git -C "$PROJECT_ROOT" merge-base origin/main HEAD 2>/dev/null) ||
+        base=$(git -C "$PROJECT_ROOT" rev-parse --verify -q origin/main) || return 1
+    git -C "$PROJECT_ROOT" cat-file -e "$base:proto" 2>/dev/null || return 1
+    echo "$git_dir#ref=$base,subdir=proto"
+}
+runs protobuf && run_protobuf_check
 
 run_prettier() {
     header "prettier ($FORMATTER_MODE)"

@@ -17,6 +17,7 @@ import numpy as np
 from mcap.reader import make_reader
 
 from auto_battlebot.json_types import JsonObject, JsonScalar
+from auto_battlebot.msg import recording_pb2
 from auto_battlebot.recording import mcap_io, mcap_write
 from auto_battlebot.recording.mcap_io import (
     ArrowPrimitive,
@@ -129,14 +130,11 @@ def _convert_frame_meta(
     writer: mcap_write.McapWriter, topic: str, data: bytes, log_time: int
 ) -> None:
     payload = json.loads(_ros1_decode_string(data))
-    before = int(payload["image_stamp_ns"])
-    payload["image_stamp_ns"] = str(before)
-    index = payload.pop("svo_frame_index", payload.get("video_frame_index", NO_VIDEO_FRAME_INDEX))
-    payload.pop("svo_path", None)
-    payload["video_frame_index"] = int(index)
-    if int(payload["image_stamp_ns"]) != before:
-        raise ConversionError(f"{topic}: image_stamp_ns changed value on re-encode")
-    writer.log_json(topic, payload, log_time)
+    index = payload.get("svo_frame_index", payload.get("video_frame_index", NO_VIDEO_FRAME_INDEX))
+    meta = recording_pb2.FrameMeta(
+        image_stamp_ns=int(payload["image_stamp_ns"]), video_frame_index=int(index)
+    )
+    writer.log_proto(topic, meta, log_time)
 
 
 def _assert_contract_json(text: str) -> None:
