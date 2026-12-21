@@ -438,6 +438,8 @@ run_clang_tidy() {
         tidy_failed "cmake reconfigure of $TIDY_BUILD_DIR failed"
     elif [ ! -f "$TIDY_BUILD_DIR/compile_commands.json" ]; then
         tidy_failed "no $TIDY_BUILD_DIR/compile_commands.json"
+    elif ! cmake --build "$TIDY_BUILD_DIR" --target auto_battlebot_msg >/dev/null; then
+        tidy_failed "generating the protobuf headers in $TIDY_BUILD_DIR failed"
     else
         local pattern_args
         mapfile -t pattern_args <<<"$patterns"
