@@ -21,11 +21,15 @@ On compute-2 the installed copies, `~/.local/bin/auto_battlebot` and `~/.local/l
 
 `docker build -f docker/playback.Dockerfile -t auto-battlebot-playback:t1-37 .` on megamind built the image with the `install_protobuf.sh` layer in 994 s from this tree. The `latest` tag was left alone.
 
+## ESP-NOW dongle
+
+QT Py ESP32-S3, MAC `68:ee:8f:4b:53:50`, on pathfinder's USB, run on 2026-12-21 at `8ba86a33`. `pio test -e qtpy_hello` passed 3 of 3 in 16 s. Over 10,000 frames of the 55-byte message at 240 MHz, encode averaged 32.92 us (worst 40 us) and decode 36.15 us (worst 43 us), within 1 us of the 2026-11-29 run. The board stayed on USB after the run. The flash was backed up first to `~/Documents/espnow-dongle-backups/68ee8f4b5350_2026-12-21.bin` (8 MB, sha256 `1a25e47810b03bc7304bd2e6f671289794074d9c797362d0f2f69bb935929f44`), and `qtpy_nopsram` from this tree was flashed back after the test.
+
 ## Findings
 
 - nanopb's generator runs under the Python of whichever `pio` starts it. `~/.platformio/penv` on pathfinder has no pip, protobuf, or `grpc_tools`, so `~/.platformio/penv/bin/pio test -e native` fails with `No module named 'google'`. The repo venv's `venv/bin/pio` has both and passes. `scripts/verify` picks `pio` from `PATH` first, so it passes inside the activated venv.
 
 ## Not checked
 
-- handheld-autonomy (JetPack 7.2, Python 3.12): offline on Tailscale on 2026-12-17. JetPack 7 has no protobuf build, Python 3.12 Jetson venv install, or replay on record.
+- handheld-autonomy (JetPack 7.2, Python 3.12): out of scope for T1. JetPack 7 has no protobuf build, Python 3.12 Jetson venv install, or replay on record.
 - megamind (x86, Ubuntu 22.04): covered by the nightly once this merges; not rerun by hand.
