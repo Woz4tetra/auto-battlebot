@@ -146,7 +146,7 @@ sync_code
 sync_models() {
     if [ -d "$PROJECT_ROOT/data/models" ]; then
         echo "Syncing data/models/ to ${REMOTE_DEST}/data/models/..."
-        rsync -e "$RSYNC_SSH" --mkpath --archive --verbose --human-readable --progress \
+        rsync -e "$RSYNC_SSH" --mkpath --archive --copy-links --verbose --human-readable --progress \
             "$PROJECT_ROOT/data/models/" \
             "${REMOTE_DEST}/data/models/"
     else

@@ -22,6 +22,9 @@
 /build/
 /build-test/
 /build-docker/
+/build-debug/
+/venv
+/web/node_modules
 # Foxglove SDK is architecture-specific; the Jetson installs its own via
 # scripts/install_handheld_autonomy.sh.
 /third_party/
