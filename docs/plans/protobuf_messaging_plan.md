@@ -22,8 +22,14 @@ Phase 0 is done and gate T1 passed (#37, PR #134). `proto/auto_battlebot/msg/hel
 round-trips the same 55 golden bytes in C++, Python, TS, and nanopb, and `auto_battlebot_msg` is
 compiled into `auto_battlebot_lib` with one libprotobuf. Results are in
 `docs/experiments/protobuf/2026-11-29_gate_t1.md` and `2026-12-17_gate_t1_rerun.md`. JetPack 7
-is out of scope for T1. There is no `buf.yaml` and no real message in `proto/` yet; Phase 1 is
-next.
+is out of scope for T1.
+
+Phase 1 code is on #138: `buf.yaml`, the `scripts/lint` protobuf step, `scripts/gen_proto.sh`,
+the `.proto` comment exception, `FrameMeta` written as protobuf from C++ and Python and read in
+both encodings, and the host side of hello deleted. Gates R1 and L1 are not run yet. On
+2026-12-20 a 100 s dev-box replay of NHRL May `2026-05-02T10-06-06` wrote 2942 protobuf
+`frame_meta` messages that decode through `mcap_protobuf` and `decode_frame_meta`, and
+`verify_mcap` gave identical output before and after on three older JSON recordings.
 
 The plan was written on 2026-10-17 and checked against the tree on 2026-11-18 and again on
 2026-11-21 (`74ef2fc3`).
