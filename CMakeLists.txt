@@ -258,9 +258,30 @@ message(STATUS "GStreamer H.264 encoder (nvv4l2h264enc): ${GST_FOUND}")
 set(ESPNOW_PROTOCOL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/firmware/shared/espnow_protocol/src")
 list(APPEND AUTO_BATTLEBOT_SOURCES "${ESPNOW_PROTOCOL_DIR}/espnow_protocol.cpp")
 
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/.protobuf-version" AUTO_BATTLEBOT_PROTOBUF_VERSION)
+string(STRIP "${AUTO_BATTLEBOT_PROTOBUF_VERSION}" AUTO_BATTLEBOT_PROTOBUF_VERSION)
+list(PREPEND CMAKE_PREFIX_PATH "/opt/protobuf-${AUTO_BATTLEBOT_PROTOBUF_VERSION}")
+find_package(Protobuf ${AUTO_BATTLEBOT_PROTOBUF_VERSION}.0 EXACT CONFIG)
+if(NOT Protobuf_FOUND)
+    message(FATAL_ERROR "protobuf ${AUTO_BATTLEBOT_PROTOBUF_VERSION} not found in /opt/protobuf-${AUTO_BATTLEBOT_PROTOBUF_VERSION}. Run: bash install/install_protobuf.sh")
+endif()
+set(AUTO_BATTLEBOT_MSG_DIR "${CMAKE_CURRENT_BINARY_DIR}/msg")
+file(MAKE_DIRECTORY "${AUTO_BATTLEBOT_MSG_DIR}")
+add_library(auto_battlebot_msg OBJECT "${CMAKE_CURRENT_SOURCE_DIR}/proto/auto_battlebot/msg/hello.proto")
+set_target_properties(auto_battlebot_msg PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_link_libraries(auto_battlebot_msg PUBLIC protobuf::libprotobuf)
+target_include_directories(auto_battlebot_msg SYSTEM PUBLIC "${AUTO_BATTLEBOT_MSG_DIR}")
+protobuf_generate(
+    TARGET auto_battlebot_msg
+    LANGUAGE cpp
+    IMPORT_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/proto"
+    PROTOC_OUT_DIR "${AUTO_BATTLEBOT_MSG_DIR}"
+)
+
 add_library(auto_battlebot_lib SHARED
     ${AUTO_BATTLEBOT_SOURCES}
 )
+target_link_libraries(auto_battlebot_lib PUBLIC auto_battlebot_msg)
 if(GST_FOUND)
     target_link_libraries(auto_battlebot_lib PUBLIC PkgConfig::GST)
     target_compile_definitions(auto_battlebot_lib PUBLIC AUTO_BATTLEBOT_HAVE_GSTREAMER)
@@ -464,9 +485,10 @@ add_custom_command(TARGET auto_battlebot POST_BUILD
     COMMENT "Creating symlink to data directory"
 )
 
-set(CMAKE_INSTALL_RPATH "\$ORIGIN/../lib;\$ORIGIN/../lib64")
+set(AUTO_BATTLEBOT_PROTOBUF_LIBDIR "/opt/protobuf-${AUTO_BATTLEBOT_PROTOBUF_VERSION}/lib")
+set(CMAKE_INSTALL_RPATH "\$ORIGIN/../lib;\$ORIGIN/../lib64;${AUTO_BATTLEBOT_PROTOBUF_LIBDIR}")
 set(CMAKE_INSTALL_RPATH_USE_LINK_PATH FALSE)
-set_target_properties(auto_battlebot PROPERTIES INSTALL_RPATH "\$ORIGIN/../lib;\$ORIGIN/../lib64")
+set_target_properties(auto_battlebot auto_battlebot_lib PROPERTIES INSTALL_RPATH "\$ORIGIN/../lib;\$ORIGIN/../lib64;${AUTO_BATTLEBOT_PROTOBUF_LIBDIR}")
 
 install(TARGETS auto_battlebot auto_battlebot_lib viz_relay
     RUNTIME DESTINATION bin
