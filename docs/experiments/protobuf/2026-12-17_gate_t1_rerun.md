@@ -12,7 +12,7 @@ Recorded 2026-12-17 on branch `benw/37-protobuf-gate-t1` after merging `origin/m
 | Python round trip | 2 of 2 | 2 of 2, in the repo venv | 2 of 2, in the repo venv |
 | TS round trip (vitest) | 2 of 2 | 2 of 2, after `npm ci` | 2 of 2, after `npm ci` |
 | nanopb native env round trip | 213 of 213 native cases, `test_hello_proto` included | `test_hello_proto` 2 of 2 | `test_hello_proto` 2 of 2 |
-| Playback replay to end of SVO | `2026-04-19T17-01-18`, rc 0, 188 s | `MassD_2026-08-29/2026-08-29T11-17-26.svo2`, rc 0, 136 s, aarch64 engines | not run, no SVO on the box |
+| Playback replay to end of SVO | `2026-04-19T17-01-18`, rc 0, 188 s | `MassD_2026-08-29/2026-08-29T11-17-26.svo2`, rc 0, 136 s, aarch64 engines | same SVO, rc 0, 264 s, aarch64 engines; 129 s of it was the ZED SDK's first-run `neural_depth_light_5` optimization |
 | Live run of the installed service | not run | not run | ZED X One GS at 1920x1200 60 fps, both TensorRT models loaded, field locked, no errors in 173 journal lines |
 
 `ldd` on all three boxes: `auto_battlebot`, `remote_protocol_dump`, and `verify_mcap` each resolve one `/opt/protobuf-36.2/lib/libprotobuf.so.36.2.0`. `auto_battlebot_test` resolves the same one on pathfinder. `viz_relay` loads no libprotobuf on any of them.
