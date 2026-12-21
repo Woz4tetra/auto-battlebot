@@ -6,7 +6,7 @@ jobs:
     with:
       runs-on: jetson
       args: --fast --target jetson
-      jetson-data: true
+      playback-data: true
   x86:
     uses: ./.forgejo/workflows/verify.yml
     with:

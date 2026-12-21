@@ -8,7 +8,7 @@ on:
       args:
         type: string
         required: true
-      jetson-data:
+      playback-data:
         type: boolean
         default: false
 jobs:
@@ -33,10 +33,10 @@ jobs:
         id: link
         run: ci/link_data.sh
       - name: check clips
-        if: ${{ inputs.jetson-data }}
+        if: ${{ inputs.playback-data }}
         run: venv/bin/python -m auto_battlebot.verify.ci_clips check
       - name: build engines
-        if: ${{ inputs.jetson-data }}
+        if: ${{ inputs.playback-data }}
         run: ci/build_engines.sh
       - name: lint
         if: ${{ !cancelled() && steps.link.outcome == 'success' && inputs.runs-on == 'x86' }}
@@ -63,8 +63,14 @@ jobs:
         if: ${{ !cancelled() && steps.link.outcome == 'success' && inputs.runs-on == 'jetson' && contains(inputs.args, '--nightly') }}
         run: scripts/verify ${{ inputs.args }} --stream --group release
       - name: gtest asan
-        if: ${{ !cancelled() && steps.link.outcome == 'success' && inputs.runs-on == 'jetson' && contains(inputs.args, '--nightly') }}
+        if: ${{ !cancelled() && steps.link.outcome == 'success' && contains(inputs.args, '--nightly') }}
         run: scripts/verify ${{ inputs.args }} --stream --group gtest-asan
+      - name: gtest tsan
+        if: ${{ !cancelled() && steps.link.outcome == 'success' && inputs.runs-on == 'x86' && contains(inputs.args, '--nightly') }}
+        run: scripts/verify ${{ inputs.args }} --stream --group gtest-tsan
+      - name: firmware build
+        if: ${{ !cancelled() && steps.link.outcome == 'success' && inputs.runs-on == 'x86' && contains(inputs.args, '--nightly') }}
+        run: scripts/verify ${{ inputs.args }} --stream --group firmware-build
       - name: playback lockstep
         if: ${{ !cancelled() && steps.link.outcome == 'success' && contains(inputs.args, '--playback') }}
         run: scripts/verify ${{ inputs.args }} --stream --group playback-lockstep

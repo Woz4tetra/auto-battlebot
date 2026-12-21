@@ -227,18 +227,33 @@ TEST(VideoEncoderTest, RequestKeyframeMakesTheNextFrameAKeyframe) {
     options.input_format = VideoInputFormat::BGR;
 
     std::mutex mutex;
+    std::condition_variable packet_arrived;
     std::map<uint64_t, bool> keyframe_by_log_time;
     const bool started =
         encoder.start(options, [&](const std::byte *, size_t, uint64_t log_time_ns, bool keyframe) {
-            std::lock_guard<std::mutex> lock(mutex);
-            keyframe_by_log_time[log_time_ns] = keyframe;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                keyframe_by_log_time[log_time_ns] = keyframe;
+            }
+            packet_arrived.notify_all();
         });
     if (!started) GTEST_SKIP() << "No H.264 encoder available";
 
+    constexpr uint64_t kRequestedFrame = 8;
     for (uint64_t t = 1; t <= 12; ++t) {
         cv::Mat frame(options.height, options.width, CV_8UC3,
                       cv::Scalar(static_cast<double>(t * 10), 64, 128));
-        if (t == 8) encoder.request_keyframe();
+        if (t == kRequestedFrame) {
+            std::unique_lock<std::mutex> lock(mutex);
+            const bool drained = packet_arrived.wait_for(lock, std::chrono::seconds(5), [&] {
+                return keyframe_by_log_time.count(kRequestedFrame - 1) == 1;
+            });
+            ASSERT_TRUE(drained) << encoder.codec_name() << " held frame " << kRequestedFrame - 1
+                                 << " back for 5 s, so a keyframe request cannot be pinned to "
+                                 << "frame " << kRequestedFrame;
+            lock.unlock();
+            encoder.request_keyframe();
+        }
         encoder.submit(frame, t);
     }
     encoder.stop();
@@ -251,12 +266,7 @@ TEST(VideoEncoderTest, RequestKeyframeMakesTheNextFrameAKeyframe) {
         if (keyframe_by_log_time[t]) requested_keyframes.push_back(t);
     }
     ASSERT_EQ(requested_keyframes.size(), 1u) << encoder.codec_name();
-    if (encoder.codec_name() == "nvv4l2h264enc") {
-        EXPECT_GE(requested_keyframes[0], 7u);
-        EXPECT_LE(requested_keyframes[0], 8u);
-    } else {
-        EXPECT_EQ(requested_keyframes[0], 8u) << encoder.codec_name();
-    }
+    EXPECT_EQ(requested_keyframes[0], kRequestedFrame) << encoder.codec_name();
 }
 
 TEST(VideoEncoderTest, SubmitIndexIsPacketPositionMinusOneWhenRefusedResetPerSession) {

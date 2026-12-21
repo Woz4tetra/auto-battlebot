@@ -230,7 +230,7 @@ bool HealthLogger::parse_int(const std::string& value, int& out) {
 }
 
 bool HealthLogger::start_tegrastats_stream() {
-    if (tegrastats_pipe_) {
+    if (tegrastats_) {
         return true;
     }
     if (tegrastats_unavailable_) {
@@ -246,25 +246,19 @@ bool HealthLogger::start_tegrastats_stream() {
     }
 
     const int interval_ms = std::max(250, config_.sample_period_ms);
-    const std::string command = "tegrastats --interval " + std::to_string(interval_ms) + " 2>&1";
-    FILE* pipe = popen(command.c_str(), "r");
-    if (!pipe) {
+    tegrastats_ =
+        ChildOutputStream::spawn({"tegrastats", "--interval", std::to_string(interval_ms)});
+    if (!tegrastats_) {
         DiagnosticsData data;
         data["enabled"] = config_.tegrastats_enable ? 1 : 0;
         data["available"] = 0;
         logger_->warning("tegrastats", data, "failed to start tegrastats stream");
         return false;
     }
-    tegrastats_pipe_ = std::shared_ptr<FILE>(pipe, [](FILE* p) {
-        if (p) {
-            pclose(p);
-        }
-    });
-
     return true;
 }
 
-void HealthLogger::stop_tegrastats_stream() { tegrastats_pipe_.reset(); }
+void HealthLogger::stop_tegrastats_stream() { tegrastats_.reset(); }
 
 bool HealthLogger::collect_tegrastats() {
     const auto collect_start = std::chrono::steady_clock::now();
@@ -278,7 +272,7 @@ bool HealthLogger::collect_tegrastats() {
     data["available"] = 1;
     std::string line;
     pollfd pfd{};
-    pfd.fd = fileno(tegrastats_pipe_.get());
+    pfd.fd = fileno(tegrastats_->file());
     pfd.events = POLLIN;
     const int ready = poll(&pfd, 1, 250);
     if (ready <= 0 || (pfd.revents & POLLIN) == 0) {
@@ -288,7 +282,7 @@ bool HealthLogger::collect_tegrastats() {
 
     char buffer[2048];
     int lines_read = 0;
-    while (fgets(buffer, sizeof(buffer), tegrastats_pipe_.get()) != nullptr) {
+    while (fgets(buffer, sizeof(buffer), tegrastats_->file()) != nullptr) {
         lines_read++;
         const std::string candidate = trim(buffer);
         if (!candidate.empty()) {
@@ -309,7 +303,7 @@ bool HealthLogger::collect_tegrastats() {
     data["lines_read"] = lines_read;
 
     if (line.empty()) {
-        if (feof(tegrastats_pipe_.get())) {
+        if (feof(tegrastats_->file())) {
             stop_tegrastats_stream();
             logger_->warning("tegrastats", data, "tegrastats stream ended");
             return false;

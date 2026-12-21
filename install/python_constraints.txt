@@ -42,6 +42,7 @@ tomli==2.5.0; python_version < "3.11"
 torchmetrics==1.9.0
 tqdm==4.67.3
 trimesh==4.11.5
+types-protobuf==7.35.1.20261122
 types-requests==2.33.0.20260518
 types-tqdm==4.68.0.20260608
 typing-extensions==4.15.0

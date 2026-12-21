@@ -52,6 +52,10 @@ class FfmpegH264Backend : public H264Backend {
             av_opt_set(context_->priv_data, "tune", "zerolatency", 0);
             if (options_.software_preview) context_->thread_count = 1;
         }
+        if (name_ == "h264_nvenc") {
+            av_opt_set(context_->priv_data, "zerolatency", "1", 0);
+            av_opt_set_int(context_->priv_data, "delay", 0, 0);
+        }
         av_opt_set(context_->priv_data, "forced-idr", "1", 0);
         if (avcodec_open2(context_, codec, nullptr) < 0) {
             return false;

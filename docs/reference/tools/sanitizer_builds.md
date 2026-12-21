@@ -10,6 +10,8 @@
 
 Both runtimes ship with GCC (`libgcc-13-dev`); nothing extra is installed.
 
+CI runs the same builds through `scripts/verify`: the `gtest-asan` group on both nightlies and `gtest-tsan` on the x86 nightly, with the settings below.
+
 ## What the script sets
 
 | Setting | Why |
