@@ -54,8 +54,11 @@ change, regenerate the fixtures with `python tests/fixtures/generators/make_msg_
   the link size budget first.
 - **Delete a field**: mark its number and name `reserved`.
 - **Never change** a field's type or number.
-- **Rename** only when nothing outside the tree reads the name. Foxglove message paths and
-  `mcap_io.decode_dict` both use field names.
+- **Rename** a field only when nothing outside the tree reads the name. Foxglove message paths use
+  field names.
+- **Never rename or move a recorded message** to another name or package. Its full name is the
+  MCAP schema name, and the typed decoders return the generated class for it. `buf breaking`
+  uses `WIRE_JSON`, which does not check message names, so this rule is on review.
 
 Old recordings stay readable: every reader picks JSON or protobuf from the channel's
 `message_encoding`.

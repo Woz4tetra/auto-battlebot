@@ -23,8 +23,9 @@ from auto_battlebot.control.plant import FULL_MODEL, PlantParams, wrap_angle
 from auto_battlebot.recording import svo2
 from auto_battlebot.recording.mcap_io import (
     decode_camera_info,
-    decode_dict,
+    decode_frame_meta,
     decode_tf_message,
+    frame_meta_svo_path,
     iter_messages,
 )
 
@@ -57,20 +58,21 @@ def decode_full_frame(jpeg: bytes, width: int, height: int) -> np.ndarray | None
     return np.asarray(img)
 
 
-def frame_meta_entry(log_time_ns: int, payload: dict) -> tuple[int, int, int, str]:
+def frame_meta_entry(log_time_ns: int, data: bytes) -> tuple[int, int, int, str]:
     """(log time, image stamp, video frame index or -1, separate SVO path or empty)."""
+    meta = decode_frame_meta(data)
     return (
         log_time_ns,
-        int(payload["image_stamp_ns"]),
-        int(payload.get("video_frame_index", payload.get("svo_frame_index", -1))),
-        payload.get("svo_path", ""),
+        meta.image_stamp_ns,
+        meta.video_frame_index,
+        frame_meta_svo_path(data),
     )
 
 
 def load_camera_track(replay_path: Path | str) -> CameraTrack:
     metas: list[tuple[int, int, int, str]] = []
     for _topic, ts, data in iter_messages(replay_path, ["/camera/frame_meta"]):
-        metas.append(frame_meta_entry(ts, decode_dict(data)))
+        metas.append(frame_meta_entry(ts, data))
     meta_lt = np.array([m[0] for m in metas], dtype=np.int64)
 
     info = None
