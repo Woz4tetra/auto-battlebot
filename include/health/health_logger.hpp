@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "diagnostics_logger/diagnostics_module_logger.hpp"
+#include "health/child_output_stream.hpp"
 #include "health/config.hpp"
 
 namespace auto_battlebot {
@@ -29,7 +30,7 @@ class HealthLogger {
     std::shared_ptr<DiagnosticsModuleLogger> logger_;
     std::chrono::steady_clock::time_point last_sample_time_;
     bool has_sampled_ = false;
-    std::shared_ptr<FILE> tegrastats_pipe_;
+    std::unique_ptr<ChildOutputStream> tegrastats_;
     bool tegrastats_unavailable_ = false;
     bool compute_mode_initialized_ = false;
 
