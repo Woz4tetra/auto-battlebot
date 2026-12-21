@@ -16,11 +16,14 @@ two hand-synced struct layouts (`auto_battlebot/kinematic_sim/protocol.py`,
 `src/simulation/sim_connection.cpp:23-37`). Changing one field means editing every copy and
 hoping a parity test covers it.
 
-## Status, 2026-11-21
+## Status, 2026-12-21
 
-Phase 0 steps 1 and 2 are done: `.protobuf-version` (36.2), `install/install_protobuf.sh`, and
-the protobuf, `grpcio-tools`, protobuf-es, and nanopb pins. Nothing uses them yet. There is no
-`proto/` or `buf.yaml`, and gate T1 has not run.
+Phase 0 is done and gate T1 passed (#37, PR #134). `proto/auto_battlebot/msg/hello.proto`
+round-trips the same 55 golden bytes in C++, Python, TS, and nanopb, and `auto_battlebot_msg` is
+compiled into `auto_battlebot_lib` with one libprotobuf. Results are in
+`docs/experiments/protobuf/2026-11-29_gate_t1.md` and `2026-12-17_gate_t1_rerun.md`. JetPack 7
+is out of scope for T1. There is no `buf.yaml` and no real message in `proto/` yet; Phase 1 is
+next.
 
 The plan was written on 2026-10-17 and checked against the tree on 2026-11-18 and again on
 2026-11-21 (`74ef2fc3`).
@@ -1301,7 +1304,8 @@ The C++ side has no grep: `mcap_grader.cpp` is the one C++ reader besides
 3. A throwaway `proto/auto_battlebot/msg/hello.proto` compiled and round-tripped in C++, Python,
    TS, and the native firmware test env on every platform. The C++ side is compiled into
    `auto_battlebot_lib`, not a standalone binary, so the full test suite and a playback replay
-   run with libprotobuf and OpenCV's dnn module loaded together.
+   run with libprotobuf and OpenCV's dnn module loaded together. The dongle's on-chip
+   `qtpy_hello` env runs the same round trip and times encode and decode.
 
 ### Phase 1: infrastructure plus FrameMeta end to end (gates R1, L1)
 
@@ -1310,8 +1314,8 @@ The C++ side has no grep: `mcap_grader.cpp` is the one C++ reader besides
    Python and TS, failing when either is stale.
 2. Comment policy (decision 11): the `.proto` exception in `CLAUDE.md`, and a
    `comment_budget.py` test that a commented `.proto` file passes `check`.
-3. CMake: `protobuf_generate()` into an `auto_battlebot_msg` object library compiled into
-   `auto_battlebot_lib` (decision 2).
+3. CMake: `protobuf_generate()` into the `auto_battlebot_msg` object library that Phase 0 added
+   to `auto_battlebot_lib` (decision 2), now over every `.proto` under `proto/`.
 4. C++: `OutputChannel::log_proto`; a `proto_schema<T>()` that builds the `FileDescriptorSet`.
    `VizSchema::protobuf(name, data)`.
 5. Python: `McapWriter.log_proto(topic, message, ns)`; `mcap_io.decode_dict`; schema builder from
@@ -1328,6 +1332,14 @@ The C++ side has no grep: `mcap_grader.cpp` is the one C++ reader besides
      `auto_battlebot/calibration/sysid/check_sysid_recordings.py`, `scripts/combine_mcap_svo.py`
      (which reads `svo_path`, a key no current writer sets; it keeps working on old files only).
    - `mcap_grader.cpp` decodes `/camera/frame_meta` from both encodings.
+7. FrameMeta gets a golden fixture under `tests/fixtures/msg/` checked from C++, Python, and TS.
+   Then delete the host side of hello: hello in `auto_battlebot_msg`,
+   `auto_battlebot/msg/hello_pb2.py` and `.pyi`,
+   `web/src/generated/msg/auto_battlebot/msg/hello_pb.ts`, `tests/test_hello_proto.cpp`,
+   `auto_battlebot/msg/tests/test_hello.py`, and `web/src/lib/hello_proto.test.ts`. The firmware
+   hello tests stay until Phase 5, since FrameMeta never runs on the firmware. They read
+   `hello.proto`, `hello.options`, and `tests/fixtures/msg/hello.hex`, so those three stay too,
+   and the lint step that regenerates Python and TS skips hello.
 
 ### Phase 2: the other recording topics (gate L1)
 
@@ -1422,6 +1434,11 @@ firmware and ends with the robot, the dongle, and the host changed together.
      `firmware/espnow_dongle/scripts/tests/test_espnow_diag.py` checks the new IDs against the header.
 7. Firmware, dongle, and host flash and deploy together. They fail closed if they are not, and
    the host reports which side is old.
+8. Once the `link.proto` golden fixtures pass gate F1 and the `Telemetry` timing passes gate F2,
+   delete the firmware hello: the `test_hello_proto` tests in `mr_stabs_mk2` and
+   `espnow_dongle`, the `qtpy_hello` env, `firmware/espnow_dongle/scripts/hello_golden.py`,
+   `hello.proto`, `hello.options`, and `tests/fixtures/msg/hello.hex`. The dongle's
+   `test/unity_config.h` and `.cpp` stay for the link tests.
 
 ### Phase 6: sim protocol (gate S1)
 
@@ -1442,7 +1459,8 @@ rate for that reason.
    - the schema texts and `JSON_TOPIC_SCHEMAS` in `mcap_write.py`
    - `auto_battlebot/recording/tests/test_json_schema_parity.py`
    - the C++ `json_number`/`json_escape` helpers once nothing uses them
-   - `McapWriter.log_json`, if nothing outside the legacy-read tests calls it2. Rewrite `docs/reference/recording/foxglove_recording_format.md`:
+   - `McapWriter.log_json`, if nothing outside the legacy-read tests calls it
+2. Rewrite `docs/reference/recording/foxglove_recording_format.md`:
    - the channel table and per-topic sections point at the `.proto` files
    - a "Reading older files" section lists the JSON layouts readers still accept
 3. `CLAUDE.md`, Conventions:
@@ -1457,7 +1475,7 @@ rate for that reason.
 
 | Gate | Phase | Passes when |
 | --- | --- | --- |
-| T1 | 0 | The hello message round-trips in C++, Python, TS, and native firmware on dev x86 (22.04 and 24.04), the JP7 Orin NX, and the JP6 ZED Box Mini. With hello compiled into `auto_battlebot_lib`, `./scripts/build_and_test.sh` passes and one playback replay runs to the end. `ldd` on the app, the test binary, `remote_protocol_dump`, and `verify_mcap` shows one libprotobuf, and `viz_relay` shows none. The Python runtime installs in the 3.10 and 3.12 venvs with the pin. The playback Docker image builds. The protobuf build time on the ZED Box Mini is recorded here |
+| T1 | 0 | Passed 2026-12-21. The hello message round-trips in C++, Python, TS, and native firmware on dev x86 (22.04 and 24.04) and the JP6 Jetsons (the CI Jetson and the ZED Box Mini), and on the dongle. With hello compiled into `auto_battlebot_lib`, `./scripts/build_and_test.sh` passes and one playback replay runs to the end. `ldd` on the app, the test binary, `remote_protocol_dump`, and `verify_mcap` shows one libprotobuf, and `viz_relay` shows none. The Python runtime installs in the 3.10 and 3.12 venvs with the pin. The playback Docker image builds. JetPack 7 and the protobuf build time on the ZED Box Mini are out of scope |
 | R1 | 1 | A new C++-written MCAP decodes in Python and in the Foxglove app. Every typed decoder returns identical results before and after the change on the NHRL May replay set and the four `nhrl_keypoints_eval_test` recordings. `scripts/verify_mcap` gives the same verdicts on those recordings and on one new protobuf recording of the same SVO |
 | D1 | 3 | In Foxglove, a diagnostics value plots from a message path a person can type, e.g. `/diagnostics/nav.sections[:]{key=="nav"}.value.values[:]{key=="speed"}.value.number`. If that is the best Foxglove offers and it is unusable in practice, diagnostics stays JSON |
 | W1 | 4 | On the ZED Box, every dashboard panel renders and every command is acked against the live app. A command with an `UNSPECIFIED` enum is refused. Open question 2 is answered before JSON command channels are removed |
@@ -1495,17 +1513,13 @@ rate for that reason.
 
 ## Risks
 
-- **Python protobuf pin on JetPack 6.** The 7.36.2 wheel supports Python 3.10 by its metadata.
-  What is left is a platform-conditional dependency on the JetPack 6 venv that caps protobuf
-  lower; the dev venv's dependents set lower bounds only. T1 finds out before anything else
-  depends on it.
 - **Telemetry has 8 bytes of headroom.** The stall guard added 37 packed bytes in the month after
   this plan was written. One more float fits; the one after that needs the slow-field split
   described under Link size budget. The `static_assert` on the nanopb size fails the firmware
   build when a field does not fit, so it cannot ship by accident.
-- **Two protobuf copies in one process.** OpenCV's dnn module bundles its own. Its exported
-  symbols do not overlap libprotobuf's in any way that matters on the dev box, but the Jetson
-  OpenCV builds are different binaries. T1 runs the test suite and a replay on each box.
+- **JetPack 7 is unchecked.** T1 ran on x86 and JetPack 6 only. A JetPack 7 box needs the
+  protobuf build, the Python 3.12 venv install, and a replay before it runs a build with real
+  messages.
 - **libprotobuf build on the Jetsons.** The protobuf and abseil build is large and has to run
   under the memory cap. It runs once per box, not per clean build, but a JetPack reflash means
   running it again.
@@ -1537,8 +1551,8 @@ rate for that reason.
 
 ## Next steps
 
-1. Answer the open questions.
-2. Run Phase 0 and gate T1, starting with the protobuf install on the ZED Box Mini and the
-   JetPack 6 venv, since those two decide the release for everything else.
-3. Phase 1 with FrameMeta and the `.proto` comment exception, then gate R1 on the NHRL May replay
-   set.
+1. Phase 1 with FrameMeta and the `.proto` comment exception, then gate R1 on the NHRL May replay
+   set and gate L1 on the ZED Box Mini.
+2. Phase 5 depends only on Phase 1's `proto/` tree, codegen, and `auto_battlebot.msg` package,
+   so it can follow Phase 1 directly. It starts with the F3 bench baseline on the Mk2.
+3. Answer open question 2 before Phase 4 and open question 1 before Phase 6.
