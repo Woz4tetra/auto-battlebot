@@ -24,8 +24,6 @@ Interfaces live in `include/<module>/`, implementations in `src/<module>/`. Thes
   (`docs/reference/tools/thread_safety.md`)
 - Remote UI status topics and commands are added in `include/remote/protocol.hpp` (one row each,
   structs in `include/remote/messages.hpp`); `./scripts/lint` regenerates the web page's types
-- Foxglove topics are rows of `kVizTopics` in `include/publisher/viz_topics.hpp`, never a string
-  literal at the call site
 - No blocking calls in the main perception loop. The latency budget is tight
 
 ## Formatting and lint
@@ -36,7 +34,8 @@ Interfaces live in `include/<module>/`, implementations in `src/<module>/`. Thes
   reformat the tree inconsistently. Every platform install sets it up; to repair it alone run
   `./install/install_llvm_toolchain.sh`. `scripts/lint` uses the versioned binaries and skips the
   step if they are absent
-- `./scripts/lint` runs `clang-tidy` over `src/` and needs `build/` (`scripts/build.sh`)
+- `./scripts/lint` runs `clang-tidy` over `src/` against whichever of this tree's `build/` or
+  `build-test/` is configured (`--tidy-build=DIR` picks one)
 
 ## clang-tidy cache
 
