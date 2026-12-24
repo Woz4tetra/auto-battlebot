@@ -20,13 +20,13 @@ from foxglove.messages import FoxgloveMessage
 from google.protobuf.message import Message
 
 from auto_battlebot.json_types import JsonScalar, JsonValue
+from auto_battlebot.msg import diagnostics_pb2
 from auto_battlebot.recording import mcap_io, proto_messages
 
 _NS = 1_000_000_000
 
 FRAME_META_SCHEMA_NAME = "auto_battlebot.FrameMeta"
 DETECTIONS_SCHEMA_NAME = "auto_battlebot.Detections"
-DIAGNOSTICS_SCHEMA_NAME = "auto_battlebot.Diagnostics"
 ESP32_DIAGNOSTICS_SCHEMA_NAME = "auto_battlebot.Esp32Diagnostics"
 APRILTAG_ROBOT_TAGS_SCHEMA_NAME = "auto_battlebot.AprilTagRobotTags"
 
@@ -34,7 +34,6 @@ FRAME_META_JSON_SCHEMA = """{"type":"object","title":"auto_battlebot.FrameMeta",
 
 DETECTIONS_JSON_SCHEMA = """{"type":"object","title":"auto_battlebot.Detections","properties":{"stamp":{"type":"number","description":"Frame stamp in seconds"},"w":{"type":"integer","description":"Image width in pixels"},"h":{"type":"integer","description":"Image height in pixels"},"dets":{"type":"array","items":{"type":"object","properties":{"x1":{"type":"number"},"y1":{"type":"number"},"x2":{"type":"number"},"y2":{"type":"number"},"conf":{"type":"number"},"class_id":{"type":"integer"},"label":{"type":"string"},"kps":{"type":"array","description":"Keypoints as [x, y, confidence] in image pixels","items":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3}}},"required":["x1","y1","x2","y2","conf","class_id","label"]}}},"required":["stamp","w","h","dets"]}"""  # noqa: E501
 
-DIAGNOSTICS_JSON_SCHEMA = """{"type":"object","title":"auto_battlebot.Diagnostics","description":"One key per subsection of a diagnostics module; the empty subsection is keyed by the module name","additionalProperties":{"type":"object","properties":{"level":{"type":"integer","description":"0 OK, 1 WARN, 2 ERROR, 3 STALE"},"message":{"type":"string"},"age_ms":{"type":"number","description":"Milliseconds since the subsection was last logged"},"held":{"type":"boolean","description":"Not logged since the previous message for this module; the values repeat it"},"values":{"type":"object","additionalProperties":{"type":["number","string","null"]}}},"required":["level","message","values"]}}"""  # noqa: E501
 
 ESP32_DIAGNOSTICS_JSON_SCHEMA = """{"type":"object","title":"auto_battlebot.Esp32Diagnostics","description":"One Mr Stabs Mk2 firmware diagnostics event","properties":{"host_receive_ns":{"type":"integer","description":"Host wall clock when the line arrived, ns; also the MCAP log time"},"timestamp_ms":{"type":"integer","description":"Robot clock, ms"},"radio_connected":{"type":"boolean"},"armed":{"type":"boolean"},"a_percent":{"type":"number"},"b_percent":{"type":"number"},"button_state":{"type":"boolean"},"flip_switch":{"type":"integer"},"left_cmd":{"type":"number","description":"Left motor command after PID and mixer, percent"},"right_cmd":{"type":"number","description":"Right motor command after PID and mixer, percent"},"accel_x":{"type":"number"},"accel_y":{"type":"number"},"accel_z":{"type":"number"},"is_upside_down":{"type":"boolean"},"loop_us":{"type":"integer"},"wifi_clients":{"type":"integer"},"orientation_x":{"type":"number","description":"BNO055 Euler angle, degrees"},"orientation_y":{"type":"number","description":"BNO055 Euler angle, degrees"},"orientation_z":{"type":"number","description":"BNO055 Euler angle, degrees"},"pid_setpoint":{"type":"number"},"pid_output":{"type":"number"},"vbat":{"type":["number","null"],"description":"Pack voltage, V; null when the firmware sends none"},"ibat":{"type":["number","null"],"description":"Pack current, A, positive discharging; null when the firmware sends none"},"yaw_rate":{"type":["number","null"],"description":"deg/s clockwise; null when the firmware sends none"},"yaw_rate_cmd":{"type":["number","null"],"description":"deg/s clockwise; null when the yaw loop is not running or the firmware sends none"},"motor_rise_left":{"type":["number","null"],"description":"Left winding temperature rise above ambient from the guard thermal model, C; null when the firmware sends none"},"motor_rise_right":{"type":["number","null"],"description":"Right winding temperature rise above ambient from the guard thermal model, C; null when the firmware sends none"},"motor_speed_left":{"type":["number","null"],"description":"Left motor shaft speed, rad/s, signed; null when the firmware sends none"},"motor_speed_right":{"type":["number","null"],"description":"Right motor shaft speed, rad/s, signed; null when the firmware sends none"},"motor_amps_left":{"type":["number","null"],"description":"Left estimated winding current, A; null when the firmware sends none"},"motor_amps_right":{"type":["number","null"],"description":"Right estimated winding current, A; null when the firmware sends none"},"guard_scale":{"type":["number","null"],"description":"Stall guard command scale; 1 passes commands through, below 1 is limiting; null when the firmware sends none"},"guard_gain":{"type":["number","null"],"description":"Stall guard shunt correction gain on the model current; null when the firmware sends none"},"guard_state":{"type":["integer","null"],"description":"Stall guard state: 0 OFF, 1 NOMINAL, 2 HOT, 3 LIMITING, 4 TRIPPED; null when the firmware sends none"},"guard_sensors":{"type":["integer","null"],"description":"Stall guard current sources: 0 FUSED, 1 SHUNT_ONLY, 2 ERPM_ONLY, 3 NONE; null when the firmware sends none"},"stall_flags":{"type":["integer","null"],"description":"Bit 0 left motor stalled, bit 1 right; null when the firmware sends none"},"erpm_crc_errors":{"type":["integer","null"],"description":"eRPM telemetry CRC errors, both ESCs summed since boot; null when the firmware sends none"},"seq":{"type":["integer","null"],"description":"Firmware row counter, +1 per row sent; a gap means dropped rows; null when the firmware sends none"},"backfill":{"type":["boolean","null"],"description":"Row from the telemetry ring that waited for a poll or for the link; its host_receive_ns is late, so clock fits skip it; null on event-stream rows"}},"required":["host_receive_ns","timestamp_ms","radio_connected","armed","a_percent","b_percent","button_state","flip_switch","left_cmd","right_cmd","accel_x","accel_y","accel_z","is_upside_down","loop_us","wifi_clients","orientation_x","orientation_y","orientation_z","pid_setpoint","pid_output","vbat","ibat","yaw_rate","yaw_rate_cmd","motor_rise_left","motor_rise_right","motor_speed_left","motor_speed_right","motor_amps_left","motor_amps_right","guard_scale","guard_gain","guard_state","guard_sensors","stall_flags","erpm_crc_errors","seq","backfill"]}"""  # noqa: E501
 
@@ -378,6 +377,41 @@ def json_number(value: JsonScalar | np.integer | np.floating) -> JsonScalar:
     return value
 
 
+_DIAGNOSTIC_LEVELS = (
+    diagnostics_pb2.DIAGNOSTIC_LEVEL_OK,
+    diagnostics_pb2.DIAGNOSTIC_LEVEL_WARN,
+    diagnostics_pb2.DIAGNOSTIC_LEVEL_ERROR,
+    diagnostics_pb2.DIAGNOSTIC_LEVEL_STALE,
+)
+
+
+def diagnostics_message(
+    sections: Mapping[str, mcap_io.DiagnosticSection],
+) -> diagnostics_pb2.Diagnostics:
+    """The `/diagnostics/<module>` message for sections keyed by subsection name."""
+    message = diagnostics_pb2.Diagnostics()
+    for name, section in sections.items():
+        out = message.sections[name]
+        out.level = _DIAGNOSTIC_LEVELS[section.level]
+        out.message = section.message
+        out.age_ms = section.age_ms
+        out.held = section.held
+        for key, value in section.values.items():
+            _set_diagnostic_value(out.values[key], value)
+    return message
+
+
+def _set_diagnostic_value(out: diagnostics_pb2.DiagnosticValue, value: JsonValue) -> None:
+    if isinstance(value, str):
+        out.text = value
+    elif isinstance(value, int):
+        out.integer = value
+    elif value is None or isinstance(value, float):
+        out.number = math.nan if value is None else value
+    else:
+        raise TypeError(f"diagnostics value must be a scalar, got {type(value).__name__}")
+
+
 class _Channel(Protocol):
     @property
     def log(self) -> Callable[..., None]: ...
@@ -551,14 +585,10 @@ class McapWriter:
         channel.log(payload, log_time=int(log_time_ns))
 
     def log_diagnostics(
-        self, module: str, sections: Mapping[str, JsonValue], log_time_ns: int
+        self, module: str, sections: Mapping[str, mcap_io.DiagnosticSection], log_time_ns: int
     ) -> None:
-        self.log_json(
-            f"{mcap_io.DIAGNOSTICS_TOPIC_PREFIX}{module}",
-            sections,
-            log_time_ns,
-            schema=(DIAGNOSTICS_SCHEMA_NAME, DIAGNOSTICS_JSON_SCHEMA),
-        )
+        topic = f"{mcap_io.DIAGNOSTICS_TOPIC_PREFIX}{module}"
+        self.log_proto(topic, diagnostics_message(sections), log_time_ns)
 
     def close(self) -> None:
         if self._closed:

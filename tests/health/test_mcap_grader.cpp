@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "auto_battlebot/msg/diagnostics.pb.h"
 #include "auto_battlebot/msg/recording.pb.h"
 #include "auto_battlebot/msg/status/status.pb.h"
 #include "auto_battlebot/msg/telemetry.pb.h"
@@ -73,6 +74,7 @@ struct Session {
     bool protobuf_frame_meta = false;
     bool protobuf_status = false;
     bool protobuf_telemetry = false;
+    bool protobuf_diagnostics = false;
 };
 
 bool in_gap(const Session &session, double t) {
@@ -86,6 +88,24 @@ json diagnostics(const std::string &subsection, const json &values) {
     return {{subsection, {{"level", 0}, {"message", ""}, {"held", false}, {"values", values}}}};
 }
 
+std::string diagnostics_bytes(const json &sections) {
+    msg::Diagnostics message;
+    for (const auto &[name, section] : sections.items()) {
+        auto &out = (*message.mutable_sections())[name];
+        out.set_level(msg::DIAGNOSTIC_LEVEL_OK);
+        out.set_held(section.at("held"));
+        for (const auto &[key, value] : section.at("values").items()) {
+            auto &scalar = (*out.mutable_values())[key];
+            if (value.is_number_float()) {
+                scalar.set_number(value);
+            } else {
+                scalar.set_integer(value);
+            }
+        }
+    }
+    return message.SerializeAsString();
+}
+
 std::filesystem::path write_session(const std::string &name, const Session &session) {
     const auto path = std::filesystem::temp_directory_path() /
                       ("mcap_grader_" + std::to_string(getpid()) + "_" + name + ".mcap");
@@ -96,6 +116,10 @@ std::filesystem::path write_session(const std::string &name, const Session &sess
         const auto parsed = google::protobuf::json::JsonStringToMessage(value.dump(), &message);
         ASSERT_TRUE(parsed.ok()) << parsed.message();
         writer.write_bytes(topic, "protobuf", t, message.SerializeAsString());
+    };
+    const auto write_diagnostics = [&](const std::string &topic, double t, const json &value) {
+        if (!session.protobuf_diagnostics) return writer.write(topic, t, value);
+        writer.write_bytes(topic, "protobuf", t, diagnostics_bytes(value));
     };
     write_status(msg::status::ResolvedConfig{}, "/status/config", 0.0,
                  {{"profile", "test"},
@@ -128,11 +152,12 @@ std::filesystem::path write_session(const std::string &name, const Session &sess
                 opentx.update(diagnostics("link_statistics", {{"up_lq", 100}}));
             }
             if (session.transmitter == "OpenTxTransmitter") {
-                writer.write("/diagnostics/opentx_transmitter", t, opentx);
+                write_diagnostics("/diagnostics/opentx_transmitter", t, opentx);
             }
-            writer.write("/diagnostics/kalman_motion_estimator", t,
-                         diagnostics("opponent_NEUTRAL_ROBOT_1",
-                                     {{"position_sigma_major_axis_m", session.opponent_sigma_m}}));
+            write_diagnostics(
+                "/diagnostics/kalman_motion_estimator", t,
+                diagnostics("opponent_NEUTRAL_ROBOT_1",
+                            {{"position_sigma_major_axis_m", session.opponent_sigma_m}}));
         }
         if (session.transmitter == "EspNowTransmitter") {
             json telemetry = {{"yaw_rate", 0.0},
@@ -214,6 +239,21 @@ TEST(McapGraderTest, ProtobufTelemetryGradesTheSameAsJson) {
     std::filesystem::remove(proto_path);
     from_json.path = from_proto.path;
     EXPECT_NE(find(from_proto, PerformanceCheck::THERMAL_TRIP), nullptr);
+    EXPECT_EQ(format_grade(from_proto), format_grade(from_json));
+}
+
+TEST(McapGraderTest, ProtobufDiagnosticsGradeTheSameAsJson) {
+    Session session;
+    session.opponent_sigma_m = 122.0;
+    const auto json_path = write_session("diagnostics_json", session);
+    session.protobuf_diagnostics = true;
+    const auto proto_path = write_session("diagnostics_proto", session);
+    McapGrade from_json = grade_mcap(json_path, PerformanceMonitorConfiguration{});
+    const McapGrade from_proto = grade_mcap(proto_path, PerformanceMonitorConfiguration{});
+    std::filesystem::remove(json_path);
+    std::filesystem::remove(proto_path);
+    from_json.path = from_proto.path;
+    EXPECT_NE(find(from_proto, PerformanceCheck::PHANTOM_TRACK), nullptr);
     EXPECT_EQ(format_grade(from_proto), format_grade(from_json));
 }
 

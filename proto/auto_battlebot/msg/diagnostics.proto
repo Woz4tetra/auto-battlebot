@@ -1,0 +1,38 @@
+syntax = "proto3";
+
+package auto_battlebot.msg;
+
+enum DiagnosticLevel {
+  DIAGNOSTIC_LEVEL_UNSPECIFIED = 0;
+  DIAGNOSTIC_LEVEL_OK = 1;
+  DIAGNOSTIC_LEVEL_WARN = 2;
+  DIAGNOSTIC_LEVEL_ERROR = 3;
+  DIAGNOSTIC_LEVEL_STALE = 4;
+}
+
+// The C++ DiagnosticScalar: int, double, or string.
+message DiagnosticValue {
+  oneof kind {
+    // NaN and infinities are kept.
+    double number = 1;
+    int64 integer = 2;
+    string text = 3;
+  }
+}
+
+message DiagnosticSection {
+  DiagnosticLevel level = 1;
+  string message = 2;
+  // Milliseconds since the subsection was last logged.
+  double age_ms = 3;
+  // Not logged since the previous message for this module; the values repeat it.
+  bool held = 4;
+  // Flattened keys, "/"-joined, as flatten_diagnostics_data produces them.
+  map<string, DiagnosticValue> values = 5;
+}
+
+// /diagnostics/<module>.
+message Diagnostics {
+  // One entry per subsection; the empty subsection is keyed by the module name.
+  map<string, DiagnosticSection> sections = 1;
+}

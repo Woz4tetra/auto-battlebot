@@ -17,7 +17,7 @@ from auto_battlebot.perception.sensing_model import SPEC_VERSION, SensingModelFi
 from auto_battlebot.perception.sysid_sessions import OUT as OPPONENT_OUT
 from auto_battlebot.recording.mcap_io import (
     TRACKS_TOPIC,
-    decode_json,
+    decode_diagnostics,
     decode_tracks,
     iter_messages,
 )
@@ -211,20 +211,17 @@ def load_replay(mcap: Path) -> tuple[list[Track], Scene]:
     opp: dict[str, list[tuple[float, ...]]] = {}
     ours: list[tuple[float, ...]] = []
     for _topic, log_ns, data in iter_messages(mcap, ["/diagnostics/kalman_motion_estimator"]):
-        msg = decode_json(data)
-        heading = msg.get("our_heading")
-        if heading and not as_dict(heading, "our_heading")["held"]:
-            values = as_dict(as_dict(heading, "our_heading")["values"], "values")
+        sections = decode_diagnostics(data)
+        heading = sections.get("our_heading")
+        if heading and not heading.held:
+            values = heading.values
             stamp = log_ns / 1e9 - as_float(values["stamp_age_s"], "stamp_age_s")
             yaw = math.radians(as_float(values["measured_yaw_deg"], "measured_yaw_deg"))
             ours.append((stamp, yaw, math.nan, math.nan))
-        for key, raw in msg.items():
-            if not key.startswith("opponent_measurement_THEIR_ROBOT"):
+        for key, section in sections.items():
+            if not key.startswith("opponent_measurement_THEIR_ROBOT") or section.held:
                 continue
-            entry = as_dict(raw, key)
-            if entry["held"]:
-                continue
-            values = as_dict(entry["values"], "values")
+            values = section.values
             if int(as_float(values["keypoint"], "keypoint")) != 1:
                 continue
             opp.setdefault(key[len("opponent_measurement_") :], []).append(

@@ -7,6 +7,7 @@
 #include <string>
 
 #include "auto_battlebot/msg/calibration/calibration.pb.h"
+#include "auto_battlebot/msg/diagnostics.pb.h"
 #include "auto_battlebot/msg/link/link.pb.h"
 #include "auto_battlebot/msg/recording.pb.h"
 #include "foxglove_adapters/camera_info.hpp"
@@ -100,6 +101,7 @@ void expect_golden_round_trip(const std::string& name) {
 
 TEST(MessageGoldenTest, EveryPythonFixtureRoundTrips) {
     expect_golden_round_trip<msg::AprilTagRobotTags>("apriltag_robot_tags");
+    expect_golden_round_trip<msg::Diagnostics>("diagnostics");
     expect_golden_round_trip<msg::calibration::Metadata>("calibration_metadata");
     expect_golden_round_trip<msg::calibration::TransmitterChannels>("transmitter_channels");
     expect_golden_round_trip<msg::calibration::DriveCommand>("drive_command");

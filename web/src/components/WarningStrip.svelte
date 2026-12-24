@@ -1,6 +1,7 @@
 <script lang="ts">
   // The worst diagnostics module, linking to its detail on the Diagnostics tab.
-  import { LEVEL_NAMES, diagnostics } from "../lib/diagnostics.svelte";
+  import { LEVEL_NAMES } from "../lib/diagnostic_module";
+  import { diagnostics } from "../lib/diagnostics.svelte";
   import { ui } from "../lib/ui.svelte";
 
   let { compact = false }: { compact?: boolean } = $props();

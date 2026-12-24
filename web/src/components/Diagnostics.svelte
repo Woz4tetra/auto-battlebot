@@ -1,6 +1,7 @@
 <script lang="ts">
   // Module list with worst level, and the selected module's plot and values.
-  import { LEVEL_NAMES, diagnostics, type DiagModule } from "../lib/diagnostics.svelte";
+  import { LEVEL_NAMES, type DiagModule } from "../lib/diagnostic_module";
+  import { diagnostics } from "../lib/diagnostics.svelte";
   import { status } from "../lib/status.svelte";
   import { ui } from "../lib/ui.svelte";
   import { formatDuration } from "../lib/time";

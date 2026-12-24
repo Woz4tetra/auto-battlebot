@@ -11,9 +11,9 @@ import numpy as np
 import pandas as pd
 
 from auto_battlebot.compat import tomllib
-from auto_battlebot.json_types import ParsedTable, TomlTable, as_dict, as_float, get_path
+from auto_battlebot.json_types import JsonObject, TomlTable, as_dict, as_float
 from auto_battlebot.paths import REPO_ROOT
-from auto_battlebot.recording.mcap_io import decode_json, iter_messages
+from auto_battlebot.recording.mcap_io import decode_diagnostics, iter_messages
 
 REPO = REPO_ROOT
 SESSIONS = (
@@ -46,13 +46,10 @@ ACF_LAG_S = 0.1
 def ekf_rows(mcap: Path) -> pd.DataFrame:
     rows = []
     for _topic, log_ns, data in iter_messages(mcap, ["/diagnostics/kalman_motion_estimator"]):
-        raw = as_dict(decode_json(data)).get("our_heading")
-        if not raw:
+        heading = decode_diagnostics(data).get("our_heading")
+        if not heading or heading.held or heading.values.get("frame_id") != "OUR_ROBOT_1":
             continue
-        h = as_dict(raw, "our_heading")
-        if h.get("held") or as_dict(h["values"]).get("frame_id") != "OUR_ROBOT_1":
-            continue
-        v = as_dict(h["values"], "our_heading.values")
+        v = heading.values
         if not v.get("accepted"):
             continue
         rows.append(
@@ -100,20 +97,19 @@ TICK_S = 0.02
 def lockstep_errors(mcap: Path) -> pd.DataFrame:
     """Per policy step: the C++ estimate minus the sim truth of the same tick."""
     truth: list[tuple[float, float, float]] = []
-    est: list[ParsedTable | None] = []
+    est: list[JsonObject | None] = []
     topics = ["/diagnostics/sim_camera", "/diagnostics/rl_policy_nav"]
     for topic, _log_ns, data in iter_messages(mcap, topics):
-        d = decode_json(data)
+        sections = decode_diagnostics(data)
         if topic == "/diagnostics/sim_camera":
-            g = as_dict(get_path(d, "ground_truth", "values"), "ground_truth.values")
+            g = sections["ground_truth"].values
             truth.append(
                 (as_float(g["our_x"]), as_float(g["our_y"]), np.deg2rad(as_float(g["our_yaw_deg"])))
             )
             continue
-        raw = as_dict(d).get("policy")
-        p = None if raw is None else as_dict(raw, "policy")
-        fresh = p is not None and not p["held"] and "our_yaw" in as_dict(p["values"])
-        est.append(as_dict(p["values"]) if fresh and p is not None else None)
+        policy = sections.get("policy")
+        fresh = policy is not None and not policy.held and "our_yaw" in policy.values
+        est.append(policy.values if fresh and policy is not None else None)
     n = min(len(truth), len(est))
     tr = np.asarray(truth[:n], dtype=float)
     yaw = np.unwrap(tr[:, 2])

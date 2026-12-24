@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from dataclasses import asdict
 from pathlib import Path
 
 import cv2
@@ -148,19 +149,17 @@ def recording(tmp_path_factory: pytest.TempPathFactory) -> Path:
         writer.log_diagnostics(
             "pursuit_nav",
             {
-                "pursuit_nav": {
-                    "level": 0,
-                    "message": "",
-                    "values": {"distance": 0.75, "facing_target": 1, "mode": "chase"},
-                }
+                "pursuit_nav": mcap_io.DiagnosticSection(
+                    values={"distance": 0.75, "facing_target": 1, "mode": "chase"}
+                )
             },
             LOG_TIME,
         )
         writer.log_diagnostics(
             "runner",
             {
-                "navigation": {"level": 0, "message": "", "values": {"using_previous_robots": 0}},
-                "tick": {"level": 1, "message": "slow", "values": {"elapsed_ms": 12.5}},
+                "navigation": mcap_io.DiagnosticSection(values={"using_previous_robots": 0}),
+                "tick": mcap_io.DiagnosticSection(1, "slow", {"elapsed_ms": 12.5}),
             },
             LOG_TIME + 1,
         )
@@ -343,6 +342,30 @@ def test_diagnostics(recording: Path) -> None:
     assert list(df["distance"]) == [0.75, None] or df["distance"].iloc[0] == 0.75
     assert df["nav/using_previous_robots"].iloc[1] == 0
     assert df["stage/tick/elapsed_ms"].iloc[1] == 12.5
+
+
+def test_both_diagnostics_encodings_decode_to_the_same_sections() -> None:
+    sections = {
+        "health": mcap_io.DiagnosticSection(
+            values={"count": 3, "gap": None, "mode": "auto", "rate": 59.5}, age_ms=3.5
+        ),
+        "tick": mcap_io.DiagnosticSection(3, "slow", {"elapsed_ms": 12.5}, 40.5, True),
+    }
+    text = json.dumps({name: asdict(section) for name, section in sections.items()}).encode()
+    binary = mcap_write.diagnostics_message(sections).SerializeToString()
+    topic = "/diagnostics/health"
+    for encoding, data in ((mcap_io.ENCODING_JSON, text), (mcap_io.ENCODING_PROTOBUF, binary)):
+        message = mcap_io.MessageBytes(data, encoding, "", topic)
+        assert mcap_io.decode_diagnostics(message) == sections
+        assert [s["name"] for s in mcap_io.decode_diagnostic_array(message)] == ["health"]
+
+
+def test_json_diagnostics_without_age_or_held_decode_as_fresh() -> None:
+    data = b'{"runner":{"level":0,"message":"","values":{"rate":60}}}'
+    message = mcap_io.MessageBytes(data, mcap_io.ENCODING_JSON, "", "/diagnostics/runner")
+    assert mcap_io.decode_diagnostics(message) == {
+        "runner": mcap_io.DiagnosticSection(values={"rate": 60})
+    }
 
 
 def test_legacy_diagnostics_topic_selects_per_module_channels(recording: Path) -> None:

@@ -8,7 +8,7 @@ from auto_battlebot.msg import recording_pb2
 from auto_battlebot.msg.calibration import calibration_pb2
 from auto_battlebot.msg.link import link_pb2
 from auto_battlebot.paths import REPO_ROOT
-from auto_battlebot.recording import proto_messages
+from auto_battlebot.recording import mcap_io, mcap_write, proto_messages
 
 OUT = REPO_ROOT / "tests" / "fixtures" / "msg"
 
@@ -109,6 +109,9 @@ def golden_messages() -> dict[str, Message]:
         ),
         "drive_command": calibration_pb2.DriveCommand(
             cmd_lin=0.5, cmd_ang=-0.25, trainer_lin=250, trainer_ang=-125, label="step"
+        ),
+        "diagnostics": mcap_write.diagnostics_message(
+            {"tick": mcap_io.DiagnosticSection(1, "slow", {"elapsed_ms": 12.5}, 40.5, True)}
         ),
         "link_command": link_pb2.Command(
             seq=0x01020304, jetson_tx_us=4_000_000_000, channel_a=-0.25, channel_b=1.0

@@ -11,6 +11,7 @@
 #include <set>
 #include <string_view>
 
+#include "auto_battlebot/msg/diagnostics.pb.h"
 #include "auto_battlebot/msg/status/status.pb.h"
 #include "auto_battlebot/msg/telemetry.pb.h"
 
@@ -74,6 +75,35 @@ json parse_telemetry(const Payload &payload) {
         flat.update(fields);
     }
     return flat;
+}
+
+json scalar(const msg::DiagnosticValue &value) {
+    switch (value.kind_case()) {
+        case msg::DiagnosticValue::kNumber:
+            return std::isfinite(value.number()) ? json(value.number()) : json(nullptr);
+        case msg::DiagnosticValue::kInteger:
+            return value.integer();
+        case msg::DiagnosticValue::kText:
+            return value.text();
+        case msg::DiagnosticValue::KIND_NOT_SET:
+            break;
+    }
+    return nullptr;
+}
+
+json parse_diagnostics(const Payload &payload) {
+    if (payload.encoding != "protobuf") return parse(payload);
+    msg::Diagnostics message;
+    if (!message.ParseFromArray(payload.bytes.data(), static_cast<int>(payload.bytes.size()))) {
+        return {};
+    }
+    json sections = json::object();
+    for (const auto &[name, section] : message.sections()) {
+        json values = json::object();
+        for (const auto &[key, value] : section.values()) values[key] = scalar(value);
+        sections[name] = {{"held", section.held()}, {"values", std::move(values)}};
+    }
+    return sections;
 }
 
 std::string lower(std::string text) {
@@ -158,41 +188,45 @@ class Replay {
         } else if (topic == kTelemetry) {
             handle_telemetry(t, parse_telemetry(payload));
         } else if (topic == kEspNowDiagnostics) {
-            for_each_fresh_subsection(parse(payload), [&](const std::string &name, const json &s) {
-                if (name != "link") return;
-                if (const auto ack = number(s.value("values", json::object()), "ack_percent")) {
-                    ack_ = Sample{t, *ack};
-                }
-            });
-        } else if (topic == kOpenTxDiagnostics) {
-            for_each_fresh_subsection(parse(payload), [&](const std::string &name, const json &s) {
-                if (kCrsfSubsections.count(name) != 0) {
-                    monitor_.add_link_events(MonitorLink::CRSF_TELEMETRY, t);
-                } else if (name == "send") {
-                    monitor_.add_link_events(MonitorLink::TRANSMIT, t);
-                } else if (name == "switch_states") {
-                    const json values = s.value("values", json::object());
-                    if (const auto on = number(values, "autonomy_enabled")) {
-                        switch_on_ = *on != 0.0;
-                        saw_switch_ = true;
+            for_each_fresh_subsection(
+                parse_diagnostics(payload), [&](const std::string &name, const json &s) {
+                    if (name != "link") return;
+                    if (const auto ack = number(s.value("values", json::object()), "ack_percent")) {
+                        ack_ = Sample{t, *ack};
                     }
-                }
-            });
+                });
+        } else if (topic == kOpenTxDiagnostics) {
+            for_each_fresh_subsection(
+                parse_diagnostics(payload), [&](const std::string &name, const json &s) {
+                    if (kCrsfSubsections.count(name) != 0) {
+                        monitor_.add_link_events(MonitorLink::CRSF_TELEMETRY, t);
+                    } else if (name == "send") {
+                        monitor_.add_link_events(MonitorLink::TRANSMIT, t);
+                    } else if (name == "switch_states") {
+                        const json values = s.value("values", json::object());
+                        if (const auto on = number(values, "autonomy_enabled")) {
+                            switch_on_ = *on != 0.0;
+                            saw_switch_ = true;
+                        }
+                    }
+                });
         } else if (topic == kPolicyDiagnostics) {
-            for_each_fresh_subsection(parse(payload), [&](const std::string &name, const json &s) {
-                if (name != "policy") return;
-                if (const auto linear = number(s.value("values", json::object()), "linear")) {
-                    policy_linear_ = Sample{t, *linear};
-                    saw_policy_ = true;
-                }
-            });
+            for_each_fresh_subsection(
+                parse_diagnostics(payload), [&](const std::string &name, const json &s) {
+                    if (name != "policy") return;
+                    if (const auto linear = number(s.value("values", json::object()), "linear")) {
+                        policy_linear_ = Sample{t, *linear};
+                        saw_policy_ = true;
+                    }
+                });
         } else if (topic == kKalmanDiagnostics) {
-            for_each_fresh_subsection(parse(payload), [&](const std::string &name, const json &s) {
-                if (!name.starts_with(kOpponentPrefix)) return;
-                const auto sigma =
-                    number(s.value("values", json::object()), "position_sigma_major_axis_m");
-                if (sigma) sigma_by_track_[lower(name.substr(kOpponentPrefix.size()))] = *sigma;
-            });
+            for_each_fresh_subsection(
+                parse_diagnostics(payload), [&](const std::string &name, const json &s) {
+                    if (!name.starts_with(kOpponentPrefix)) return;
+                    const auto sigma =
+                        number(s.value("values", json::object()), "position_sigma_major_axis_m");
+                    if (sigma) sigma_by_track_[lower(name.substr(kOpponentPrefix.size()))] = *sigma;
+                });
         }
         set_expectations(t);
     }

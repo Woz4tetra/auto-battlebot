@@ -33,9 +33,15 @@ verdict differs before and after on 105 recordings, and on 2026-12-23 the Foxglo
 (`docs/experiments/protobuf/2026-12-23_gate_l1.md`): on compute-2 `runner.tick` p99 was 0.27 ms
 against 0.34 and 0.36 ms on `main`.
 
+Gate D1 passed on 2026-12-24 (`docs/experiments/protobuf/2026-12-24_gate_d1.md`). Phase 3 code is on
+#149, stacked on Phase 5. `DiagnosticLevel` starts at `DIAGNOSTIC_LEVEL_UNSPECIFIED = 0` because
+`buf lint` requires it, so readers subtract 1 to get the level numbers JSON used. Gate L1 for
+Phase 3 has not run.
+
 Phase 5 code is on #153, stacked on Phases 2 and 4 because all three edit the grader and
-`OutputChannel`. Gate F1 passed. Nothing is flashed: F2 and F3 need the bench, and the F3 baseline
-has to be recorded on the Mk2's current firmware first. What the code settled:
+`OutputChannel`. Gate F1 passed. The Mk2 and the dongle have run it since
+2026-12-24. The F3 baseline is recorded. F2, the F3 comparison and driving under SA are still open.
+What the code settled:
 
 - `firmware/shared/link_codec` wraps nanopb encode and decode for the robot and the dongle.
 - `recording/robot_telemetry.py` is the one Python reader of `/robot/espnow_telemetry`, both
@@ -659,10 +665,11 @@ syntax = "proto3";
 package auto_battlebot.msg;
 
 enum DiagnosticLevel {
-  DIAGNOSTIC_LEVEL_OK = 0;
-  DIAGNOSTIC_LEVEL_WARN = 1;
-  DIAGNOSTIC_LEVEL_ERROR = 2;
-  DIAGNOSTIC_LEVEL_STALE = 3;
+  DIAGNOSTIC_LEVEL_UNSPECIFIED = 0;
+  DIAGNOSTIC_LEVEL_OK = 1;
+  DIAGNOSTIC_LEVEL_WARN = 2;
+  DIAGNOSTIC_LEVEL_ERROR = 3;
+  DIAGNOSTIC_LEVEL_STALE = 4;
 }
 
 // The C++ DiagnosticScalar: int, double, or string.

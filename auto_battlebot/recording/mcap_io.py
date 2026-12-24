@@ -24,8 +24,8 @@ from mcap.reader import McapReader, make_reader
 from mcap.records import Schema
 from mcap_protobuf.decoder import DecoderFactory as _ProtobufDecoderFactory
 
-from auto_battlebot.json_types import JsonObject, JsonValue, to_float, to_int
-from auto_battlebot.msg import recording_pb2
+from auto_battlebot.json_types import JsonObject, JsonScalar, JsonValue, to_float, to_int
+from auto_battlebot.msg import diagnostics_pb2, recording_pb2
 from auto_battlebot.msg.status import status_pb2
 
 _H264_IDR_NAL_TYPE = 5
@@ -504,24 +504,73 @@ class DiagnosticStatus(TypedDict):
     values: JsonObject
 
 
+@dataclass
+class DiagnosticSection:
+    """One subsection of a `/diagnostics/<module>` message; level is 0 OK to 3 STALE."""
+
+    level: int = 0
+    message: str = ""
+    values: JsonObject = field(default_factory=dict)
+    age_ms: float = 0.0
+    held: bool = False
+
+
+def decode_diagnostics(data: bytes) -> dict[str, DiagnosticSection]:
+    """Every section of a `/diagnostics/<module>` message by name, held ones included."""
+    if encoding_of(data) == ENCODING_PROTOBUF:
+        msg = diagnostics_pb2.Diagnostics.FromString(bytes(data))
+        return {name: _proto_section(msg.sections[name]) for name in sorted(msg.sections)}
+    return {
+        name: _json_section(_json_object(section, name))
+        for name, section in decode_json(data).items()
+    }
+
+
+def _proto_section(section: diagnostics_pb2.DiagnosticSection) -> DiagnosticSection:
+    return DiagnosticSection(
+        level=max(section.level - diagnostics_pb2.DIAGNOSTIC_LEVEL_OK, 0),
+        message=section.message,
+        values={key: _proto_scalar(section.values[key]) for key in sorted(section.values)},
+        age_ms=section.age_ms,
+        held=section.held,
+    )
+
+
+def _proto_scalar(value: diagnostics_pb2.DiagnosticValue) -> JsonScalar:
+    kind = value.WhichOneof("kind")
+    if kind == "text":
+        return value.text
+    if kind == "integer":
+        return value.integer
+    return value.number if kind == "number" and math.isfinite(value.number) else None
+
+
+def _json_section(section: JsonObject) -> DiagnosticSection:
+    return DiagnosticSection(
+        level=to_int(section.get("level", 0), "level"),
+        message=str(section.get("message", "")),
+        values=dict(_json_object(section.get("values", {}), "values")),
+        age_ms=to_float(section.get("age_ms", 0.0), "age_ms"),
+        held=bool(section.get("held", False)),
+    )
+
+
 def decode_diagnostic_array(data: bytes) -> list[DiagnosticStatus]:
     """One status per diagnostic section that is not held."""
     topic = topic_of(data)
     module = (
         topic[len(DIAGNOSTICS_TOPIC_PREFIX) :] if topic.startswith(DIAGNOSTICS_TOPIC_PREFIX) else ""
     )
-    payload = decode_json(data)
-    sections = {name: _json_object(section, name) for name, section in payload.items()}
     return [
         {
-            "level": to_int(section.get("level", 0), "level"),
+            "level": section.level,
             "name": name,
-            "message": str(section.get("message", "")),
+            "message": section.message,
             "hardware_id": module,
-            "values": dict(_json_object(section.get("values", {}), "values")),
+            "values": section.values,
         }
-        for name, section in sections.items()
-        if not section.get("held", False)
+        for name, section in decode_diagnostics(data).items()
+        if not section.held
     ]
 
 

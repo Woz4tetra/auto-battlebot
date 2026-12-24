@@ -75,7 +75,6 @@ export class Connection {
 
   #stateListeners = new Set<(state: ConnectionState) => void>();
   #channelListeners = new Set<(channels: ReadonlyMap<string, Channel>) => void>();
-  #decoder = new TextDecoder();
 
   constructor() {
     this.subscribe(CommandAckSchema, (ack) => this.#onAck(ack));
@@ -141,7 +140,15 @@ export class Connection {
   }
 
   subscribe<T extends DescMessage>(schema: T, cb: (m: MessageShape<T>) => void): () => void {
-    return this.#listen(statusTopic(schema), (m) => {
+    return this.subscribeTopic(statusTopic(schema), schema, cb);
+  }
+
+  subscribeTopic<T extends DescMessage>(
+    topic: string,
+    schema: T,
+    cb: (m: MessageShape<T>) => void,
+  ): () => void {
+    return this.#listen(topic, (m) => {
       const parsed = decodeStatus(schema, m.channel.encoding, m.data);
       if (parsed !== null) cb(parsed);
     });
@@ -149,13 +156,6 @@ export class Connection {
 
   subscribeRaw(topic: string, cb: RawListener): () => void {
     return this.#listen(topic, cb);
-  }
-
-  subscribeJson<T>(topic: string, cb: (m: T, raw: RawMessage) => void): () => void {
-    return this.#listen(topic, (m) => {
-      const parsed = this.#parse<T>(m);
-      if (parsed !== null) cb(parsed, m);
-    });
   }
 
   send<T extends DescMessage>(schema: T, fields: CommandFields<T>): Promise<CommandAck> {
@@ -203,14 +203,6 @@ export class Connection {
         this.#syncSubscription(topic);
       }
     };
-  }
-
-  #parse<T>(m: RawMessage): T | null {
-    try {
-      return JSON.parse(this.#decoder.decode(m.data)) as T;
-    } catch {
-      return null;
-    }
   }
 
   #syncSubscription(topic: string): void {

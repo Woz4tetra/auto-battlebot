@@ -47,7 +47,7 @@ the wall clock.
 | `/nav_markers` | `protobuf` | `foxglove.SceneUpdate` | `protobuf` | yes |
 | `/keypoint_detections` | `protobuf` | `auto_battlebot.msg.Detections` | `protobuf` | yes |
 | `/keypoint_detections/annotations` | `protobuf` | `foxglove.ImageAnnotations` | `protobuf` | no, live only |
-| `/diagnostics/<module>` | `json` | `auto_battlebot.Diagnostics` | `jsonschema` | yes |
+| `/diagnostics/<module>` | `protobuf` | `auto_battlebot.msg.Diagnostics` | `protobuf` | yes |
 | `/robot/esp32_diagnostics` | `json` | `auto_battlebot.Esp32Diagnostics` | `jsonschema` | yes |
 | `/robot/espnow_telemetry` | `json` | `auto_battlebot.EspNowTelemetry` | `jsonschema` | yes |
 | `/apriltag/robot_tags` | `protobuf` | `auto_battlebot.msg.AprilTagRobotTags` | `protobuf` | yes |
@@ -63,9 +63,8 @@ the wall clock.
 
 Protobuf schemas are the ones shipped with the Foxglove SDK (schema data is the serialized
 `FileDescriptorSet`, exactly what `foxglove::schemas::X::schema()` in C++ and
-`foxglove.schemas.X` in Python emit). The jsonschema texts live in
-`include/foxglove_adapters/json_schemas.hpp` (C++) and `auto_battlebot/recording/mcap_write.py` (Python)
-and must stay byte-identical.
+`foxglove.schemas.X` in Python emit). The jsonschema texts left for older topics live in
+`auto_battlebot/recording/mcap_write.py`; the app writes none.
 
 Latched topics (the relay re-sends the last message to a newly subscribed client):
 `/field_mask`, `/field_mask/camera_info`, `/field_markers`, `/field_points`, `/hazard_markers`,
@@ -199,19 +198,23 @@ made before the blob model was removed also carry `/blob_detections` in that for
 
 `mcap_io.decode_detections` returns the generated class from either encoding.
 
-## `/diagnostics/<module>` (JSON)
+## `/diagnostics/<module>` (protobuf)
 
 One channel per `DiagnosticsModuleLogger` name (`runner`, `motion_profile_nav`,
 `opentx_transmitter`, ...). The topic is `/diagnostics/` + module name. One message per
-`DiagnosticsLogger::publish()` tick that had data for that module. Payload:
+`DiagnosticsLogger::publish()` tick that had data for that module. The message is
+`Diagnostics` in `proto/auto_battlebot/msg/diagnostics.proto`: a map from subsection name to
+`DiagnosticSection` (`level`, `message`, `age_ms`, `held`, `values`). In protobuf text form:
 
-```json
-{"runner":     {"level": 0, "message": "", "age_ms": 3.1, "held": false, "values": {"rate": 59.7}},
- "navigation": {"level": 0, "message": "", "age_ms": 2.8, "held": false,
-                "values": {"behavior_mode": "ATTACK"}},
- "tick":       {"level": 0, "message": "", "age_ms": 41.0, "held": true,
-                "values": {"elapsed_ms": 12.3}}}
+```text
+sections { key: "runner" value { level: DIAGNOSTIC_LEVEL_OK age_ms: 3.1
+  values { key: "rate" value { number: 59.7 } } } }
+sections { key: "tick" value { level: DIAGNOSTIC_LEVEL_OK age_ms: 41.0 held: true
+  values { key: "elapsed_ms" value { number: 12.3 } } } }
 ```
+
+Protobuf maps have no order on the wire, so a reader that shows or compares sections sorts them by
+key.
 
 Subsections are sticky. Every message carries every subsection the module logged in the last
 10 s, so a subsection logged only on change does not drop out of the messages between changes.
@@ -221,13 +224,21 @@ logged. Readers that treat messages as samples must skip held subsections, as
 `decode_diagnostic_array` does. Recordings from before 2026-10-13 have neither field and
 contain only the subsections logged in that tick.
 
-Top-level keys are the subsection names. The empty subsection (data logged straight on the
-module logger) is keyed by the module name itself. `level` is 0 OK, 1 WARN, 2 ERROR, 3 STALE. `values` keys
-are the flattened `DiagnosticsData` keys (`/`-joined nested keys, `/N` array indexes) and the
-values are typed: JSON integers for `int`, JSON numbers for `double` (NaN and infinities become
-`null`), JSON strings for `std::string`. Nothing is stringified.
+The empty subsection (data logged straight on the module logger) is keyed by the module name
+itself. `values` keys are the flattened `DiagnosticsData` keys (`/`-joined nested keys, `/N` array
+indexes) and the values are typed: `integer` for `int`, `number` for `double`, `text` for
+`std::string`. NaN and infinities are kept on the wire; the Python, C++ grader and web readers turn
+them into `None` or `null`.
 
-Foxglove plot path example: `/diagnostics/motion_profile_nav.profile.values.angle_error_deg`.
+`mcap_io.decode_diagnostics` returns every section by name, held ones included, from either
+encoding, with `level` as 0 OK, 1 WARN, 2 ERROR, 3 STALE. The proto enum is one higher, because its
+0 is `DIAGNOSTIC_LEVEL_UNSPECIFIED`. Recordings from before protobuf carry JSON named
+`auto_battlebot.Diagnostics`: one object keyed by subsection name, with the same five fields and
+levels 0 to 3.
+
+Foxglove plot path example:
+`/diagnostics/motion_profile_nav.sections[:]{key=="profile"}.value.values[:]{key=="angle_error_deg"}.value.number`.
+JSON recordings use `/diagnostics/motion_profile_nav.profile.values.angle_error_deg`.
 
 ## `/robot/esp32_diagnostics` (JSON)
 
@@ -541,7 +552,7 @@ Keep-out discs are published every cycle at the inflated radius the controller s
 
 ### Diagnostics values
 
-A diagnostics value stays typed: numbers stay numbers all the way to the recording, and only the UI stringifies at render time. The Foxglove backend publishes one JSON channel per module, `/diagnostics/<module>`, keyed by subsection so a Foxglove plot path cannot silently retarget when a module first logs mid-run.
+A diagnostics value stays typed: numbers stay numbers all the way to the recording, and only the UI stringifies at render time. The Foxglove backend publishes one protobuf channel per module, `/diagnostics/<module>`, keyed by subsection so a Foxglove plot path cannot silently retarget when a module first logs mid-run.
 
 Subsections are sticky. Each publish window (the span between two `clear()` calls) starts a subsection over on its first log, then merges later logs into it. A subsection not logged in the current window keeps its last values and is reported as held, with its age, until `HELD_SECTION_EXPIRY` (10 s) passes without a log. A module that logs one subsection per send and another only on change therefore publishes both in every message. A module logger has two writers (the control thread logging, and the Runner thread clearing during `DiagnosticsLogger::publish()`), so a mutex guards the sections.
 
@@ -784,7 +795,7 @@ Converts a legacy ROS 1 recording into this layout. It never writes in place and
 Payload bytes that are already the right thing (JPEGs, the detections JSON) pass through untouched. `log_time` and `publish_time` are preserved, and the `auto_battlebot` metadata record (with `active_profile`) is copied. Four topics change shape, as the C++ stack's own output did:
 
 - `/field_markers` splits into the border `SceneUpdate` and a `/field_points` float32 `PointCloud`. Every coordinate is asserted to round-trip through float32 unchanged.
-- `/diagnostics` splits into one JSON channel per module with typed values, using the same string-to-number rule `diag_io` applied to legacy recordings.
+- `/diagnostics` splits into one protobuf channel per module with typed values, using the same string-to-number rule `diag_io` applied to legacy recordings.
 - `/camera/frame_meta` re-emits `image_stamp_ns` as a decimal string (asserted equal).
 - `/blob_detections` and `/keypoint_detections` lose the `std_msgs/String` wrapper.
 
