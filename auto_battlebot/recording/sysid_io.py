@@ -28,6 +28,7 @@ from auto_battlebot.recording.mcap_io import (
     encoding_of,
     iter_messages,
 )
+from auto_battlebot.recording.robot_telemetry import decode_robot_telemetry
 
 ROBOT_TAGS_TOPIC = "/apriltag/robot_tags"
 ESPNOW_TELEMETRY_TOPIC = "/robot/espnow_telemetry"
@@ -278,9 +279,11 @@ def load_robot_telemetry(path: Path | str) -> pd.DataFrame:
         ESP32_DIAGNOSTICS_TOPIC: ([], []),
     }
     for topic, log_time_ns, data in iter_messages(path, list(by_topic)):
-        event = decode_json(data)
         if topic == ESPNOW_TELEMETRY_TOPIC:
+            event = decode_robot_telemetry(data)
             event["seq"] = event.get("telemetry_seq")
+        else:
+            event = decode_json(data)
         by_topic[topic][0].append(event)
         by_topic[topic][1].append(log_time_ns)
     events, log_times = by_topic[ESPNOW_TELEMETRY_TOPIC]

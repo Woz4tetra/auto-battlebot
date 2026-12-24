@@ -15,6 +15,7 @@
 
 #include "auto_battlebot/msg/recording.pb.h"
 #include "auto_battlebot/msg/status/status.pb.h"
+#include "auto_battlebot/msg/telemetry.pb.h"
 #include "health/mcap_grader.hpp"
 
 namespace auto_battlebot {
@@ -71,6 +72,7 @@ struct Session {
     std::vector<std::pair<double, double>> frame_gaps;
     bool protobuf_frame_meta = false;
     bool protobuf_status = false;
+    bool protobuf_telemetry = false;
 };
 
 bool in_gap(const Session &session, double t) {
@@ -140,7 +142,18 @@ std::filesystem::path write_session(const std::string &name, const Session &sess
                               {"guard_state", session.guard_state.value_or(1)},
                               {"espnow_active", false},
                               {"is_upside_down", false}};
-            writer.write("/robot/espnow_telemetry", t, telemetry);
+            if (session.protobuf_telemetry) {
+                msg::RobotTelemetry recorded;
+                recorded.mutable_robot()->mutable_espnow()->set_espnow_seq(i);
+                recorded.mutable_robot()->mutable_espnow()->set_espnow_age_ms(5);
+                recorded.mutable_robot()->mutable_guard()->set_guard_scale(1.0F);
+                recorded.mutable_robot()->mutable_guard()->set_guard_state(
+                    session.guard_state.value_or(1));
+                writer.write_bytes("/robot/espnow_telemetry", "protobuf", t,
+                                   recorded.SerializeAsString());
+            } else {
+                writer.write("/robot/espnow_telemetry", t, telemetry);
+            }
         }
         if (i % 3 == 0) {
             const bool outside = session.outside_every > 0 && tracks % session.outside_every == 0;
@@ -185,6 +198,22 @@ TEST(McapGraderTest, ProtobufStatusGradesTheSameAsJson) {
     std::filesystem::remove(proto_path);
     from_json.path = from_proto.path;
     EXPECT_FALSE(from_json.warnings.empty());
+    EXPECT_EQ(format_grade(from_proto), format_grade(from_json));
+}
+
+TEST(McapGraderTest, ProtobufTelemetryGradesTheSameAsJson) {
+    Session session;
+    session.transmitter = "EspNowTransmitter";
+    session.guard_state = kGuardStateTripped;
+    const auto json_path = write_session("telemetry_json", session);
+    session.protobuf_telemetry = true;
+    const auto proto_path = write_session("telemetry_proto", session);
+    McapGrade from_json = grade_mcap(json_path, PerformanceMonitorConfiguration{});
+    const McapGrade from_proto = grade_mcap(proto_path, PerformanceMonitorConfiguration{});
+    std::filesystem::remove(json_path);
+    std::filesystem::remove(proto_path);
+    from_json.path = from_proto.path;
+    EXPECT_NE(find(from_proto, PerformanceCheck::THERMAL_TRIP), nullptr);
     EXPECT_EQ(format_grade(from_proto), format_grade(from_json));
 }
 

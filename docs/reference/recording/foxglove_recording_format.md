@@ -278,13 +278,16 @@ Link health (connected, rows per second, polls and failed polls, parse errors, b
 lost records, records still waiting in the ring, ring capacity, robot reboots, largest robot-clock
 gap, clock offset) goes to `/diagnostics/esp32_diagnostics` once a second.
 
-## `/robot/espnow_telemetry` (JSON)
+## `/robot/espnow_telemetry` (`auto_battlebot.msg.RobotTelemetry`)
 
 Written by `EspNowTransmitter` (the Mr Stabs Mk2 ZED Box profiles). One message per telemetry frame
 the robot sends over ESP-NOW (`publish_diag` in `firmware/mr_stabs_mk2/src/main.cpp`), at most
-100 Hz. The binary layout is `TelemetryPayload` in
-`firmware/shared/espnow_protocol/src/espnow_protocol.h`. `log_time` is `host_receive_ns`. See
-`firmware/shared/espnow_protocol/`.
+100 Hz. The robot's frame is `link.Telemetry` (`proto/auto_battlebot/msg/link/link.proto`), stored
+unchanged in `robot`. The host adds `host_receive_ns`, `transport`, and `round_trip_us`. `log_time`
+is `host_receive_ns`. The IMU, motor guard, and link fields sit in `robot.imu`, `robot.guard`, and
+`robot.espnow`, so a plot path is `/robot/espnow_telemetry.robot.guard.guard_scale`.
+
+Older recordings carry the same leaf names as one flat JSON object:
 
 ```json
 {"host_receive_ns": 1788011445339499712, "timestamp_ms": 123457, "loop_us": 905,
@@ -303,8 +306,9 @@ the robot sends over ESP-NOW (`publish_diag` in `firmware/mr_stabs_mk2/src/main.
  "guard_sensors": 0, "stall_flags": 0, "erpm_crc_errors": 0, "round_trip_us": 6120}
 ```
 
-- The fields shared with `/robot/esp32_diagnostics` mean the same thing. Every float is `null`
-  when the firmware sends NaN.
+- The fields shared with `/robot/esp32_diagnostics` mean the same thing. In JSON recordings
+  every float is `null` when the firmware sends NaN. In protobuf, `null` below means the field is
+  absent.
 - `vbat`, `ibat`: INA238 pack volts and amps, `ibat` positive while discharging. Both are `null`
   when the INA238 is absent. `yaw_rate`, `yaw_rate_cmd`: deg/s clockwise; `yaw_rate_cmd` is `null`
   when the yaw loop is not running.

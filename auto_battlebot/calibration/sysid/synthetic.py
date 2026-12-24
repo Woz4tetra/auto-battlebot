@@ -24,6 +24,7 @@ from auto_battlebot.json_types import JsonObject, as_int
 from auto_battlebot.msg import recording_pb2
 from auto_battlebot.perception.tag_pose_smoother import TagMount
 from auto_battlebot.recording import mcap_write
+from auto_battlebot.recording.robot_telemetry import robot_telemetry
 from auto_battlebot.recording.sysid_io import ROBOT_TAGS_TOPIC
 
 T0_NS = 1_760_000_000_000_000_000
@@ -318,7 +319,7 @@ def write_mcap(session: Session, path: Path | str, profile_name: str) -> Path:
         events.sort(key=lambda e: (e[0], e[1]))
         for log_ns, _kind, payload in events:
             if isinstance(payload, dict):
-                writer.log_json(ESPNOW_TELEMETRY_TOPIC, payload, log_ns)
+                writer.log_proto(ESPNOW_TELEMETRY_TOPIC, robot_telemetry(payload), log_ns)
             elif isinstance(payload, recording_pb2.AprilTagRobotTags):
                 writer.log_proto(ROBOT_TAGS_TOPIC, payload, log_ns)
             else:

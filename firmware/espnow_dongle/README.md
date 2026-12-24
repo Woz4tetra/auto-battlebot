@@ -175,8 +175,26 @@ venv/bin/python firmware/espnow_dongle/scripts/espnow_diag.py --port /tmp/fake_d
 
 ### wire format
 
-- `shared/espnow_protocol/src/espnow_protocol.h`: Wire format for the ESP-NOW link between the Jetson, the USB dongle, and mr_stabs_mk2. Plain C++17 with no Arduino dependency: the robot firmware, the dongle firmware, the native unit tests, and the Jetson app all compile this one header, so the three ends cannot disagree about a field. Two hops: Jetson <--serial frame--> dongle <--air frame--> robot Serial frame: magic:u16 (0xB07B, little endian), type:u8, length:u8, payload, crc16:u16 over type, length, and payload. Air frame: session magic:u8[4], type:u8, payload. Length is the ESP-NOW frame length.
-- `shared/espnow_protocol/src/espnow_protocol.h`: Jetson to robot, CommandPayload robot to Jetson, TelemetryPayload Jetson to robot, TunableSetPayload dongle to Jetson, LinkStatsPayload dongle to robot, no payload: keepalive, see PING_PERIOD_MS host to robot, OtaBeginPayload host to robot, OtaChunkHeader then data host to robot, no payload host to robot, no payload robot to host, OtaStatusPayload
+- `shared/espnow_protocol/src/espnow_protocol.h`: framing, CRC, message type IDs, FirmwareInfo and the OTA structs. Plain C++17 with no Arduino dependency, compiled by the robot, the dongle, the native tests, and the Jetson app.
+- `proto/auto_battlebot/msg/link/link.proto`: the Command, Telemetry, TunableSet, and LinkStats payloads. The firmware encodes them with nanopb (`shared/link_codec`), the app with libprotobuf.
+- Serial frame, Jetson to dongle: magic `u16` (0xB07B, little endian), type `u8`, length `u8`, payload, CRC16 `u16` over type, length, and payload.
+- Air frame, dongle to robot: session magic `u8[4]`, type `u8`, payload. Length is the ESP-NOW frame length.
+- The dongle forwards payloads untouched and encodes only its own LinkStats.
+
+| Type | ID | Payload | Direction |
+| --- | --- | --- | --- |
+| `MSG_PING` | 0x05 | none | dongle to robot, keepalive every `PING_PERIOD_MS` |
+| `MSG_FIRMWARE_INFO` | 0x06 | `FirmwareInfoPayload`, packed | robot to Jetson, once a second |
+| `MSG_OTA_BEGIN` | 0x10 | `OtaBeginPayload`, packed | host to robot |
+| `MSG_OTA_CHUNK` | 0x11 | `OtaChunkHeader`, then data | host to robot |
+| `MSG_OTA_END`, `MSG_OTA_ABORT` | 0x12, 0x13 | none | host to robot |
+| `MSG_OTA_STATUS` | 0x14 | `OtaStatusPayload`, packed | robot to host |
+| `MSG_COMMAND` | 0x21 | `link.Command` | Jetson to robot |
+| `MSG_TELEMETRY` | 0x22 | `link.Telemetry` | robot to Jetson |
+| `MSG_TUNABLE_SET` | 0x23 | `link.TunableSet` | Jetson to robot |
+| `MSG_LINK_STATS` | 0x24 | `link.LinkStats` | dongle to Jetson, serial only |
+
+IDs 0x01 to 0x04 (`MSG_RETIRED_01` to `MSG_RETIRED_04`) are the packed payloads of protocol 1. Nothing sends or decodes them. The app counts them and logs an ERROR that names the side to reflash. Robot, dongle, and app must speak the same protocol version; a mismatched robot ignores commands.
 
 ### threading
 

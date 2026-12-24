@@ -58,10 +58,11 @@ class Step:
 
 def load_telemetry(path: Path) -> dict[str, np.ndarray]:
     from auto_battlebot.recording.mcap_io import iter_messages
+    from auto_battlebot.recording.robot_telemetry import decode_robot_telemetry
 
     rows = []
     for _topic, stamp, message in iter_messages(path, [TELEMETRY]):
-        r = json.loads(bytes(message))
+        r = decode_robot_telemetry(message)
         if None in (r["a_percent"], r["b_percent"], r["orientation_y"]):
             continue
         rows.append(

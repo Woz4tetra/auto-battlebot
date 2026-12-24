@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 
 from auto_battlebot.paths import REPO_ROOT
+from auto_battlebot.recording.robot_telemetry import decode_robot_telemetry
 
 REPO = REPO_ROOT
 RECORDINGS = tuple(
@@ -146,7 +147,7 @@ def field_windows(path: Path) -> tuple[Windows, float]:
             autonomy.append((s, to_float(values["autonomy_on_s"])))
     telemetry: list[tuple[float, float, float]] = []
     for _topic, stamp, message in iter_messages(path, ["/robot/espnow_telemetry"]):
-        row = json.loads(bytes(message))
+        row = decode_robot_telemetry(message)
         if row["left_cmd"] is None or row["right_cmd"] is None:
             continue
         scale = row["guard_scale"] if row["guard_scale"] is not None else np.nan

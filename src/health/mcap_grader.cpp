@@ -12,6 +12,7 @@
 #include <string_view>
 
 #include "auto_battlebot/msg/status/status.pb.h"
+#include "auto_battlebot/msg/telemetry.pb.h"
 
 namespace auto_battlebot {
 namespace {
@@ -58,6 +59,21 @@ json parse(const Payload &payload) { return json::parse(payload.bytes, nullptr, 
 template <typename Message>
 json parse_status(const Payload &payload) {
     return payload.encoding == "protobuf" ? proto_to_json<Message>(payload.bytes) : parse(payload);
+}
+
+json parse_telemetry(const Payload &payload) {
+    if (payload.encoding != "protobuf") return parse(payload);
+    const json message = proto_to_json<msg::RobotTelemetry>(payload.bytes);
+    if (!message.is_object()) return {};
+    json flat = message.value("robot", json::object());
+    for (const char *group : {"imu", "guard", "espnow"}) {
+        const auto it = flat.find(group);
+        if (it == flat.end()) continue;
+        const json fields = *it;
+        flat.erase(it);
+        flat.update(fields);
+    }
+    return flat;
 }
 
 std::string lower(std::string text) {
@@ -140,7 +156,7 @@ class Replay {
             monitor_.add_link_events(MonitorLink::FILTER, t);
             handle_tracks(t, parse_status<msg::status::Tracks>(payload));
         } else if (topic == kTelemetry) {
-            handle_telemetry(t, parse(payload));
+            handle_telemetry(t, parse_telemetry(payload));
         } else if (topic == kEspNowDiagnostics) {
             for_each_fresh_subsection(parse(payload), [&](const std::string &name, const json &s) {
                 if (name != "link") return;

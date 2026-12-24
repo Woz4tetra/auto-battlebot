@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import math
 from collections import deque
 from dataclasses import dataclass
@@ -16,32 +15,12 @@ from numpy.typing import ArrayLike
 from auto_battlebot.json_types import JsonObject, ParsedTable, ParsedValue, to_float, to_int
 from auto_battlebot.recording.esp32_clock import ClockSegment, fit_robot_clock
 from auto_battlebot.recording.mcap_io import decode_json, iter_messages, recording_topics
-from auto_battlebot.recording.mcap_write import ESPNOW_TELEMETRY_JSON_SCHEMA
+from auto_battlebot.recording.robot_telemetry import TELEMETRY_COLUMNS, decode_robot_telemetry
 
 ESPNOW_TELEMETRY_TOPIC = "/robot/espnow_telemetry"
 ESP32_DIAGNOSTICS_TOPIC = "/robot/esp32_diagnostics"
 
 FLIP_SWITCH_DOWN = 0
-
-
-def _schema_columns() -> tuple[tuple[str, str], ...]:
-    props = json.loads(ESPNOW_TELEMETRY_JSON_SCHEMA)["properties"]
-    columns = []
-    for name, spec in props.items():
-        kinds = spec["type"] if isinstance(spec["type"], list) else [spec["type"]]
-        if "boolean" in kinds:
-            dtype = "bool"
-        elif "number" in kinds:
-            dtype = "float64"
-        elif "integer" in kinds:
-            dtype = "Int64"
-        else:
-            raise ValueError(f"telemetry field {name} has unsupported type {spec['type']}")
-        columns.append((name, dtype))
-    return tuple(columns)
-
-
-TELEMETRY_COLUMNS = _schema_columns()
 
 
 Cell = Union[float, bool, int, None]
@@ -89,8 +68,10 @@ def load_telemetry(path: Path | str) -> pd.DataFrame:
     log_times: list[int] = []
     if topic is not None:
         for _topic, log_time_ns, data in iter_messages(path, [topic]):
-            row = decode_json(data)
-            events.append(from_diagnostics(row) if topic == ESP32_DIAGNOSTICS_TOPIC else row)
+            if topic == ESP32_DIAGNOSTICS_TOPIC:
+                events.append(from_diagnostics(decode_json(data)))
+            else:
+                events.append(decode_robot_telemetry(data))
             log_times.append(log_time_ns)
     df = telemetry_frame(events)
     df.insert(0, "log_time_ns", pd.Series(log_times, dtype="int64"))

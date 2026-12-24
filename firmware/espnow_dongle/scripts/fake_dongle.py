@@ -12,19 +12,18 @@ import time
 from pathlib import Path
 
 from espnow_diag import (
-    COMMAND,
-    LINK_STATS,
     MSG_COMMAND,
     MSG_LINK_STATS,
     MSG_PING,
     MSG_TELEMETRY,
-    TELEMETRY,
-    TELEMETRY_FIELDS,
     TELEMETRY_PERIOD_MS,
     UINT32_MAX,
     FrameParser,
     encode_frame,
 )
+
+from auto_battlebot.msg.link import link_pb2
+from auto_battlebot.recording.robot_telemetry import link_telemetry
 
 COMMAND_FRESH_MS = 60
 GUARD_STATE_NOMINAL = 1
@@ -34,26 +33,27 @@ STATS_PERIOD_S = 0.1
 
 
 def telemetry(
-    t_ms: int, seq: int, args: argparse.Namespace, cmd: tuple[int, int, int, float, float]
+    t_ms: int, seq: int, args: argparse.Namespace, cmd: tuple[int, int, int | None, float, float]
 ) -> bytes:
     cmd_seq, cmd_tx_us, cmd_age_ms, cmd_a, cmd_b = cmd
-    command_fresh = cmd_age_ms < COMMAND_FRESH_MS
+    command_fresh = cmd_age_ms is not None and cmd_age_ms < COMMAND_FRESH_MS
     driving = args.autonomy and command_fresh
     phase = t_ms / 1000
-    fields: dict[str, float | int] = {name: 0 for name in TELEMETRY_FIELDS}
-    fields.update(
+    fields = dict(
         timestamp_ms=t_ms & UINT32_MAX,
         loop_us=1800 + random.randint(-50, 50),
         accel_z=9.81,
         orientation_x=(phase * 20) % 360,
         vbat=15.8 - 0.1 * math.sin(phase),
         ibat=1.2,
-        yaw_rate_cmd=math.nan,
-        imu_calibration=0xFF,
-        radio_connected=1,
-        autonomy_enabled=int(args.autonomy),
+        imu_calib_sys=3,
+        imu_calib_gyro=3,
+        imu_calib_accel=3,
+        imu_calib_mag=3,
+        radio_connected=True,
+        autonomy_enabled=args.autonomy,
         flip_switch=1,
-        espnow_active=int(driving),
+        espnow_active=driving,
         a_percent=-100.0 * cmd_a if driving else 0.0,
         b_percent=100.0 * cmd_b if driving else 0.0,
         espnow_channel=args.robot_channel,
@@ -66,10 +66,7 @@ def telemetry(
         guard_gain=1.0,
         guard_state=GUARD_STATE_NOMINAL,
     )
-    return encode_frame(
-        MSG_TELEMETRY,
-        TELEMETRY.pack(*(float(v) if isinstance(v, float) else int(v) for v in fields.values())),
-    )
+    return encode_frame(MSG_TELEMETRY, link_telemetry(fields).SerializeToString())
 
 
 class FakeDongle:
@@ -93,8 +90,10 @@ class FakeDongle:
     def feed(self, data: bytes) -> None:
         frames, _ = self.reader.feed(data)
         for msg_type, payload in frames:
-            if msg_type == MSG_COMMAND and len(payload) == COMMAND.size:
-                self.cmd_seq, self.cmd_tx_us, self.cmd_a, self.cmd_b = COMMAND.unpack(payload)
+            if msg_type == MSG_COMMAND:
+                command = link_pb2.Command.FromString(payload)
+                self.cmd_seq, self.cmd_tx_us = command.seq, command.jetson_tx_us
+                self.cmd_a, self.cmd_b = command.channel_a, command.channel_b
                 self.cmd_s = time.monotonic()
 
     def step(self, now: float) -> bytes:
@@ -118,9 +117,14 @@ class FakeDongle:
         else:
             self.acked += count
         failed = self.sent - self.acked
-        payload = LINK_STATS.pack(
-            self.sent, self.acked, failed, 850, self.args.channel, int(self.robot_known)
-        )
+        payload = link_pb2.LinkStats(
+            sent=self.sent,
+            acked=self.acked,
+            failed=failed,
+            last_rtt_us=850,
+            channel=self.args.channel,
+            robot_known=self.robot_known,
+        ).SerializeToString()
         return encode_frame(MSG_LINK_STATS, payload)
 
     def robot(self, now: float) -> bytes:
@@ -131,7 +135,7 @@ class FakeDongle:
         self.robot_known = True
         if random.random() < self.args.drop:
             return b""
-        age = UINT32_MAX if self.cmd_s is None else int((now - self.cmd_s) * 1000)
+        age = None if self.cmd_s is None else int((now - self.cmd_s) * 1000)
         t_ms = int((now - self.start) * 1000) + 5000
         return telemetry(
             t_ms,

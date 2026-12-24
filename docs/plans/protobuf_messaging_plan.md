@@ -33,9 +33,17 @@ verdict differs before and after on 105 recordings, and on 2026-12-23 the Foxglo
 (`docs/experiments/protobuf/2026-12-23_gate_l1.md`): on compute-2 `runner.tick` p99 was 0.27 ms
 against 0.34 and 0.36 ms on `main`.
 
-Phase 5 has its schemas on #153 (`link.proto`, `link.options`, `telemetry.proto`) and gate F1
-passed. No firmware or host code uses them yet. The host port edits files that Phases 2 and 4 also
-change, so it follows their merge, and no firmware is flashed before the F3 baseline.
+Phase 5 code is on #153, stacked on Phases 2 and 4 because all three edit the grader and
+`OutputChannel`. Gate F1 passed. Nothing is flashed: F2 and F3 need the bench, and the F3 baseline
+has to be recorded on the Mk2's current firmware first. What the code settled:
+
+- `firmware/shared/link_codec` wraps nanopb encode and decode for the robot and the dongle.
+- `recording/robot_telemetry.py` is the one Python reader of `/robot/espnow_telemetry`, both
+  encodings. Its columns come from the `RobotTelemetry` descriptor.
+- The app counts retired-ID frames each second and logs `link` at ERROR, naming the robot or the
+  dongle.
+- RL bundles exported with `protocol_version = "1"` in `[command_chain]` stop loading. None of the
+  21 bundles in `data/models` and `runs` on the dev box has that key.
 
 Phase 4 code is on #150. Gates W1 and L1 have not run. What the code settled:
 

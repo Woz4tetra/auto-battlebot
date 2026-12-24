@@ -17,7 +17,7 @@ from auto_battlebot.rl.export.rtneural import dense_layers, fold_normalization, 
 from auto_battlebot.rl.policies.mlp import MlpGaussianPolicy
 
 FORMAT_VERSION = 1
-ESPNOW_PROTOCOL_VERSION = 1
+ESPNOW_PROTOCOL_VERSION = 2
 MK2_ESPNOW_COMMAND_CHAIN: dict[str, str] = {
     "transmitter": "EspNowTransmitter",
     "drive_processor": "DifferentialDriveProcessor",

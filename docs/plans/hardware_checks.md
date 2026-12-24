@@ -52,6 +52,8 @@ None of these were flashed. Verified by native PlatformIO tests or compile only.
 | Mk2 USB log drain, INA238 id check, CRSF encode helpers | `8d7a886a`, `c5cd01d5` | USB log lines complete, VBAT reads, CRSF frames decode |
 | Mk2 WiFi manager renames | `8d7a886a` | Join and save a network from the AP page |
 | Mk2 sends `MSG_FIRMWARE_INFO` (protocol version, `FIRMWARE_BUILD` git hash) once a second; `firmware_build.py` pre-script | uncommitted (2026-11-21) | Flash the Mk2 (dongle unchanged, it forwards any frame type): the Jetson logs `espnow_transmitter` `firmware` with the flashed hash and protocol 1, and `performance_monitor` raises no `firmware_protocol`. Telemetry rate stays 100 Hz |
+| ESP-NOW payloads in protobuf, protocol 2 (IDs 0x21 to 0x24) | #153 | Record 5 min of `round_trip_us` on the current firmware first. Then flash robot and dongle and deploy the app together. Wheels off the ground: commands drive under SA, telemetry near 100 Hz, `round_trip_us` p50 and p99 within 0.2 ms of the baseline (gate F3). `pb_encode` of a full Telemetry under 100 us (gate F2) |
+| App names an out-of-date ESP-NOW peer | #153 | New app with the old robot firmware, then with the old dongle firmware: `/diagnostics/espnow_transmitter` `link` turns ERROR within 1 s and names that side; the robot does not drive |
 
 ## Host tools and install
 

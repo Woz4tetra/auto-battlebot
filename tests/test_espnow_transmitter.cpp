@@ -21,44 +21,6 @@
 #include "transmitter/espnow_transmitter.hpp"
 
 namespace auto_battlebot {
-TEST(EspNowTelemetryJsonTest, NonFiniteFloatsAndMissingCommandBecomeNull) {
-    espnow_protocol::TelemetryPayload telemetry = {};
-    telemetry.timestamp_ms = 1234;
-    telemetry.a_percent = 12.5f;
-    telemetry.pack_volts = NAN;
-    telemetry.armed = 1;
-    telemetry.espnow_age_ms = UINT32_MAX;
-    telemetry.telemetry_seq = 30517;
-    telemetry.gyro_y_dps = -2.5f;
-    constexpr uint8_t kCalibSys = 3, kCalibGyro = 2, kCalibAccel = 1, kCalibMag = 0;
-    telemetry.imu_calib_stat =
-        (kCalibSys << 6) | (kCalibGyro << 4) | (kCalibAccel << 2) | kCalibMag;
-    telemetry.motor_amps_est_left = 6.5f;
-    telemetry.motor_speed_right_rad_s = NAN;
-    telemetry.guard_state = 3;
-    telemetry.stall_flags = 2;
-    telemetry.erpm_crc_errors = 517;
-    const std::string json = to_espnow_telemetry_json(telemetry, 99, std::nullopt);
-    EXPECT_NE(json.find("\"host_receive_ns\":99"), std::string::npos);
-    EXPECT_NE(json.find("\"a_percent\":12.5"), std::string::npos);
-    EXPECT_NE(json.find("\"vbat\":null"), std::string::npos);
-    EXPECT_NE(json.find("\"armed\":true"), std::string::npos);
-    EXPECT_NE(json.find("\"espnow_age_ms\":null"), std::string::npos);
-    EXPECT_NE(json.find("\"round_trip_us\":null"), std::string::npos);
-    EXPECT_NE(json.find("\"telemetry_seq\":30517"), std::string::npos);
-    EXPECT_NE(json.find("\"gyro_y\":-2.5"), std::string::npos);
-    EXPECT_NE(json.find("\"imu_calib_sys\":3"), std::string::npos);
-    EXPECT_NE(json.find("\"imu_calib_gyro\":2"), std::string::npos);
-    EXPECT_NE(json.find("\"imu_calib_accel\":1"), std::string::npos);
-    EXPECT_NE(json.find("\"imu_calib_mag\":0"), std::string::npos);
-    EXPECT_NE(json.find("\"motor_amps_left\":6.5"), std::string::npos);
-    EXPECT_NE(json.find("\"motor_speed_right\":null"), std::string::npos);
-    EXPECT_NE(json.find("\"guard_state\":3"), std::string::npos);
-    EXPECT_NE(json.find("\"stall_flags\":2"), std::string::npos);
-    EXPECT_NE(json.find("\"erpm_crc_errors\":517,\"round_trip_us\":null"), std::string::npos);
-    EXPECT_EQ(json.front(), '{');
-    EXPECT_EQ(json.back(), '}');
-}
 
 class EspNowTransmitterPtyTest : public ::testing::Test {
    protected:
@@ -124,14 +86,15 @@ TEST_F(EspNowTransmitterPtyTest, SendsProcessedCommandsWithIncreasingSeqOnlyWhil
     parser.feed(bytes.data(), bytes.size(), collect_frame, &frames);
     ASSERT_EQ(frames.size(), 2u);
     ASSERT_EQ(frames[0].type, espnow_protocol::MSG_COMMAND);
-    ASSERT_EQ(frames[0].payload.size(), sizeof(espnow_protocol::CommandPayload));
-    espnow_protocol::CommandPayload first, second;
-    std::memcpy(&first, frames[0].payload.data(), sizeof(first));
-    std::memcpy(&second, frames[1].payload.data(), sizeof(second));
-    EXPECT_EQ(second.seq, first.seq + 1);
-    EXPECT_FLOAT_EQ(first.ch0_value, 0.5f);
-    EXPECT_FLOAT_EQ(first.ch1_value, -0.25f) << "reversed, same as the OpenTX child";
-    EXPECT_FLOAT_EQ(second.ch0_value, 0.25f);
+    msg::link::Command first, second;
+    ASSERT_TRUE(
+        first.ParseFromArray(frames[0].payload.data(), static_cast<int>(frames[0].payload.size())));
+    ASSERT_TRUE(second.ParseFromArray(frames[1].payload.data(),
+                                      static_cast<int>(frames[1].payload.size())));
+    EXPECT_EQ(second.seq(), first.seq() + 1);
+    EXPECT_FLOAT_EQ(first.channel_a(), 0.5f);
+    EXPECT_FLOAT_EQ(first.channel_b(), -0.25f) << "reversed, same as the OpenTX child";
+    EXPECT_FLOAT_EQ(second.channel_a(), 0.25f);
 }
 
 bool logged_silent_reconnect() {
@@ -212,11 +175,13 @@ TEST_F(EspNowTransmitterPtyTest, ReopensTheDongleOnlyAfterItGoesSilent) {
     ASSERT_TRUE(transmitter.initialize());
     logger->clear();
 
-    const espnow_protocol::LinkStatsPayload stats = {};
+    msg::link::LinkStats stats;
+    stats.set_channel(1);
+    const std::string payload = stats.SerializeAsString();
     uint8_t frame[espnow_protocol::SERIAL_MAX_FRAME];
-    const size_t n = espnow_protocol::encode_serial_frame(espnow_protocol::MSG_LINK_STATS,
-                                                          reinterpret_cast<const uint8_t *>(&stats),
-                                                          sizeof(stats), frame);
+    const size_t n = espnow_protocol::encode_serial_frame(
+        espnow_protocol::MSG_LINK_STATS, reinterpret_cast<const uint8_t *>(payload.data()),
+        static_cast<uint8_t>(payload.size()), frame);
     const auto start = std::chrono::steady_clock::now();
     while (std::chrono::steady_clock::now() - start < std::chrono::milliseconds(600)) {
         ASSERT_EQ(write(master_, frame, n), static_cast<ssize_t>(n));
@@ -232,25 +197,27 @@ TEST_F(EspNowTransmitterPtyTest, ReopensTheDongleOnlyAfterItGoesSilent) {
 
 namespace {
 
-void write_telemetry(int fd, const espnow_protocol::TelemetryPayload &telemetry) {
+void write_telemetry(int fd, const msg::link::Telemetry &telemetry) {
+    const std::string payload = telemetry.SerializeAsString();
     uint8_t frame[espnow_protocol::SERIAL_MAX_FRAME];
     const size_t n = espnow_protocol::encode_serial_frame(
-        espnow_protocol::MSG_TELEMETRY, reinterpret_cast<const uint8_t *>(&telemetry),
-        sizeof(telemetry), frame);
+        espnow_protocol::MSG_TELEMETRY, reinterpret_cast<const uint8_t *>(payload.data()),
+        static_cast<uint8_t>(payload.size()), frame);
     ASSERT_EQ(write(fd, frame, n), static_cast<ssize_t>(n));
 }
 
 }  // namespace
 
-std::vector<espnow_protocol::CommandPayload> read_commands(const std::vector<uint8_t> &bytes) {
+std::vector<msg::link::Command> read_commands(const std::vector<uint8_t> &bytes) {
     espnow_protocol::SerialFrameParser parser;
     std::vector<ParsedFrame> frames;
     parser.feed(bytes.data(), bytes.size(), collect_frame, &frames);
-    std::vector<espnow_protocol::CommandPayload> commands;
+    std::vector<msg::link::Command> commands;
     for (const auto &frame : frames) {
         if (frame.type != espnow_protocol::MSG_COMMAND) continue;
-        espnow_protocol::CommandPayload command;
-        std::memcpy(&command, frame.payload.data(), sizeof(command));
+        msg::link::Command command;
+        EXPECT_TRUE(
+            command.ParseFromArray(frame.payload.data(), static_cast<int>(frame.payload.size())));
         commands.push_back(command);
     }
     return commands;
@@ -265,10 +232,9 @@ TEST_F(EspNowTransmitterPtyTest, SlewLimitsLinearOnlyWhileAutonomyIsOn) {
     ASSERT_TRUE(transmitter.initialize());
     transmitter.enable();
 
-    espnow_protocol::TelemetryPayload telemetry = {};
-    telemetry.espnow_age_ms = UINT32_MAX;
-    telemetry.radio_connected = 1;
-    telemetry.autonomy_switch_sa = 0;
+    msg::link::Telemetry telemetry;
+    telemetry.set_radio_connected(true);
+    telemetry.set_autonomy_enabled(false);
     write_telemetry(master_, telemetry);
     usleep(5000);
     transmitter.update();
@@ -276,9 +242,9 @@ TEST_F(EspNowTransmitterPtyTest, SlewLimitsLinearOnlyWhileAutonomyIsOn) {
     transmitter.send({0.5, 0.0, 0.5});
     auto commands = read_commands(read_master());
     ASSERT_EQ(commands.size(), 1u);
-    EXPECT_FLOAT_EQ(commands[0].ch0_value, 0.5f) << "SA off: unlimited";
+    EXPECT_FLOAT_EQ(commands[0].channel_a(), 0.5f) << "SA off: unlimited";
 
-    telemetry.autonomy_switch_sa = 1;
+    telemetry.set_autonomy_enabled(true);
     write_telemetry(master_, telemetry);
     usleep(5000);
     transmitter.update();
@@ -288,8 +254,8 @@ TEST_F(EspNowTransmitterPtyTest, SlewLimitsLinearOnlyWhileAutonomyIsOn) {
         std::chrono::duration<double>(std::chrono::steady_clock::now() - last_sa_off_time).count();
     commands = read_commands(read_master());
     ASSERT_EQ(commands.size(), 1u);
-    EXPECT_GT(commands[0].ch0_value, 0.0f);
-    EXPECT_LE(commands[0].ch0_value, elapsed_since_sa_off_s + 1e-3);
+    EXPECT_GT(commands[0].channel_a(), 0.0f);
+    EXPECT_LE(commands[0].channel_a(), elapsed_since_sa_off_s + 1e-3);
 }
 
 TEST_F(EspNowTransmitterPtyTest, ReEnablingWithSaOnRampsFromStandstill) {
@@ -300,10 +266,9 @@ TEST_F(EspNowTransmitterPtyTest, ReEnablingWithSaOnRampsFromStandstill) {
     EspNowTransmitter transmitter(config, nullptr, nullptr);
     ASSERT_TRUE(transmitter.initialize());
 
-    espnow_protocol::TelemetryPayload telemetry = {};
-    telemetry.espnow_age_ms = UINT32_MAX;
-    telemetry.radio_connected = 1;
-    telemetry.autonomy_switch_sa = 1;
+    msg::link::Telemetry telemetry;
+    telemetry.set_radio_connected(true);
+    telemetry.set_autonomy_enabled(true);
     write_telemetry(master_, telemetry);
     usleep(5000);
     transmitter.update();
@@ -324,21 +289,21 @@ TEST_F(EspNowTransmitterPtyTest, ReEnablingWithSaOnRampsFromStandstill) {
         std::chrono::duration<double>(std::chrono::steady_clock::now() - enabled_at).count();
     const auto commands = read_commands(read_master());
     ASSERT_FALSE(commands.empty());
-    EXPECT_LE(commands.back().ch0_value, since_enable_s + 1e-3)
+    EXPECT_LE(commands.back().channel_a(), since_enable_s + 1e-3)
         << "the first command after enable must not skip the slew limit";
 }
 
 TEST(EspNowTelemetryChannelsTest, UndoesTheFirmwareNegationAndTheUpsideDownFlip) {
-    espnow_protocol::TelemetryPayload upright = {};
-    upright.a_percent = -40.0f;
-    upright.b_percent = 25.0f;
+    msg::link::Telemetry upright;
+    upright.set_a_percent(-40.0f);
+    upright.set_b_percent(25.0f);
     auto channels = espnow_telemetry_channels(upright);
     EXPECT_NEAR(channels.first_output, 0.4, 1e-6);
     EXPECT_NEAR(channels.second_output, 0.25, 1e-6);
 
-    espnow_protocol::TelemetryPayload flipped = upright;
-    flipped.a_percent = 40.0f;
-    flipped.is_upside_down = 1;
+    msg::link::Telemetry flipped = upright;
+    flipped.set_a_percent(40.0f);
+    flipped.set_is_upside_down(true);
     channels = espnow_telemetry_channels(flipped);
     EXPECT_NEAR(channels.first_output, 0.4, 1e-6);
     EXPECT_NEAR(channels.second_output, 0.25, 1e-6);
@@ -373,12 +338,11 @@ TEST_F(EspNowTransmitterPtyTest, FeedbackAndSwitchComeFromTelemetry) {
     EspNowTransmitter transmitter(config, nullptr, nullptr);
     ASSERT_TRUE(transmitter.initialize());
 
-    espnow_protocol::TelemetryPayload telemetry = {};
-    telemetry.espnow_age_ms = UINT32_MAX;
-    telemetry.a_percent = -50.0f;
-    telemetry.b_percent = 20.0f;
-    telemetry.radio_connected = 1;
-    telemetry.autonomy_switch_sa = 1;
+    msg::link::Telemetry telemetry;
+    telemetry.set_a_percent(-50.0f);
+    telemetry.set_b_percent(20.0f);
+    telemetry.set_radio_connected(true);
+    telemetry.set_autonomy_enabled(true);
     write_telemetry(master_, telemetry);
     usleep(5000);
 
@@ -396,15 +360,15 @@ TEST_F(EspNowTransmitterPtyTest, FeedbackAndSwitchComeFromTelemetry) {
     EXPECT_TRUE(transmitter.get_status().receiving_channels);
     EXPECT_TRUE(transmitter.get_status().autonomy_switch_on);
 
-    telemetry.autonomy_switch_sa = 0;
+    telemetry.set_autonomy_enabled(false);
     write_telemetry(master_, telemetry);
     usleep(5000);
     transmitter.update();
     EXPECT_TRUE(transmitter.get_status().receiving_channels);
     EXPECT_FALSE(transmitter.get_status().autonomy_switch_on);
 
-    telemetry.autonomy_switch_sa = 1;
-    telemetry.radio_connected = 0;
+    telemetry.set_autonomy_enabled(true);
+    telemetry.set_radio_connected(false);
     write_telemetry(master_, telemetry);
     usleep(5000);
     transmitter.update();
@@ -434,14 +398,14 @@ TEST_F(EspNowTransmitterPtyTest, LinkReportCountsTelemetryImuAndSentCommands) {
     EspNowTransmitter transmitter(config, nullptr, nullptr);
     ASSERT_TRUE(transmitter.initialize());
 
-    espnow_protocol::TelemetryPayload telemetry = {};
-    telemetry.espnow_age_ms = 7;
-    telemetry.espnow_seq = 3;
-    telemetry.yaw_rate_cw_dps = 90.0f;
-    telemetry.guard_scale = 0.48f;
-    telemetry.guard_state = 4;
+    msg::link::Telemetry telemetry;
+    telemetry.mutable_espnow()->set_espnow_age_ms(7);
+    telemetry.mutable_espnow()->set_espnow_seq(3);
+    telemetry.set_yaw_rate(90.0f);
+    telemetry.mutable_guard()->set_guard_scale(0.48f);
+    telemetry.mutable_guard()->set_guard_state(4);
     write_telemetry(master_, telemetry);
-    telemetry.yaw_rate_cw_dps = std::numeric_limits<float>::quiet_NaN();
+    telemetry.set_yaw_rate(std::numeric_limits<float>::quiet_NaN());
     write_telemetry(master_, telemetry);
     usleep(5000);
     transmitter.update();
@@ -488,14 +452,63 @@ TEST(EspNowFirmwareInfoTest, FullLengthBuildNeedsNoTerminator) {
 }
 
 TEST(EspNowYawRateTest, ClockwiseGyroBecomesCounterClockwiseFieldRate) {
-    espnow_protocol::TelemetryPayload telemetry = {};
-    telemetry.yaw_rate_cw_dps = 180.0f;
+    msg::link::Telemetry telemetry;
+    telemetry.set_yaw_rate(180.0f);
     ASSERT_TRUE(espnow_yaw_rate_ccw_radps(telemetry));
     EXPECT_NEAR(*espnow_yaw_rate_ccw_radps(telemetry), -std::numbers::pi, 1e-6);
-    telemetry.is_upside_down = 1;
+    telemetry.set_is_upside_down(true);
     EXPECT_NEAR(*espnow_yaw_rate_ccw_radps(telemetry), std::numbers::pi, 1e-6);
-    telemetry.yaw_rate_cw_dps = std::numeric_limits<float>::quiet_NaN();
+    telemetry.set_yaw_rate(std::numeric_limits<float>::quiet_NaN());
     EXPECT_FALSE(espnow_yaw_rate_ccw_radps(telemetry));
+}
+
+class RetiredProtocolTest : public EspNowTransmitterPtyTest,
+                            public ::testing::WithParamInterface<std::pair<uint8_t, std::string>> {
+};
+
+TEST_P(RetiredProtocolTest, HostNamesTheOldSideAtError) {
+    const auto &[type, side] = GetParam();
+    EspNowTransmitterConfiguration config;
+    config.dongle_serial_path = path_;
+    EspNowTransmitter transmitter(config, nullptr, nullptr);
+    ASSERT_TRUE(transmitter.initialize());
+    const auto logger = DiagnosticsLogger::get_logger("espnow_transmitter");
+    logger->clear();
+
+    const std::vector<uint8_t> old_payload(18, 0xAB);
+    std::string error;
+    const auto start = std::chrono::steady_clock::now();
+    while (error.empty() && std::chrono::steady_clock::now() - start < std::chrono::seconds(2)) {
+        write_frame_to(master_, type, old_payload.data(), static_cast<uint8_t>(old_payload.size()));
+        usleep(50000);
+        transmitter.update();
+        for (const auto &snapshot : logger->get_snapshots()) {
+            if (snapshot.subsection == "link" && snapshot.level == DiagnosticLevel::ERROR)
+                error = snapshot.message;
+        }
+    }
+    EXPECT_EQ(error, side + " firmware uses the retired link protocol, reflash it");
+    EXPECT_EQ(transmitter.link_report().telemetry_frames, 0u);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    OldPeers, RetiredProtocolTest,
+    ::testing::Values(std::pair<uint8_t, std::string>{espnow_protocol::MSG_RETIRED_02, "robot"},
+                      std::pair<uint8_t, std::string>{espnow_protocol::MSG_RETIRED_04, "dongle"}));
+
+TEST_F(EspNowTransmitterPtyTest, TruncatedTelemetryIsNotCounted) {
+    EspNowTransmitterConfiguration config;
+    config.dongle_serial_path = path_;
+    EspNowTransmitter transmitter(config, nullptr, nullptr);
+    ASSERT_TRUE(transmitter.initialize());
+    msg::link::Telemetry telemetry;
+    telemetry.set_a_percent(50.0f);
+    const std::string payload = telemetry.SerializeAsString();
+    write_frame_to(master_, espnow_protocol::MSG_TELEMETRY, payload.data(),
+                   static_cast<uint8_t>(payload.size() - 1));
+    usleep(5000);
+    transmitter.update();
+    EXPECT_EQ(transmitter.link_report().telemetry_frames, 0u);
 }
 
 }  // namespace

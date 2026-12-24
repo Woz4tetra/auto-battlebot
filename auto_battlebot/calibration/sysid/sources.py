@@ -22,6 +22,7 @@ from auto_battlebot.recording.mcap_io import (
     decode_tf_message,
     iter_messages,
 )
+from auto_battlebot.recording.robot_telemetry import decode_robot_telemetry
 from auto_battlebot.recording.sysid_io import (
     CAMERA_FRAME,
     CAMERA_WORLD_FRAME,
@@ -75,7 +76,7 @@ class Dispatcher:
 
     def __call__(self, topic: str, log_time_ns: int, data: MessageBytes) -> None:
         if topic == ESPNOW_TELEMETRY_TOPIC:
-            self.session.feed_telemetry(decode_json(data), log_time_ns)
+            self.session.feed_telemetry(decode_robot_telemetry(data), log_time_ns)
         elif topic == ESP32_DIAGNOSTICS_TOPIC:
             self.session.feed_telemetry(from_diagnostics(decode_json(data)), log_time_ns)
         elif topic == ROBOT_TAGS_TOPIC:

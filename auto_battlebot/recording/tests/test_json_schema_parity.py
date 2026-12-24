@@ -23,7 +23,6 @@ def _cpp_constant(name: str) -> str:
     ("python_name", "cpp_name"),
     [
         ("DIAGNOSTICS_JSON_SCHEMA", "kDiagnosticsSchema"),
-        ("ESPNOW_TELEMETRY_JSON_SCHEMA", "kEspNowTelemetrySchema"),
     ],
 )
 def test_schema_text_matches_header(python_name: str, cpp_name: str) -> None:
@@ -34,7 +33,6 @@ def test_schema_text_matches_header(python_name: str, cpp_name: str) -> None:
     ("python_name", "cpp_name"),
     [
         ("DIAGNOSTICS_SCHEMA_NAME", "kDiagnosticsSchemaName"),
-        ("ESPNOW_TELEMETRY_SCHEMA_NAME", "kEspNowTelemetrySchemaName"),
     ],
 )
 def test_schema_name_matches_header(python_name: str, cpp_name: str) -> None:

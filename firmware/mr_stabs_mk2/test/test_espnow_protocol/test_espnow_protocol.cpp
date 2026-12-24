@@ -27,7 +27,7 @@ std::vector<uint8_t> serial_frame(uint8_t type, const std::vector<uint8_t> &payl
     return std::vector<uint8_t>(buffer, buffer + size);
 }
 
-CommandPayload command(uint32_t seq, float ch0_value = 0.5f) { return {seq, 0, ch0_value, 0.0f}; }
+DriveCommand command(uint32_t seq, float channel_a = 0.5f) { return {seq, 0, channel_a, 0.0f}; }
 
 }  // namespace
 
@@ -107,10 +107,9 @@ TEST(SerialFrameParser, CorruptFrameDoesNotHideTheNextOne) {
 
 TEST(AirFrame, RoundTripsAndRejectsForeignMagic) {
     uint8_t out[AIR_MAX_FRAME];
-    const CommandPayload c = command(5);
-    const size_t n =
-        encode_air_frame(MSG_COMMAND, reinterpret_cast<const uint8_t *>(&c), sizeof(c), out);
-    EXPECT_EQ(n, AIR_HEADER_SIZE + sizeof(c));
+    const uint8_t payload[] = {1, 2, 3};
+    const size_t n = encode_air_frame(MSG_COMMAND, payload, sizeof(payload), out);
+    EXPECT_EQ(n, AIR_HEADER_SIZE + sizeof(payload));
     EXPECT_TRUE(is_air_frame(out, n));
     out[0] ^= 1;
     EXPECT_FALSE(is_air_frame(out, n));
@@ -146,7 +145,7 @@ TEST(CommandTracker, RepeatDoesNotChangeValues) {
     CommandTracker tracker;
     tracker.on_command(command(4, 0.25f), 0);
     EXPECT_EQ(tracker.on_command(command(4, 0.9f), 4), CommandTracker::ACCEPTED_REPEAT);
-    EXPECT_FLOAT_EQ(tracker.latest().ch0_value, 0.25f);
+    EXPECT_FLOAT_EQ(tracker.latest().channel_a, 0.25f);
 }
 
 TEST(CommandTracker, DropsOlderSeq) {

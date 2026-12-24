@@ -399,7 +399,12 @@ def test_sysid_topics_round_trip_through_writer_and_sysid_io(tmp_path: Path) -> 
     }
     with mcap_write.McapWriter(path) as writer:
         writer.log_json(sysid_io.ROBOT_TAGS_TOPIC, tags, 10)
-        writer.log_json(sysid_io.ESPNOW_TELEMETRY_TOPIC, {"timestamp_ms": 7}, 20)
+        writer.log_json(
+            sysid_io.ESPNOW_TELEMETRY_TOPIC,
+            {"timestamp_ms": 7},
+            20,
+            schema=("auto_battlebot.EspNowTelemetry", "{}"),
+        )
     assert [f.image_stamp_ns for f in sysid_io.load_robot_tags(path)] == [5]
     telemetry = sysid_io.load_robot_telemetry(path)
     assert telemetry["timestamp_ms"].tolist() == [7]

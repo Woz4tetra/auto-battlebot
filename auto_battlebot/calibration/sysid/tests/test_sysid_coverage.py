@@ -78,13 +78,20 @@ def test_mirror_reproduces_recorded_pid_output(profile: SysidProfile) -> None:
 
 
 def test_telemetry_columns_follow_the_schema(tmp_path: Path) -> None:
-    schema = json.loads(mcap_write.ESPNOW_TELEMETRY_JSON_SCHEMA)["properties"]
-    assert [name for name, _ in telemetry.TELEMETRY_COLUMNS] == list(schema)
+    recorded = {name for name, _ in telemetry.TELEMETRY_COLUMNS}
+    assert {"host_receive_ns", "round_trip_us", "a_percent", "imu_calib_sys", "espnow_seq"} <= (
+        recorded
+    )
     path = tmp_path / "t.mcap"
     rows = [{"host_receive_ns": 10_000 + i, "timestamp_ms": i, "a_percent": None} for i in range(3)]
     with mcap_write.McapWriter(path) as writer:
         for row in rows:
-            writer.log_json(telemetry.ESPNOW_TELEMETRY_TOPIC, row, row["host_receive_ns"])
+            writer.log_json(
+                telemetry.ESPNOW_TELEMETRY_TOPIC,
+                row,
+                row["host_receive_ns"],
+                schema=("auto_battlebot.EspNowTelemetry", "{}"),
+            )
     df = telemetry.load_telemetry(path)
     assert len(df) == 3
     assert df["a_percent"].isna().all()

@@ -1,4 +1,5 @@
 
+#include <espnow_protocol.h>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -445,7 +446,9 @@ std::filesystem::path constant_bundle_with_chain(const std::string &name, const 
                             "max_motor_rpm_per_s = \"" +
                             slew +
                             "\"\n"
-                            "protocol_version = \"1\"\n"
+                            "protocol_version = \"" +
+                            std::to_string(espnow_protocol::PROTOCOL_VERSION) +
+                            "\"\n"
                             "transmitter = \"EspNowTransmitter\"\n");
     return dir;
 }

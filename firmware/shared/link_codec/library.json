@@ -1,0 +1,10 @@
+{
+  "name": "link_codec",
+  "version": "1.0.0",
+  "description": "nanopb encode and decode for the auto_battlebot.msg.link payloads",
+  "frameworks": "*",
+  "platforms": "*",
+  "dependencies": {
+    "nanopb/Nanopb": "0.4.93"
+  }
+}

@@ -8,6 +8,8 @@
 #include <optional>
 #include <string>
 
+#include "auto_battlebot/msg/link/link.pb.h"
+#include "auto_battlebot/msg/telemetry.pb.h"
 #include "diagnostics_logger/diagnostics_module_logger.hpp"
 #include "mcap_recorder/mcap_recorder.hpp"
 #include "publisher/output_channel.hpp"
@@ -36,11 +38,11 @@ class EspNowTransmitter : public TransmitterInterface {
    private:
     static void on_frame(void *context, uint8_t type, const uint8_t *payload, uint8_t length);
     void handle_frame(uint8_t type, const uint8_t *payload, uint8_t length);
-    void handle_telemetry(const espnow_protocol::TelemetryPayload &telemetry);
+    void handle_telemetry(const msg::link::Telemetry &telemetry);
     void handle_firmware_info(const espnow_protocol::FirmwareInfoPayload &info);
     void log_health();
     bool reconnect_if_needed();
-    bool write_frame(uint8_t type, const void *payload, uint8_t length);
+    bool write_command(const msg::link::Command &command);
     double limit_linear_acceleration(double linear_command);
 
     EspNowTransmitterConfiguration config_;
@@ -58,9 +60,12 @@ class EspNowTransmitter : public TransmitterInterface {
     std::chrono::steady_clock::time_point next_reconnect_attempt_ =
         std::chrono::steady_clock::now();
 
-    std::optional<espnow_protocol::LinkStatsPayload> link_stats_;
+    std::optional<msg::link::LinkStats> link_stats_;
     std::chrono::steady_clock::time_point last_dongle_frame_time_{};
-    std::optional<espnow_protocol::LinkStatsPayload> link_stats_at_last_log_;
+    std::optional<msg::link::LinkStats> link_stats_at_last_log_;
+    uint64_t retired_robot_frames_since_health_log_ = 0;
+    uint64_t retired_dongle_frames_since_health_log_ = 0;
+    uint64_t undecodable_frames_ = 0;
     uint64_t telemetry_frames_ = 0;
     uint64_t imu_samples_ = 0;
     uint64_t commands_sent_ = 0;
@@ -71,14 +76,14 @@ class EspNowTransmitter : public TransmitterInterface {
     std::optional<int64_t> min_round_trip_us_since_health_log_;
     std::chrono::steady_clock::time_point last_health_log_{};
 
-    std::optional<espnow_protocol::TelemetryPayload> latest_telemetry_;
+    std::optional<msg::link::Telemetry> latest_telemetry_;
+    msg::RobotTelemetry recorded_telemetry_;
     std::chrono::steady_clock::time_point latest_telemetry_time_{};
 };
 
 constexpr std::chrono::milliseconds kTelemetryStale{100};
 
-DriveProcessorInterface::Channels espnow_telemetry_channels(
-    const espnow_protocol::TelemetryPayload &telemetry);
+DriveProcessorInterface::Channels espnow_telemetry_channels(const msg::link::Telemetry &telemetry);
 
 uint32_t espnow_monotonic_us();
 
@@ -86,10 +91,6 @@ int64_t espnow_round_trip_us(uint32_t now_us, uint32_t jetson_tx_us);
 
 FirmwareInfo decode_firmware_info(const espnow_protocol::FirmwareInfoPayload &info);
 
-std::optional<double> espnow_yaw_rate_ccw_radps(const espnow_protocol::TelemetryPayload &telemetry);
-
-std::string to_espnow_telemetry_json(const espnow_protocol::TelemetryPayload &telemetry,
-                                     uint64_t host_receive_ns,
-                                     std::optional<int64_t> round_trip_us);
+std::optional<double> espnow_yaw_rate_ccw_radps(const msg::link::Telemetry &telemetry);
 
 }  // namespace auto_battlebot
