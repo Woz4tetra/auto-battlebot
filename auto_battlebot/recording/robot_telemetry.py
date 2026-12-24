@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterator, Mapping
+from typing import TYPE_CHECKING, TypeAlias
 
 from google.protobuf.descriptor import Descriptor, FieldDescriptor
 from google.protobuf.message import Message
@@ -13,10 +14,16 @@ from auto_battlebot.msg.link import link_pb2
 from auto_battlebot.msg.telemetry_pb2 import TELEMETRY_TRANSPORT_ESPNOW, RobotTelemetry
 from auto_battlebot.recording.mcap_io import ENCODING_PROTOBUF, decode_json, encoding_of
 
+if TYPE_CHECKING:
+    from google._upb import _message as upb
+
+AnyDescriptor: TypeAlias = "Descriptor | upb.Descriptor"
+AnyField: TypeAlias = "FieldDescriptor | upb.FieldDescriptor"
+
 _FLOAT_TYPES = (FieldDescriptor.TYPE_FLOAT, FieldDescriptor.TYPE_DOUBLE)
 
 
-def _leaf_fields(descriptor: Descriptor) -> Iterator[FieldDescriptor]:
+def _leaf_fields(descriptor: AnyDescriptor) -> Iterator[AnyField]:
     for field in descriptor.fields:
         if field.message_type is not None:
             yield from _leaf_fields(field.message_type)
@@ -24,7 +31,7 @@ def _leaf_fields(descriptor: Descriptor) -> Iterator[FieldDescriptor]:
             yield field
 
 
-def _dtype(field: FieldDescriptor) -> str:
+def _dtype(field: AnyField) -> str:
     if field.type in _FLOAT_TYPES:
         return "float64"
     return "bool" if field.type == FieldDescriptor.TYPE_BOOL else "Int64"

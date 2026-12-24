@@ -148,10 +148,11 @@ def field_windows(path: Path) -> tuple[Windows, float]:
     telemetry: list[tuple[float, float, float]] = []
     for _topic, stamp, message in iter_messages(path, ["/robot/espnow_telemetry"]):
         row = decode_robot_telemetry(message)
-        if row["left_cmd"] is None or row["right_cmd"] is None:
+        left, right, guard_scale = row["left_cmd"], row["right_cmd"], row["guard_scale"]
+        if left is None or right is None:
             continue
-        scale = row["guard_scale"] if row["guard_scale"] is not None else np.nan
-        telemetry.append((stamp * 1e-9, 0.5 * (row["left_cmd"] + row["right_cmd"]), scale))
+        scale = to_float(guard_scale) if guard_scale is not None else float("nan")
+        telemetry.append((stamp * 1e-9, 0.5 * (to_float(left) + to_float(right)), scale))
     pol, snt, aut, tel = (np.asarray(x, dtype=float) for x in (policy, sent, autonomy, telemetry))
     k = np.clip(np.searchsorted(aut[:, 0], pol[:, 0]), 0, len(aut) - 1)
     active = aut[k, 1] > 0.0
