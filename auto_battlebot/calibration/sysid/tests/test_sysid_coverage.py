@@ -27,7 +27,7 @@ from auto_battlebot.paths import REPO_ROOT
 from auto_battlebot.recording import mcap_write
 from auto_battlebot.recording.foxglove_ws import FoxgloveSubscriber
 from auto_battlebot.recording.mcap_io import decode_json
-from auto_battlebot.recording.sysid_io import parse_robot_tags
+from auto_battlebot.recording.sysid_io import robot_tags_frame
 
 HEADING_QUANTIZATION_TOL = 0.05
 THROTTLE_LEVELS = (0.0, -30.0, 40.0, 3.0)
@@ -137,7 +137,7 @@ def _feed(session: CoverageSession, sim: synthetic.Session) -> None:
         if kind == 0:
             session.feed_telemetry(payload, log)
         else:
-            session.feed_tags(parse_robot_tags(payload, log))
+            session.feed_tags(robot_tags_frame(payload, log))
         if log - last > 100_000_000:
             session.advance()
             last = log

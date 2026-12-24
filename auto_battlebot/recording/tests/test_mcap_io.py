@@ -270,12 +270,12 @@ def test_robot_markers(recording: Path) -> None:
 def test_detections(recording: Path) -> None:
     dets = mcap_io.read_detections(recording, "/blob_detections")
     assert len(dets) == 1
-    assert dets[0].stamp_ns == round(STAMP * 1e9)
-    assert (dets[0].image_width, dets[0].image_height) == (1280, 720)
-    det = dets[0].detections[0]
+    assert mcap_io.detections_stamp_ns(dets[0]) == round(STAMP * 1e9)
+    assert (dets[0].w, dets[0].h) == (1280, 720)
+    det = dets[0].dets[0]
     assert (det.x1, det.y1, det.x2, det.y2) == (10.0, 20.0, 110.0, 120.0)
     assert det.label == "mr_stabs_mk1"
-    assert det.keypoints[0].confidence == 0.98
+    assert det.kps[0].confidence == 0.98
 
 
 def test_diagnostics(recording: Path) -> None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 from google.protobuf.message import Message
 
 from auto_battlebot.msg import recording_pb2
+from auto_battlebot.msg.calibration import calibration_pb2
 from auto_battlebot.paths import REPO_ROOT
 from auto_battlebot.recording import proto_messages
 
@@ -15,6 +16,71 @@ def golden_messages() -> dict[str, Message]:
     return {
         "frame_meta": recording_pb2.FrameMeta(
             image_stamp_ns=1788011445339499712, video_frame_index=42
+        ),
+        "detections": recording_pb2.Detections(
+            stamp=1.5,
+            w=1280,
+            h=720,
+            dets=[
+                recording_pb2.Detection(
+                    x1=10.0,
+                    y1=20.0,
+                    x2=110.0,
+                    y2=120.0,
+                    conf=0.9123,
+                    class_id=1,
+                    label="mr_stabs_mk1",
+                    kps=[recording_pb2.Keypoint(x=55.0, y=70.0, confidence=0.98)],
+                )
+            ],
+        ),
+        "apriltag_robot_tags": recording_pb2.AprilTagRobotTags(
+            image_stamp_ns=1788011445339499776,
+            frame_id="camera",
+            camera=recording_pb2.CameraIntrinsics(
+                fx=665.0, fy=716.0, cx=960.0, cy=600.0, width=1920, height=1200
+            ),
+            tag_size_m=0.064,
+            roi=recording_pb2.PixelRoi(x=820, y=410, w=240, h=236),
+            detections=[
+                recording_pb2.TagDetection(
+                    id=76,
+                    corners=[
+                        recording_pb2.PixelPoint(u=900.1, v=480.2),
+                        recording_pb2.PixelPoint(u=960.3, v=481.0),
+                        recording_pb2.PixelPoint(u=959.8, v=540.9),
+                        recording_pb2.PixelPoint(u=899.7, v=540.1),
+                    ],
+                    solutions=[
+                        recording_pb2.PnpSolution(
+                            rvec=[3.1, 0.02, 0.1],
+                            tvec=[-0.05, 0.02, 0.71],
+                            reprojection_error_px=0.12,
+                        )
+                    ],
+                )
+            ],
+        ),
+        "calibration_metadata": calibration_pb2.Metadata(
+            t=10.0,
+            camera_matrix=[800.0, 0.0, 320.0, 0.0, 800.0, 240.0, 0.0, 0.0, 1.0],
+            dist_coeffs=[0.01, -0.02, 0.0, 0.0, 0.0],
+            image_width=640,
+            image_height=480,
+            tag_size=0.1,
+            tag_id=3,
+            yaw_offset_deg=-90.0,
+            floor=calibration_pb2.FloorBoard(
+                cols=5, rows=7, marker_size=0.08, marker_sep=0.02, first_id=100
+            ),
+            image_format=calibration_pb2.IMAGE_FORMAT_RAW,
+            clock="CLOCK_MONOTONIC",
+        ),
+        "transmitter_channels": calibration_pb2.TransmitterChannels(
+            sample_t=10.99, channels=[100, -200, 0]
+        ),
+        "drive_command": calibration_pb2.DriveCommand(
+            cmd_lin=0.5, cmd_ang=-0.25, trainer_lin=250, trainer_ang=-125, label="step"
         ),
     }
 

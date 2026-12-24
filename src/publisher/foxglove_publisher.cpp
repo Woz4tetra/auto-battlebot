@@ -13,7 +13,6 @@
 #include "foxglove_adapters/common.hpp"
 #include "foxglove_adapters/detections.hpp"
 #include "foxglove_adapters/image.hpp"
-#include "foxglove_adapters/json_schemas.hpp"
 #include "foxglove_adapters/scene.hpp"
 #include "foxglove_adapters/transform.hpp"
 #include "msg/proto_schema.hpp"
@@ -32,10 +31,6 @@ using foxglove::schemas::SceneUpdate;
 template <typename Message>
 VizSchema sdk_schema() {
     return VizSchema::from_sdk(Message::schema());
-}
-
-VizSchema json_schema(const char *name, const char *text) {
-    return VizSchema::jsonschema(name, text);
 }
 
 constexpr bool kLatched = true;
@@ -84,9 +79,7 @@ FoxglovePublisher::FoxglovePublisher(std::shared_ptr<VizSink> sink,
                      mcap_recorder_),
       nav_markers_("/nav_markers", "protobuf", sdk_schema<SceneUpdate>(), kLatched, sink_,
                    mcap_recorder_),
-      keypoint_detections_("/keypoint_detections", "json",
-                           json_schema(foxglove_adapters::kDetectionsSchemaName,
-                                       foxglove_adapters::kDetectionsSchema),
+      keypoint_detections_("/keypoint_detections", "protobuf", proto_schema<msg::Detections>(),
                            kUnlatched, sink_, mcap_recorder_),
       keypoint_annotations_("/keypoint_detections/annotations", "protobuf",
                             sdk_schema<ImageAnnotations>(), kUnlatched, sink_, nullptr),
@@ -305,13 +298,13 @@ void FoxglovePublisher::publish_keypoint_detections(const DetectionsStamped &det
     publish_detections_on(keypoint_detections_, keypoint_annotations_, detections);
 }
 
-void FoxglovePublisher::publish_detections_on(OutputChannel &json_channel,
+void FoxglovePublisher::publish_detections_on(OutputChannel &detections_channel,
                                               OutputChannel &annotations_channel,
                                               const DetectionsStamped &detections) {
     if (detections.header.frame_id == FrameId::EMPTY) return;
 
     const auto stamp_ns = static_cast<uint64_t>(detections.header.stamp * 1e9);
-    json_channel.log(foxglove_adapters::to_detections_json(detections), stamp_ns);
+    detections_channel.log_proto(foxglove_adapters::to_detections(detections), stamp_ns);
 
     if (annotations_channel.num_subscribers() > 0) {
         auto annotations = foxglove_adapters::to_image_annotations(detections);

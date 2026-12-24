@@ -1,0 +1,56 @@
+syntax = "proto3";
+
+package auto_battlebot.msg.calibration;
+
+enum ImageFormat {
+  IMAGE_FORMAT_UNSPECIFIED = 0;
+  IMAGE_FORMAT_JPEG = 1; // lossy
+  IMAGE_FORMAT_RAW = 2; // lossless bgr8
+}
+
+// Floor grid board parameters for the lock; the arguments of make_floor_board.
+message FloorBoard {
+  int32 cols = 1;
+  int32 rows = 2;
+  double marker_size = 3;
+  double marker_sep = 4;
+  int32 first_id = 5;
+}
+
+// /calibration/metadata, once per recording.
+message Metadata {
+  // CLOCK_MONOTONIC seconds at recording start.
+  double t = 1;
+  // 3x3 K, row-major, 9 values.
+  repeated double camera_matrix = 2;
+  repeated double dist_coeffs = 3;
+  int32 image_width = 4;
+  int32 image_height = 5;
+  // Robot tag edge length, m.
+  double tag_size = 6;
+  int32 tag_id = 7;
+  double yaw_offset_deg = 8;
+  FloorBoard floor = 9;
+  ImageFormat image_format = 10;
+  string clock = 11;
+}
+
+// /transmitter/channels, per driving frame. log_time is the image stamp.
+message TransmitterChannels {
+  // CLOCK_MONOTONIC seconds the channel snapshot was decoded.
+  double sample_t = 1;
+  // Raw OpenTX channel values, about [-1024, 1024]; stick axes on the low channels.
+  repeated int32 channels = 2;
+}
+
+// /drive/command, per scripted excitation send (about 50 Hz) in a --drive run.
+message DriveCommand {
+  // Normalized [-1, 1].
+  double cmd_lin = 1;
+  double cmd_ang = 2;
+  // Values written to the trainer link, [-500, 500].
+  int32 trainer_lin = 3;
+  int32 trainer_ang = 4;
+  // Excitation protocol phase, so the fitter can slice the run.
+  string label = 5;
+}

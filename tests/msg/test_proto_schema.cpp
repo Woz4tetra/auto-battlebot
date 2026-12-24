@@ -6,8 +6,10 @@
 #include <fstream>
 #include <string>
 
+#include "auto_battlebot/msg/calibration/calibration.pb.h"
 #include "auto_battlebot/msg/recording.pb.h"
 #include "foxglove_adapters/camera_info.hpp"
+#include "foxglove_adapters/detections.hpp"
 #include "msg/proto_schema.hpp"
 
 namespace auto_battlebot {
@@ -45,6 +47,42 @@ TEST(FrameMetaGoldenTest, DecodesTheGoldenBytes) {
     ASSERT_TRUE(meta.has_value());
     EXPECT_EQ(meta->image_stamp_ns(), 1788011445339499712ull);
     EXPECT_EQ(meta->video_frame_index(), 42);
+}
+
+TEST(DetectionsGoldenTest, AdapterEncodesTheGoldenBytes) {
+    DetectionsStamped detections;
+    detections.header.stamp = 1.5;
+    detections.image_width = 1280;
+    detections.image_height = 720;
+    Detection2D det;
+    det.x1 = 10.0;
+    det.y1 = 20.0;
+    det.x2 = 110.0;
+    det.y2 = 120.0;
+    det.confidence = 0.9123;
+    det.class_id = 1;
+    det.label = Label::MR_STABS_MK1;
+    det.keypoints.push_back({55.0, 70.0, 0.98});
+    detections.detections.push_back(det);
+    EXPECT_EQ(foxglove_adapters::to_detections(detections).SerializeAsString(),
+              read_hex_fixture("detections.hex"));
+}
+
+template <typename Message>
+void expect_golden_round_trip(const std::string& name) {
+    const std::string golden = read_hex_fixture(name + ".hex");
+    ASSERT_FALSE(golden.empty()) << name;
+    Message message;
+    ASSERT_TRUE(message.ParseFromString(golden)) << name;
+    EXPECT_TRUE(message.unknown_fields().empty()) << name;
+    EXPECT_EQ(message.SerializeAsString(), golden) << name;
+}
+
+TEST(MessageGoldenTest, EveryPythonFixtureRoundTrips) {
+    expect_golden_round_trip<msg::AprilTagRobotTags>("apriltag_robot_tags");
+    expect_golden_round_trip<msg::calibration::Metadata>("calibration_metadata");
+    expect_golden_round_trip<msg::calibration::TransmitterChannels>("transmitter_channels");
+    expect_golden_round_trip<msg::calibration::DriveCommand>("drive_command");
 }
 
 TEST(ProtoSchemaTest, NamesTheMessageAndUsesProtobufEncoding) {
