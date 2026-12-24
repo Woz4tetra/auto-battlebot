@@ -22,8 +22,16 @@ Phase 0 is done and gate T1 passed (#37, PR #134). `proto/auto_battlebot/msg/hel
 round-trips the same 55 golden bytes in C++, Python, TS, and nanopb, and `auto_battlebot_msg` is
 compiled into `auto_battlebot_lib` with one libprotobuf. Results are in
 `docs/experiments/protobuf/2026-11-29_gate_t1.md` and `2026-12-17_gate_t1_rerun.md`. JetPack 7
-is out of scope for T1. There is no `buf.yaml` and no real message in `proto/` yet; Phase 1 is
-next.
+is out of scope for T1.
+
+Phase 1 code is on #138: `buf.yaml`, the `scripts/lint` protobuf step, `scripts/gen_proto.sh`, the
+`.proto` comment exception, `FrameMeta` written as protobuf from C++ and Python and read in both
+encodings, and the host side of hello deleted. Gates R1 and L1 passed. R1
+(`docs/experiments/protobuf/2026-12-21_gate_r1.md`): no typed decoder output or `verify_mcap`
+verdict differs before and after on 105 recordings, and on 2026-12-23 the Foxglove app showed both
+`FrameMeta` fields in new protobuf recordings. L1
+(`docs/experiments/protobuf/2026-12-23_gate_l1.md`): on compute-2 `runner.tick` p99 was 0.27 ms
+against 0.34 and 0.36 ms on `main`.
 
 The plan was written on 2026-10-17 and checked against the tree on 2026-11-18 and again on
 2026-11-21 (`74ef2fc3`).
@@ -247,17 +255,14 @@ generated code.
 hold JSON topics. So every reader decodes both encodings, chosen by `message_encoding`. There is
 no converter.
 
-- **Python**: each typed decoder returns today's types from either encoding. A new
-  `mcap_io.decode_dict(msg)` replaces the raw `decode_json` callers and returns the dict today's
-  JSON gives. Its rules:
-  - `None` for absent optional fields and for non-finite floats, matching `json_number()`
-  - Python `int` for 64-bit fields
-  - lowercase enum names with the prefix stripped (`"reboot_host"`)
-  - map fields as dicts
-
-  It is about 40 lines over `ListFields()` and the descriptor. It must not use
-  `json_format.MessageToDict`, which turns 64-bit ints into strings and drops zero-valued
-  fields.
+- **Python**: each typed decoder returns the generated message class (`recording_pb2.FrameMeta`)
+  from either encoding, building it from the JSON form for older files. The raw `decode_json`
+  callers move to a typed decoder. There is no dict view: a dict loses mypy's field checks, and a
+  hand-written dataclass would copy the `.proto` fields a second time. Absent optional fields
+  are checked with `HasField()`. A JSON key with no `.proto` field, such as the `svo_path` older
+  `/camera/frame_meta` files carry, gets its own JSON-only accessor
+  (`mcap_io.frame_meta_svo_path`). A reader that wants flat columns, such as the sysid telemetry
+  loader, flattens the generated message by its descriptor.
 - **C++**: two readers, both keyed on the channel's `message_encoding`.
   - `video_playback_camera.cpp` parses `FrameMeta` when the channel is protobuf and keeps the
     string scan for JSON channels.
@@ -309,7 +314,7 @@ The topic table (topic, latch, rate) moves into the `.proto` files as message op
   `digital_gain`, `white_balance_k`, `saturation`, `gamma`, `sharpness` all default non-zero in
   `include/rgbd_camera/camera_settings.hpp`). The web's command builders set them explicitly,
   and the camera settings builder always sends the whole struct.
-- Floats that are not `optional` carry NaN as NaN. Only the dict shim maps it to `None`.
+- Floats that are not `optional` carry NaN as NaN.
 - Host-side messages use `double` and the robot's messages use `float`, matching what each side
   holds today. No precision changes in recordings.
 
@@ -321,8 +326,10 @@ These go in `proto/README.md` and `CLAUDE.md`, and `buf breaking` enforces them 
   the size budget first; the message has 8 bytes of room (see Link size budget).
 - **Delete a field**: mark its number and name `reserved`.
 - **Never change**: a field's type or number.
-- **Rename** only when nothing outside the tree reads the name. Foxglove message paths and the
-  dict shim both use field names.
+- **Rename** a field only when nothing outside the tree reads the name. Foxglove message paths use
+  field names.
+- **Never rename or move a recorded message.** Its full name is the MCAP schema name, and
+  `WIRE_JSON` does not check message names.
 
 ### 9. ESP-NOW link: keep the framing, new type IDs, freeze OTA
 
@@ -854,7 +861,7 @@ numbers 1 to 15. Flat, 37 of the 52 fields would pay two, and the message would 
 frame (see Link size budget). The groups follow the firmware modules that fill them.
 
 `guard_state` and `guard_sensors` stay integers, not proto enums. Recordings hold them as
-integers today, and the dict shim would turn an enum into a name.
+integers today, and readers compare them as integers.
 
 `link.options` sets `int_size:IS_8` on the `imu_calib_*`, `espnow_channel`, `espnow_lq`,
 `flip_switch`, `guard_state`, `guard_sensors`, and `stall_flags` fields, and `int_size:IS_16` on
@@ -1272,7 +1279,7 @@ Each phase lands on its own and leaves the tree working. Old recordings stay rea
 every phase.
 
 **Reader check.** `iter_messages` already yields a `MessageBytes` tagged with the channel's
-encoding and schema name, so `decode_dict` and the typed decoders can pick the decoder from the
+encoding and schema name, so the typed decoders can pick the decoder from the
 payload. A reader that calls `decode_json(`, `decode_string(`, or `json.loads(` on a message
 skips that tag and breaks on a protobuf file. Each phase below names the files it moves, without
 line numbers, and is done when this prints nothing for that phase's topics:
@@ -1318,15 +1325,14 @@ The C++ side has no grep: `mcap_grader.cpp` is the one C++ reader besides
    to `auto_battlebot_lib` (decision 2), now over every `.proto` under `proto/`.
 4. C++: `OutputChannel::log_proto`; a `proto_schema<T>()` that builds the `FileDescriptorSet`.
    `VizSchema::protobuf(name, data)`.
-5. Python: `McapWriter.log_proto(topic, message, ns)`; `mcap_io.decode_dict`; schema builder from
-   `DESCRIPTOR`.
+5. Python: `McapWriter.log_proto(topic, message, ns)`; schema builder from `DESCRIPTOR`.
 6. FrameMeta:
    - `to_frame_meta_json` becomes `to_frame_meta`.
    - `video_playback_camera.cpp` decodes both encodings.
-   - `decode_frame_meta` handles both, returning `image_stamp_ns` as `int` in both cases.
+   - `decode_frame_meta` handles both, returning `recording_pb2.FrameMeta` in both cases.
    - The Python writers move over: `video_import.py`, `combine_mcap_svo.py`,
      `convert_ros1_mcap.py`.
-   - The raw readers move to `decode_frame_meta` or `decode_dict`:
+   - The raw readers move to `decode_frame_meta` and `frame_meta_svo_path`:
      `auto_battlebot/calibration/match/match_windows.py`,
      `auto_battlebot/calibration/match/render_match_prediction_camera.py`,
      `auto_battlebot/calibration/sysid/check_sysid_recordings.py`, `scripts/combine_mcap_svo.py`
@@ -1361,7 +1367,7 @@ The C++ side has no grep: `mcap_grader.cpp` is the one C++ reader besides
    - `diagnostics_module_json` becomes `to_diagnostics_msg`, built on a reused arena
      (decision 10).
    - `decode_diagnostic_array` handles both encodings.
-   - The raw readers move to `decode_dict`: `auto_battlebot/rl/fit_sensing_model.py`
+   - The raw readers move to a typed decoder: `auto_battlebot/rl/fit_sensing_model.py`
      (`/diagnostics/kalman_motion_estimator`) and `auto_battlebot/rl/fit_provisional_ekf_error.py`
      (`kalman_motion_estimator`, `sim_camera`, `rl_policy_nav`).
    - `mcap_grader.cpp` decodes its four `/diagnostics/<module>` topics from both encodings.
@@ -1390,7 +1396,7 @@ The C++ side has no grep: `mcap_grader.cpp` is the one C++ reader besides
      `FileDescriptorSet` from the generated file.
    - The command builders set every field.
    - `comment_budget.py` loses its `protocol.ts` special case.
-5. Python readers of `/status/tracks` move to `decode_dict`:
+5. Python readers of `/status/tracks` move to a typed decoder:
    `auto_battlebot/rl/fit_sensing_model.py` and `auto_battlebot/rl/score_field_session.py`
    (which calls `json.loads` on the bytes today). `field_outline` comes back as lists of points
    either way.
@@ -1424,8 +1430,8 @@ firmware and ends with the robot, the dongle, and the host changed together.
      plus the `RobotTelemetry` host fields, flattening the sub-messages by leaf name.
    - `sysid_io.load_robot_telemetry` and `calibration/sysid/sources.py` decode both encodings of
      `/robot/espnow_telemetry`, and keep the JSON-only path for `/robot/esp32_diagnostics`.
-   - `auto_battlebot/nav/repro_1025.py` and `auto_battlebot/nav/step_test.py` move to
-     `decode_dict`.
+   - `auto_battlebot/nav/repro_1025.py` and `auto_battlebot/nav/step_test.py` move to the typed
+     telemetry decoder.
    - `calibration/sysid/synthetic.py` writes `RobotTelemetry`.
    - `firmware/espnow_dongle/scripts/espnow_diag.py` takes its type IDs from one table and
      decodes Command, Telemetry, TunableSet, and LinkStats with `auto_battlebot.msg.link`. Its
@@ -1498,8 +1504,8 @@ rate for that reason.
   `tests/` and its `foxglove_adapters/`, `diagnostics_logger/`, `camera/`, `remote/`, and
   `health/` directories) become protobuf tests. A JSON message from each kept as a fixture checks
   that the readers still accept old files.
-- **`decode_dict`**: for each topic, the JSON and protobuf forms of the same message give equal
-  dicts. That covers NaN, absent optionals, 64-bit ints, and enums.
+- **Typed decoders**: for each topic, the JSON and protobuf forms of the same message decode to
+  equal generated messages. That covers NaN, absent optionals, 64-bit ints, and enums.
 - **Enum mirrors**: compile-time, through the magic_enum name `static_assert`s.
 - **Command rejection**: `UNSPECIFIED` enums, a `SetManualTarget` with no point, and an unknown
   topic.

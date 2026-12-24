@@ -16,12 +16,11 @@ import pandas as pd
 from mcap.reader import make_reader
 
 from auto_battlebot.calibration.sysid.maneuvers import MOVING_STICK, ManeuverMenu, menu_from_grid
-from auto_battlebot.json_types import to_int
 from auto_battlebot.recording import diag_io
 from auto_battlebot.recording.mcap_io import (
     CAMERA_VIDEO_TOPIC,
     FRAME_META_TOPIC,
-    decode_json,
+    decode_frame_meta,
     iter_messages,
 )
 from auto_battlebot.recording.svo2 import read_frame_stamps
@@ -145,7 +144,7 @@ def check_video(counts: dict[str, int], rep: Report) -> None:
 
 def frame_stamps(path: Path) -> np.ndarray:
     stamps = [
-        to_int(decode_json(data)["image_stamp_ns"])
+        decode_frame_meta(data).image_stamp_ns
         for _t, _ts, data in iter_messages(path, [FRAME_META_TOPIC])
     ]
     return np.asarray(stamps, dtype=np.int64)

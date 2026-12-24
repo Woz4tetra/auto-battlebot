@@ -22,7 +22,6 @@ def _cpp_constant(name: str) -> str:
 @pytest.mark.parametrize(
     ("python_name", "cpp_name"),
     [
-        ("FRAME_META_JSON_SCHEMA", "kFrameMetaSchema"),
         ("DETECTIONS_JSON_SCHEMA", "kDetectionsSchema"),
         ("DIAGNOSTICS_JSON_SCHEMA", "kDiagnosticsSchema"),
         ("ESPNOW_TELEMETRY_JSON_SCHEMA", "kEspNowTelemetrySchema"),
@@ -36,7 +35,6 @@ def test_schema_text_matches_header(python_name: str, cpp_name: str) -> None:
 @pytest.mark.parametrize(
     ("python_name", "cpp_name"),
     [
-        ("FRAME_META_SCHEMA_NAME", "kFrameMetaSchemaName"),
         ("DETECTIONS_SCHEMA_NAME", "kDetectionsSchemaName"),
         ("DIAGNOSTICS_SCHEMA_NAME", "kDiagnosticsSchemaName"),
         ("ESPNOW_TELEMETRY_SCHEMA_NAME", "kEspNowTelemetrySchemaName"),

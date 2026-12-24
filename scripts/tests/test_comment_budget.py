@@ -169,6 +169,20 @@ def test_check_fails_over_budget_and_passes_within(tmp_path: Path) -> None:
     assert run(root, "check") == 0
 
 
+def test_commented_proto_passes_check_without_a_budget(tmp_path: Path) -> None:
+    proto = (
+        'syntax = "proto3";\n'
+        "// One per captured frame.\n"
+        "message FrameMeta {\n"
+        "  // Raw camera image stamp, ns.\n"
+        "  uint64 image_stamp_ns = 1;  /* trailing */\n"
+        "}\n"
+    )
+    root = make_repo(tmp_path, {"proto/a/msg/frame.proto": proto})
+    assert cb.analyze("proto/a/msg/frame.proto", proto) is None
+    assert run(root, "check") == 0
+
+
 def test_malformed_datasheet_fails_regardless_of_budget(tmp_path: Path) -> None:
     root = make_repo(tmp_path, {"a.py": "# DATASHEET: part, p. 1: fact\n"})
     (root / cb.BASELINE_NAME).write_text(json.dumps({"a.py": 5}))

@@ -125,6 +125,17 @@ def test_protocol_header_runs_the_web_check(tmp_path: Path) -> None:
     assert select(["include/remote/protocol.hpp"], tmp_path).scopes["web"].run
 
 
+def test_proto_change_runs_every_language_that_generates_code(tmp_path: Path) -> None:
+    chosen = select(["proto/auto_battlebot/msg/recording.proto"], tmp_path)
+    runs = {name for name, scope in chosen.scopes.items() if scope.everything}
+    assert runs == {"gtest", "pytest", "web"}
+
+
+def test_hello_proto_also_runs_the_firmware_tests(tmp_path: Path) -> None:
+    for path in ("proto/auto_battlebot/msg/hello.proto", "tests/fixtures/msg/hello.hex"):
+        assert select([path], tmp_path).scopes["firmware"].everything
+
+
 def test_gtest_filter_matches_plain_parameterized_and_typed() -> None:
     assert selection.gtest_filter(["A"]) == "A.*:*/A.*:A/*"
 

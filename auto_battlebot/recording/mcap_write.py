@@ -17,9 +17,10 @@ import foxglove.messages as fg
 import numpy as np
 from foxglove.mcap import MCAPCompression, MCAPWriteOptions
 from foxglove.messages import FoxgloveMessage
+from google.protobuf.message import Message
 
 from auto_battlebot.json_types import JsonScalar, JsonValue
-from auto_battlebot.recording import mcap_io
+from auto_battlebot.recording import mcap_io, proto_messages
 
 _NS = 1_000_000_000
 
@@ -516,6 +517,25 @@ class McapWriter:
         """Log a Foxglove message object on ``topic``."""
         schema_name = _MESSAGE_SCHEMA_NAMES[type(message)]
         self.protobuf_channel(topic, schema_name).log(message, log_time=int(log_time_ns))
+
+    def proto_channel(self, topic: str, message: Message) -> _Channel:
+        channel = self._channels.get(topic)
+        if channel is None:
+            name, data = proto_messages.proto_schema(message)
+            channel = foxglove.Channel(
+                topic,
+                message_encoding=mcap_io.ENCODING_PROTOBUF,
+                schema=foxglove.Schema(name=name, encoding="protobuf", data=data),
+                context=self._context,
+            )
+            self._channels[topic] = channel
+        return channel
+
+    def log_proto(self, topic: str, message: Message, log_time_ns: int) -> None:
+        """Log an ``auto_battlebot.msg`` protobuf message on ``topic``."""
+        self.proto_channel(topic, message).log(
+            message.SerializeToString(), log_time=int(log_time_ns)
+        )
 
     def log_json(
         self,

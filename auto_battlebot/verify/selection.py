@@ -18,6 +18,8 @@ GTEST_EVERYTHING = ("CMakeLists.txt", "cmake/", "config/", "third_party/")
 CPP_SUFFIXES = {".cpp", ".hpp", ".h", ".c", ".cu", ".cuh"}
 FIRMWARE_NATIVE = ("firmware/mr_stabs_mk2/", "firmware/shared/")
 WEB = ("web/", "include/remote/")
+PROTO = ("proto/", "tests/fixtures/msg/", "buf.yaml")
+FIRMWARE_PROTO_STEM = "hello"
 SYNTHETIC = "training/synthetic/"
 PYTEST_ROOTS = (
     "auto_battlebot",
@@ -316,6 +318,13 @@ def _select_gtest(path: str, root: Path, index: GtestIndex, scope: Scope) -> boo
     return True
 
 
+def _select_proto(path: str, scopes: dict[str, Scope]) -> None:
+    for suite in ("gtest", "pytest", "web"):
+        scopes[suite].add_everything()
+    if Path(path).name.startswith(FIRMWARE_PROTO_STEM):
+        scopes["firmware"].add_everything()
+
+
 def select(paths: Iterable[str], root: Path) -> Selection:
     """Suites and cases affected by a list of repo-relative paths."""
     selection = Selection()
@@ -326,6 +335,9 @@ def select(paths: Iterable[str], root: Path) -> Selection:
         if is_ignored(path):
             continue
         covered = _select_gtest(path, root, gtest_index, scopes["gtest"])
+        if path.startswith(PROTO):
+            _select_proto(path, scopes)
+            covered = True
         if path.startswith(FIRMWARE_NATIVE):
             scopes["firmware"].add_everything()
             covered = True

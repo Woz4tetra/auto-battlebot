@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import math
 from dataclasses import dataclass, field
 from enum import Enum
@@ -17,8 +16,8 @@ from auto_battlebot.json_types import to_float
 from auto_battlebot.recording.diag_io import FRAME_IDS
 from auto_battlebot.recording.mcap_io import (
     decode_diagnostic_array,
+    decode_frame_meta,
     decode_scene_update,
-    decode_string,
     iter_messages,
 )
 
@@ -73,9 +72,8 @@ def _load_frame_meta(replay_path: Path) -> list[tuple[int, int, int]]:
     """(log_time, image_stamp_ns, video_frame_index) per tick, in log order."""
     metas: list[tuple[int, int, int]] = []
     for _topic, ts, data in iter_messages(replay_path, ["/camera/frame_meta"]):
-        payload = json.loads(decode_string(data))
-        index = payload.get("video_frame_index", payload.get("svo_frame_index", -1))
-        metas.append((ts, int(payload["image_stamp_ns"]), int(index)))
+        meta = decode_frame_meta(data)
+        metas.append((ts, meta.image_stamp_ns, meta.video_frame_index))
     if not metas:
         raise ValueError(f"{replay_path} has no /camera/frame_meta; re-record the replay")
     return metas

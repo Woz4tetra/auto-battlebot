@@ -113,6 +113,10 @@ longer than one line. One-line docstrings are allowed and do not count.
 - A comment moved into a doc is still a comment. Docs hold measurements and how the code works
   now, never a defense of a specific line. No `Workarounds` sections
 
+- A `.proto` field or message comment may state the field's units, range, meaning, and when it
+  is absent. `protoc` copies it into every generated language. The history and plan-checkpoint
+  rules above still apply
+
 Exempt forms (shebangs, `#pragma`, `// NOLINT(check)`, `# noqa: CODE`, format toggles, license
 headers) and the `DATASHEET:` exception are listed in `docs/reference/tools/comment_budget.md`.
 `scripts/comment_budget.py` enforces the rule against `.comment-baseline.json`; a file not listed
