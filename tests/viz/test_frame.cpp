@@ -64,16 +64,32 @@ TEST(VizFrameTest, SubscriberCountRoundTrip) {
 
 TEST(VizFrameTest, ClientMessageRoundTrip) {
     const std::string payload = "{}";
-    auto bytes = viz::encode_client_message(
-        "/reinit_field", reinterpret_cast<const std::byte*>(payload.data()), payload.size());
+    auto bytes = viz::encode_client_message("/command/reinit_field", "json",
+                                            reinterpret_cast<const std::byte*>(payload.data()),
+                                            payload.size());
     const std::byte* body = bytes.data() + viz::kFrameHeaderBytes;
     const size_t len = bytes.size() - viz::kFrameHeaderBytes;
     EXPECT_EQ(viz::frame_kind(body, len), viz::FrameKind::CLIENT_MESSAGE);
     viz::ClientMessageFrame out;
     ASSERT_TRUE(viz::decode_client_message(body, len, out));
-    EXPECT_EQ(out.topic, "/reinit_field");
+    EXPECT_EQ(out.topic, "/command/reinit_field");
+    EXPECT_EQ(out.encoding, "json");
     EXPECT_EQ(std::string(reinterpret_cast<const char*>(out.payload.data()), out.payload.size()),
               payload);
+}
+
+TEST(VizFrameTest, ClientMessageWithoutAnEncodingIsRejected) {
+    for (const std::string payload : {"{}", R"({"enabled": true})"}) {
+        std::vector<std::byte> bytes;
+        viz::detail::begin_frame(bytes, viz::FrameKind::CLIENT_MESSAGE);
+        viz::detail::put_bytes(bytes, "/command/x", 10);
+        for (const char c : payload) bytes.push_back(static_cast<std::byte>(c));
+        viz::detail::finish_with_length_prefix(bytes);
+        viz::ClientMessageFrame out;
+        EXPECT_FALSE(viz::decode_client_message(bytes.data() + viz::kFrameHeaderBytes,
+                                                bytes.size() - viz::kFrameHeaderBytes, out))
+            << payload;
+    }
 }
 
 TEST(VizFrameTest, TruncatedFramesAreRejected) {

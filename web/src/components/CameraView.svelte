@@ -14,7 +14,9 @@
   import { H264Decoder, videoDecodeSupported } from "../lib/video";
   import { displayLabel, robotColor } from "../lib/robots";
   import { status } from "../lib/status.svelte";
-  import { aimDrag } from "../lib/aim";
+  import { create } from "@bufbuild/protobuf";
+  import { ImagePointSchema } from "../generated/msg/auto_battlebot/msg/common_pb";
+  import { aimDrag, type AimPoint } from "../lib/aim";
 
   let { showLabel = true }: { showLabel?: boolean } = $props();
 
@@ -202,20 +204,20 @@
   }
 
   function drawOutline(ctx: CanvasRenderingContext2D, w: number, h: number, px: number) {
-    const outline = status.appUp ? status.tracks?.field_outline : undefined;
+    const outline = status.appUp ? status.tracks?.fieldOutline : undefined;
     if (!outline?.length) return;
     ctx.save();
     ctx.strokeStyle = OUTLINE_COLOR;
     ctx.lineWidth = 2 * px;
     ctx.setLineDash([6 * px, 4 * px]);
     ctx.lineJoin = "round";
-    for (const line of outline) {
+    for (const { points } of outline) {
       ctx.beginPath();
-      line.forEach((p, i) => (i ? ctx.lineTo(p.u * w, p.v * h) : ctx.moveTo(p.u * w, p.v * h)));
+      points.forEach((p, i) => (i ? ctx.lineTo(p.u * w, p.v * h) : ctx.moveTo(p.u * w, p.v * h)));
       ctx.stroke();
     }
     // The top-down view's camera triangle, at the same spot on the floor.
-    const marker = status.appUp ? status.tracks?.camera_marker : undefined;
+    const marker = status.appUp ? status.tracks?.cameraMarker : undefined;
     if (marker?.length === 3) {
       ctx.setLineDash([]);
       ctx.fillStyle = OUTLINE_COLOR;
@@ -261,7 +263,7 @@
     };
     ctx.save();
     ctx.lineCap = "round";
-    if (target.from_image) {
+    if (target.fromImage) {
       ctx.setLineDash([6 * px, 5 * px]);
       for (const [color, width] of [
         ["rgba(10, 10, 10, 0.7)", 4],
@@ -270,7 +272,7 @@
         ctx.strokeStyle = color;
         ctx.lineWidth = width * px;
         ctx.beginPath();
-        ctx.moveTo(target.from_image.u * w, target.from_image.v * h);
+        ctx.moveTo(target.fromImage.u * w, target.fromImage.v * h);
         ctx.lineTo(tx, ty);
         ctx.stroke();
       }
@@ -360,8 +362,8 @@
 
   // A tap or drag places the held target while auto tracking is off. The canvas draws the frame
   // with object-fit: contain, so the touch is mapped through the letterbox to a frame fraction.
-  const aiming = $derived(status.appUp && status.system?.auto_tracking === false);
-  function toImage(e: PointerEvent) {
+  const aiming = $derived(status.appUp && status.system?.autoTracking === false);
+  function toImage(e: PointerEvent): AimPoint | null {
     if (!canvas) return null;
     const rect = canvas.getBoundingClientRect();
     const [fw, fh] = frameSize;
@@ -371,7 +373,7 @@
     const u = (e.clientX - rect.left - (rect.width - dw) / 2) / dw;
     const v = (e.clientY - rect.top - (rect.height - dh) / 2) / dh;
     if (u < 0 || u > 1 || v < 0 || v > 1) return null;
-    return { image: { u, v } };
+    return { case: "image", value: create(ImagePointSchema, { u, v }) };
   }
 </script>
 

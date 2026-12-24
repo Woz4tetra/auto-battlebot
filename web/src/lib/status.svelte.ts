@@ -1,16 +1,24 @@
 import { connection, type CommandAck, type ConnectionState } from "./connection";
-import type {
-  AppStatus,
-  BatteryStatus,
-  CameraSettingsStatus,
-  CommandPayloads,
-  CommandTopic,
-  NetworkStatus,
-  ResolvedConfigStatus,
-  SticksStatus,
-  SystemStatus,
-  TracksStatus,
-} from "../generated/protocol";
+import type { DescMessage } from "@bufbuild/protobuf";
+import {
+  AppSchema,
+  BatterySchema,
+  CameraSettingsSchema,
+  NetworkSchema,
+  ResolvedConfigSchema,
+  SticksSchema,
+  SystemSchema,
+  TracksSchema,
+  type App,
+  type Battery,
+  type CameraSettings,
+  type Network,
+  type ResolvedConfig,
+  type Sticks,
+  type System,
+  type Tracks,
+} from "../generated/msg/auto_battlebot/msg/status/status_pb";
+import { commandTopic, type CommandFields } from "./protocol";
 
 export const APP_DOWN_AFTER_MS = 2000;
 const HEALTH_PERIOD_MS = 5000;
@@ -25,14 +33,14 @@ interface Health {
 
 class StatusStore {
   connection = $state<ConnectionState>("closed");
-  system = $state.raw<SystemStatus | null>(null);
-  app = $state.raw<AppStatus | null>(null);
-  config = $state.raw<ResolvedConfigStatus | null>(null);
-  sticks = $state.raw<SticksStatus | null>(null);
-  tracks = $state.raw<TracksStatus | null>(null);
-  network = $state.raw<NetworkStatus | null>(null);
-  battery = $state.raw<BatteryStatus | null>(null);
-  camera = $state.raw<CameraSettingsStatus | null>(null);
+  system = $state.raw<System | null>(null);
+  app = $state.raw<App | null>(null);
+  config = $state.raw<ResolvedConfig | null>(null);
+  sticks = $state.raw<Sticks | null>(null);
+  tracks = $state.raw<Tracks | null>(null);
+  network = $state.raw<Network | null>(null);
+  battery = $state.raw<Battery | null>(null);
+  camera = $state.raw<CameraSettings | null>(null);
   health = $state.raw<Health | null>(null);
   notice = $state.raw<{ text: string; ok: boolean; at: number } | null>(null);
 
@@ -42,9 +50,7 @@ class StatusStore {
   mcapFileSince = $state<number | null>(null);
 
   appUp = $derived(this.connection === "open" && this.nowMs - this.systemAt < APP_DOWN_AFTER_MS);
-  recording = $derived(
-    !!this.system && (this.system.camera_recording || this.system.mcap_recording),
-  );
+  recording = $derived(!!this.system && (this.system.cameraRecording || this.system.mcapRecording));
 
   #started = false;
 
@@ -55,11 +61,11 @@ class StatusStore {
     connection.onState((s) => {
       this.connection = s;
     });
-    connection.subscribe("/status/system", (m) => {
-      const recording = m.camera_recording || m.mcap_recording;
+    connection.subscribe(SystemSchema, (m) => {
+      const recording = m.cameraRecording || m.mcapRecording;
       if (recording && this.recordingSince === null) this.recordingSince = Date.now();
       if (!recording) this.recordingSince = null;
-      const since = m.mcap_file_s == null ? null : Date.now() - m.mcap_file_s * 1000;
+      const since = m.mcapFileS == null ? null : Date.now() - m.mcapFileS * 1000;
       if (
         since === null ||
         this.mcapFileSince === null ||
@@ -70,13 +76,13 @@ class StatusStore {
       this.system = m;
       this.systemAt = Date.now();
     });
-    connection.subscribe("/status/app", (m) => (this.app = m));
-    connection.subscribe("/status/config", (m) => (this.config = m));
-    connection.subscribe("/status/sticks", (m) => (this.sticks = m));
-    connection.subscribe("/status/tracks", (m) => (this.tracks = m));
-    connection.subscribe("/status/network", (m) => (this.network = m));
-    connection.subscribe("/status/battery", (m) => (this.battery = m));
-    connection.subscribe("/status/camera_settings", (m) => (this.camera = m));
+    connection.subscribe(AppSchema, (m) => (this.app = m));
+    connection.subscribe(ResolvedConfigSchema, (m) => (this.config = m));
+    connection.subscribe(SticksSchema, (m) => (this.sticks = m));
+    connection.subscribe(TracksSchema, (m) => (this.tracks = m));
+    connection.subscribe(NetworkSchema, (m) => (this.network = m));
+    connection.subscribe(BatterySchema, (m) => (this.battery = m));
+    connection.subscribe(CameraSettingsSchema, (m) => (this.camera = m));
     connection.start();
 
     setInterval(() => (this.nowMs = Date.now()), 500);
@@ -84,12 +90,13 @@ class StatusStore {
     setInterval(() => void this.#pollHealth(), HEALTH_PERIOD_MS);
   }
 
-  async command<T extends CommandTopic>(
-    topic: T,
-    payload: CommandPayloads[T],
+  async command<T extends DescMessage>(
+    schema: T,
+    fields: CommandFields<T>,
   ): Promise<CommandAck | null> {
+    const topic = commandTopic(schema);
     try {
-      const ack = await connection.send(topic, payload);
+      const ack = await connection.send(schema, fields);
       if (ack.message || !ack.accepted) {
         this.notice = {
           text: ack.message || `${topic} rejected`,

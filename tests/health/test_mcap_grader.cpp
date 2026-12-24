@@ -1,3 +1,4 @@
+#include <google/protobuf/json/json.h>
 #include <gtest/gtest.h>
 #include <unistd.h>
 
@@ -13,6 +14,7 @@
 #include <vector>
 
 #include "auto_battlebot/msg/recording.pb.h"
+#include "auto_battlebot/msg/status/status.pb.h"
 #include "health/mcap_grader.hpp"
 
 namespace auto_battlebot {
@@ -68,6 +70,7 @@ struct Session {
     std::optional<double> field_init_s;
     std::vector<std::pair<double, double>> frame_gaps;
     bool protobuf_frame_meta = false;
+    bool protobuf_status = false;
 };
 
 bool in_gap(const Session &session, double t) {
@@ -85,7 +88,14 @@ std::filesystem::path write_session(const std::string &name, const Session &sess
     const auto path = std::filesystem::temp_directory_path() /
                       ("mcap_grader_" + std::to_string(getpid()) + "_" + name + ".mcap");
     RecordingWriter writer(path);
-    writer.write("/status/config", 0.0,
+    const auto write_status = [&](auto message, const std::string &topic, double t,
+                                  const json &value) {
+        if (!session.protobuf_status) return writer.write(topic, t, value);
+        const auto parsed = google::protobuf::json::JsonStringToMessage(value.dump(), &message);
+        ASSERT_TRUE(parsed.ok()) << parsed.message();
+        writer.write_bytes(topic, "protobuf", t, message.SerializeAsString());
+    };
+    write_status(msg::status::ResolvedConfig{}, "/status/config", 0.0,
                  {{"profile", "test"},
                   {"fields",
                    {{{"section", "transmitter"},
@@ -107,7 +117,7 @@ std::filesystem::path write_session(const std::string &name, const Session &sess
             if (initialized) writer.write("/keypoint_detections", t, json::object());
         }
         if (i % 2 == 0) {
-            writer.write("/status/system", t,
+            write_status(msg::status::System{}, "/status/system", t,
                          {{"initialized", initialized},
                           {"autonomy_enabled", true},
                           {"autonomy_switch_on", true}});
@@ -135,7 +145,7 @@ std::filesystem::path write_session(const std::string &name, const Session &sess
         if (i % 3 == 0) {
             const bool outside = session.outside_every > 0 && tracks % session.outside_every == 0;
             ++tracks;
-            writer.write("/status/tracks", t,
+            write_status(msg::status::Tracks{}, "/status/tracks", t,
                          {{"field_x", 1.5},
                           {"field_y", 1.5},
                           {"robots",
@@ -160,6 +170,22 @@ const PerformanceWarning *find(const McapGrade &grade, PerformanceCheck check) {
         if (warning.check == check) return &warning;
     }
     return nullptr;
+}
+
+TEST(McapGraderTest, ProtobufStatusGradesTheSameAsJson) {
+    Session session;
+    session.outside_every = 3;
+    session.field_init_s = 2.0;
+    const auto json_path = write_session("status_json", session);
+    session.protobuf_status = true;
+    const auto proto_path = write_session("status_proto", session);
+    McapGrade from_json = grade_mcap(json_path, PerformanceMonitorConfiguration{});
+    McapGrade from_proto = grade_mcap(proto_path, PerformanceMonitorConfiguration{});
+    std::filesystem::remove(json_path);
+    std::filesystem::remove(proto_path);
+    from_json.path = from_proto.path;
+    EXPECT_FALSE(from_json.warnings.empty());
+    EXPECT_EQ(format_grade(from_proto), format_grade(from_json));
 }
 
 TEST(McapGraderTest, HealthySessionGradesOk) {

@@ -26,6 +26,7 @@ from mcap_protobuf.decoder import DecoderFactory as _ProtobufDecoderFactory
 
 from auto_battlebot.json_types import JsonObject, JsonValue, to_float, to_int
 from auto_battlebot.msg import recording_pb2
+from auto_battlebot.msg.status import status_pb2
 
 _H264_IDR_NAL_TYPE = 5
 DIAGNOSTICS_TOPIC = "/diagnostics"
@@ -41,6 +42,7 @@ FIELD_MARKERS_TOPIC = "/field_markers"
 FIELD_POINTS_TOPIC = "/field_points"
 ROBOT_MARKERS_TOPIC = "/robot_markers"
 LOG_TOPIC = "/log"
+TRACKS_TOPIC = "/status/tracks"
 
 ENCODING_PROTOBUF = "protobuf"
 ENCODING_JSON = "json"
@@ -428,6 +430,62 @@ def decode_frame_meta(data: bytes) -> recording_pb2.FrameMeta:
     return recording_pb2.FrameMeta(
         image_stamp_ns=to_int(payload["image_stamp_ns"], "image_stamp_ns"),
         video_frame_index=to_int(index, "video_frame_index"),
+    )
+
+
+@dataclass(frozen=True)
+class TrackedRobot:
+    """One robot of `/status/tracks`: field-frame pose in meters and radians, image fractions."""
+
+    id: str
+    label: str
+    ours: bool
+    x: float
+    y: float
+    yaw: float
+    image: tuple[float, float] | None
+    stale: bool = False
+
+
+@dataclass(frozen=True)
+class Tracks:
+    """The field size and tracked robots of one `/status/tracks` message."""
+
+    field_x: float
+    field_y: float
+    robots: list[TrackedRobot]
+
+
+def decode_tracks(data: bytes) -> Tracks:
+    """Decode a `/status/tracks` message from either encoding."""
+    if encoding_of(data) == ENCODING_PROTOBUF:
+        msg = status_pb2.Tracks.FromString(bytes(data))
+        return Tracks(msg.field_x, msg.field_y, [_proto_tracked_robot(r) for r in msg.robots])
+    payload = decode_json(data)
+    return Tracks(
+        to_float(payload.get("field_x", 0.0), "field_x"),
+        to_float(payload.get("field_y", 0.0), "field_y"),
+        [_json_tracked_robot(_json_object(r, "robot")) for r in _json_list(payload["robots"])],
+    )
+
+
+def _proto_tracked_robot(r: status_pb2.TrackedRobot) -> TrackedRobot:
+    image = (r.image.u, r.image.v) if r.HasField("image") else None
+    return TrackedRobot(r.id, r.label, r.ours, r.x, r.y, r.yaw, image)
+
+
+def _json_tracked_robot(r: JsonObject) -> TrackedRobot:
+    raw = r.get("image")
+    point = _json_object(raw, "image") if raw else None
+    return TrackedRobot(
+        id=str(r.get("id", "")),
+        label=str(r.get("label", "")),
+        ours=bool(r.get("ours", False)),
+        x=to_float(r["x"], "x"),
+        y=to_float(r["y"], "y"),
+        yaw=to_float(r.get("yaw", math.nan), "yaw"),
+        image=(to_float(point["u"], "u"), to_float(point["v"], "v")) if point else None,
+        stale=bool(r.get("stale", False)),
     )
 
 

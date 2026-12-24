@@ -52,14 +52,14 @@ the wall clock.
 | `/robot/espnow_telemetry` | `json` | `auto_battlebot.EspNowTelemetry` | `jsonschema` | yes |
 | `/apriltag/robot_tags` | `protobuf` | `auto_battlebot.msg.AprilTagRobotTags` | `protobuf` | yes |
 | `/log` | `protobuf` | `foxglove.Log` | `protobuf` | yes |
-| `/status/system` | `json` | `auto_battlebot.status.System` | `jsonschema` | yes |
-| `/status/app` | `json` | `auto_battlebot.status.App` | `jsonschema` | yes |
-| `/status/config` | `json` | `auto_battlebot.status.ResolvedConfig` | `jsonschema` | yes |
-| `/status/sticks` | `json` | `auto_battlebot.status.Sticks` | `jsonschema` | yes |
-| `/status/tracks` | `json` | `auto_battlebot.status.Tracks` | `jsonschema` | yes |
-| `/status/command_ack` | `json` | `auto_battlebot.status.CommandAck` | `jsonschema` | yes |
-| `/status/network` | `json` | `auto_battlebot.status.Network` | `jsonschema` | yes |
-| `/command/<name>` | `json` | `auto_battlebot.command.<Name>` | `jsonschema` | yes, recorder only |
+| `/status/system` | `protobuf` | `auto_battlebot.msg.status.System` | `protobuf` | yes |
+| `/status/app` | `protobuf` | `auto_battlebot.msg.status.App` | `protobuf` | yes |
+| `/status/config` | `protobuf` | `auto_battlebot.msg.status.ResolvedConfig` | `protobuf` | yes |
+| `/status/sticks` | `protobuf` | `auto_battlebot.msg.status.Sticks` | `protobuf` | yes |
+| `/status/tracks` | `protobuf` | `auto_battlebot.msg.status.Tracks` | `protobuf` | yes |
+| `/status/command_ack` | `protobuf` | `auto_battlebot.msg.status.CommandAck` | `protobuf` | yes |
+| `/status/network` | `protobuf` | `auto_battlebot.msg.status.Network` | `protobuf` | yes |
+| `/command/<name>` | `protobuf` | `auto_battlebot.msg.command.<Name>` | `protobuf` | yes, recorder only |
 
 Protobuf schemas are the ones shipped with the Foxglove SDK (schema data is the serialized
 `FileDescriptorSet`, exactly what `foxglove::schemas::X::schema()` in C++ and
@@ -71,12 +71,14 @@ Latched topics (the relay re-sends the last message to a newly subscribed client
 `/field_mask`, `/field_mask/camera_info`, `/field_markers`, `/field_points`, `/hazard_markers`,
 `/robot_markers`, `/nav_markers`, `/status/app`, `/status/network`.
 
-## `/status/*` and `/command/*` (JSON)
+## `/status/*` and `/command/*` (protobuf)
 
-The remote UI protocol. Every topic, its message struct, and its rate is one row in
-`include/remote/protocol.hpp`; the structs are in `include/remote/messages.hpp`, and each
-channel's jsonschema is generated from the struct, so this doc does not repeat the fields.
-`web/src/generated/protocol.ts` is generated from the same table by `remote_protocol_dump`.
+The remote UI protocol. The messages are in `proto/auto_battlebot/msg/status/status.proto` and
+`command/command.proto`, and each names its topic, latch, and rate in a message option.
+Recordings from before protobuf carry the same topics as JSON named `auto_battlebot.status.*` and
+`auto_battlebot.command.*`. A message whose fields are all zero encodes to 0 bytes, which the
+Foxglove SDK refuses to log. `OutputChannel::log_proto` sends one unknown field (number 536870911)
+in its place, which readers skip. `mcap_io.decode_tracks` and `verify_mcap` read both encodings.
 
 | Topic | Rate | Content |
 | --- | --- | --- |
@@ -88,14 +90,14 @@ channel's jsonschema is generated from the struct, so this doc does not repeat t
 | `/status/command_ack` | per command | `seq`, `topic`, `accepted`, `message` |
 | `/status/network` | every 5 s and on change, latched | Hostname, cable and Wi-Fi addresses, Wi-Fi access |
 
-Commands are recorded when the Runner drains them, one channel per command topic, recorder only:
-the relay already has these topics as client channels. Enums are lowercase strings
-(`{"action": "reboot_host"}`); optional fields are left out when empty.
+Commands are recorded as protobuf when the Runner drains them, one channel per command topic,
+recorder only: the relay already has these topics as client channels.
 
-`decode_command` (`include/remote/command_decode.hpp`) turns a command topic and payload into a
-`RemoteCommand`. It never throws, so a bad payload from the dashboard cannot kill the remote
-thread. An unknown topic logs a warning with the valid topic list. Bad JSON or a missing field logs
-a warning with the schema name and the parse error. An empty payload reads as `{}`.
+`decode_command` (`include/remote/command_decode.hpp`) turns a command topic, encoding, and payload
+into a `RemoteCommand`. It never throws, so a bad payload from the dashboard cannot kill the remote
+thread. An unknown topic logs a warning with the valid topic list. A payload that does not decode
+logs a warning with the message name and the reason. The rules for each encoding are in
+`docs/reference/remote/protocol.md`.
 
 `CommandQueue` (`include/remote/command_queue.hpp`) carries commands from the viz sink thread to
 the loop thread: the sink posts on its own thread, and the Runner drains the queue at the start of
@@ -583,7 +585,7 @@ A recording that carries only `/camera/image` opens fine and then produces nothi
 
 ### Status bus
 
-`StatusBus` publishes the status topics in `RemoteTopics::status` to the relay and the MCAP recorder. Every status channel is advertised at construction, so a client sees the full list before the first message. Throttling is UI pacing on `std::chrono::steady_clock` and never feeds control, so it does not follow the playback clock. `/status/app` repeats every 5 s so a relay that connects late still gets it. `/status/network` is paced by `HostServices` (after each change and every 5 s), so the bus does not throttle it.
+`StatusBus` publishes the types in `StatusMessages` (`include/remote/protocol.hpp`) to the relay and the MCAP recorder. Every status channel is advertised at construction, so a client sees the full list before the first message. Throttling is UI pacing on `std::chrono::steady_clock` and never feeds control, so it does not follow the playback clock. `/status/app` repeats every 5 s so a relay that connects late still gets it. `/status/network` is paced by `HostServices` (after each change and every 5 s), so the bus does not throttle it.
 
 ### JPEG preview encoding
 

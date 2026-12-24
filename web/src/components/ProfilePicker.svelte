@@ -1,6 +1,11 @@
 <script lang="ts">
   // Tapping a profile persists it with select_profile right away, so restarting the service also
   // loads it. Holding APPLY AND REBOOT re-sends the selection, then reboots.
+  import {
+    SelectProfileSchema,
+    SystemActionSchema,
+  } from "../generated/msg/auto_battlebot/msg/command/command_pb";
+  import { SystemAction } from "../generated/msg/auto_battlebot/msg/common_pb";
   import { status } from "../lib/status.svelte";
   import HoldButton from "./HoldButton.svelte";
 
@@ -9,8 +14,8 @@
   let picked = $state<string | null>(null);
   let busy = $state(false);
 
-  const running = $derived(status.app?.current_profile ?? null);
-  const profiles = $derived(status.app?.available_profiles ?? []);
+  const running = $derived(status.app?.currentProfile ?? null);
+  const profiles = $derived(status.app?.availableProfiles ?? []);
   const choice = $derived(picked ?? running);
   const changed = $derived(choice !== null && choice !== running);
   const note = $derived(
@@ -21,15 +26,16 @@
 
   function pick(name: string) {
     picked = name;
-    void status.command("/command/select_profile", { name });
+    void status.command(SelectProfileSchema, { name });
   }
 
   async function apply() {
     if (!changed || !choice || busy) return;
     busy = true;
     try {
-      const ack = await status.command("/command/select_profile", { name: choice });
-      if (ack?.accepted) await status.command("/command/system_action", { action: "reboot_host" });
+      const ack = await status.command(SelectProfileSchema, { name: choice });
+      if (ack?.accepted)
+        await status.command(SystemActionSchema, { action: SystemAction.REBOOT_HOST });
     } finally {
       busy = false;
     }
