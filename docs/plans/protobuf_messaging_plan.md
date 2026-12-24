@@ -28,10 +28,12 @@ Phase 1 code is on #138: `buf.yaml`, the `scripts/lint` protobuf step, `scripts/
 `.proto` comment exception, `FrameMeta` written as protobuf from C++ and Python and read in both
 encodings, and the host side of hello deleted. Gate R1 parts 3 and 4 passed on 2026-12-21
 (`docs/experiments/protobuf/2026-12-21_gate_r1.md`): no typed decoder output or `verify_mcap`
-verdict differs before and after on 105 recordings. The Foxglove app check and gate L1 are not run
-yet. On 2026-12-20 a 100 s dev-box replay of NHRL May `2026-05-02T10-06-06` wrote 2942 protobuf
-`frame_meta` messages that decode through `mcap_protobuf` and `decode_frame_meta`, and `verify_mcap`
-gave identical output before and after on three older JSON recordings.
+verdict differs before and after on 105 recordings. Gate L1 passed on 2026-12-23 on compute-2
+(`docs/experiments/protobuf/2026-12-23_gate_l1.md`): `runner.tick` p99 0.27 ms against 0.34 and 0.36
+ms on `main`. The Foxglove app check is not run yet. On 2026-12-20 a 100 s dev-box replay of NHRL
+May `2026-05-02T10-06-06` wrote 2942 protobuf `frame_meta` messages that decode through
+`mcap_protobuf` and `decode_frame_meta`, and `verify_mcap` gave identical output before and after on
+three older JSON recordings.
 
 The plan was written on 2026-10-17 and checked against the tree on 2026-11-18 and again on
 2026-11-21 (`74ef2fc3`).
