@@ -22,10 +22,8 @@ def _cpp_constant(name: str) -> str:
 @pytest.mark.parametrize(
     ("python_name", "cpp_name"),
     [
-        ("DETECTIONS_JSON_SCHEMA", "kDetectionsSchema"),
         ("DIAGNOSTICS_JSON_SCHEMA", "kDiagnosticsSchema"),
         ("ESPNOW_TELEMETRY_JSON_SCHEMA", "kEspNowTelemetrySchema"),
-        ("APRILTAG_ROBOT_TAGS_JSON_SCHEMA", "kAprilTagRobotTagsSchema"),
     ],
 )
 def test_schema_text_matches_header(python_name: str, cpp_name: str) -> None:
@@ -35,10 +33,8 @@ def test_schema_text_matches_header(python_name: str, cpp_name: str) -> None:
 @pytest.mark.parametrize(
     ("python_name", "cpp_name"),
     [
-        ("DETECTIONS_SCHEMA_NAME", "kDetectionsSchemaName"),
         ("DIAGNOSTICS_SCHEMA_NAME", "kDiagnosticsSchemaName"),
         ("ESPNOW_TELEMETRY_SCHEMA_NAME", "kEspNowTelemetrySchemaName"),
-        ("APRILTAG_ROBOT_TAGS_SCHEMA_NAME", "kAprilTagRobotTagsSchemaName"),
     ],
 )
 def test_schema_name_matches_header(python_name: str, cpp_name: str) -> None:

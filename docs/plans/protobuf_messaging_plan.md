@@ -24,7 +24,7 @@ compiled into `auto_battlebot_lib` with one libprotobuf. Results are in
 `docs/experiments/protobuf/2026-11-29_gate_t1.md` and `2026-12-17_gate_t1_rerun.md`. JetPack 7
 is out of scope for T1.
 
-Phase 1 code is on #138: `buf.yaml`, the `scripts/lint` protobuf step, `scripts/gen_proto.sh`, the
+Phase 1 is merged (#138, PR #139): `buf.yaml`, the `scripts/lint` protobuf step, `scripts/gen_proto.sh`, the
 `.proto` comment exception, `FrameMeta` written as protobuf from C++ and Python and read in both
 encodings, and the host side of hello deleted. Gates R1 and L1 passed. R1
 (`docs/experiments/protobuf/2026-12-21_gate_r1.md`): no typed decoder output or `verify_mcap`
@@ -72,6 +72,9 @@ The 2026-11-21 check changed these parts:
   moved to `auto_battlebot/kinematic_sim/`, and `sysid_io.load_esp32_diagnostics` is now
   `load_robot_telemetry`.
 - Line numbers, call-site counts, and test paths are refreshed.
+
+Phase 2 code is on #146: `/keypoint_detections`, `/apriltag/robot_tags` and the calibration tool
+topics are written as protobuf and read in both encodings. Gate L1 on compute-2 has not run.
 
 ## Scope
 
@@ -1179,8 +1182,9 @@ syntax = "proto3";
 package auto_battlebot.msg.calibration;
 
 enum ImageFormat {
-  IMAGE_FORMAT_JPEG = 0;  // lossy
-  IMAGE_FORMAT_RAW = 1;   // lossless bgr8
+  IMAGE_FORMAT_UNSPECIFIED = 0;
+  IMAGE_FORMAT_JPEG = 1;  // lossy
+  IMAGE_FORMAT_RAW = 2;  // lossless bgr8
 }
 
 // Floor grid board parameters for the lock; the arguments of make_floor_board.

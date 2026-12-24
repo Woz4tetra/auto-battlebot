@@ -24,17 +24,29 @@ class DetectionsAdapterTest : public ::testing::Test {
     DetectionsStamped detections;
 };
 
-TEST_F(DetectionsAdapterTest, JsonPayloadMatchesContract) {
-    EXPECT_EQ(foxglove_adapters::to_detections_json(detections),
-              "{\"stamp\":1.500000000,\"w\":1280,\"h\":720,\"dets\":[{\"x1\":10.0,\"y1\":20.0,"
-              "\"x2\":110.0,\"y2\":120.0,\"conf\":0.9123,\"class_id\":0,\"label\":\"mr_stabs_mk1\","
-              "\"kps\":[[55.0,70.0,0.9800]]}]}");
+TEST_F(DetectionsAdapterTest, MessageCarriesEveryField) {
+    const msg::Detections message = foxglove_adapters::to_detections(detections);
+    EXPECT_DOUBLE_EQ(message.stamp(), 1.5);
+    EXPECT_EQ(message.w(), 1280);
+    EXPECT_EQ(message.h(), 720);
+    ASSERT_EQ(message.dets_size(), 1);
+    const msg::Detection &det = message.dets(0);
+    EXPECT_DOUBLE_EQ(det.x1(), 10.0);
+    EXPECT_DOUBLE_EQ(det.y1(), 20.0);
+    EXPECT_DOUBLE_EQ(det.x2(), 110.0);
+    EXPECT_DOUBLE_EQ(det.y2(), 120.0);
+    EXPECT_DOUBLE_EQ(det.conf(), 0.9123);
+    EXPECT_EQ(det.class_id(), 0);
+    EXPECT_EQ(det.label(), "mr_stabs_mk1");
+    ASSERT_EQ(det.kps_size(), 1);
+    EXPECT_DOUBLE_EQ(det.kps(0).x(), 55.0);
+    EXPECT_DOUBLE_EQ(det.kps(0).y(), 70.0);
+    EXPECT_DOUBLE_EQ(det.kps(0).confidence(), 0.98);
 }
 
-TEST_F(DetectionsAdapterTest, JsonOmitsKeypointsWhenAbsent) {
+TEST_F(DetectionsAdapterTest, MessageHasNoKeypointsWhenAbsent) {
     detections.detections[0].keypoints.clear();
-    const auto json = foxglove_adapters::to_detections_json(detections);
-    EXPECT_EQ(json.find("kps"), std::string::npos);
+    EXPECT_EQ(foxglove_adapters::to_detections(detections).dets(0).kps_size(), 0);
 }
 
 TEST_F(DetectionsAdapterTest, AnnotationsDrawBoxKeypointAndLabel) {

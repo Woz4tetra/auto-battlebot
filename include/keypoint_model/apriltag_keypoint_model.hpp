@@ -6,9 +6,9 @@
 #include <opencv2/core.hpp>
 #include <opencv2/objdetect/aruco_detector.hpp>
 #include <optional>
-#include <string>
 #include <vector>
 
+#include "auto_battlebot/msg/recording.pb.h"
 #include "diagnostics_logger/diagnostics_module_logger.hpp"
 #include "keypoint_model/config.hpp"
 #include "keypoint_model/keypoint_model_interface.hpp"
@@ -69,7 +69,7 @@ class AprilTagKeypointModel : public KeypointModelInterface {
     DetectionsStamped last_detections() const override { return last_detections_; }
 
     const std::optional<cv::Rect> &search_roi() const { return roi_; }
-    const std::string &last_tags_json() const { return last_tags_json_; }
+    const msg::AprilTagRobotTags &last_tags() const { return last_tags_; }
     const FloorNormalEstimator &floor_estimator() const { return floor_estimator_; }
 
    private:
@@ -84,9 +84,9 @@ class AprilTagKeypointModel : public KeypointModelInterface {
     void emit_keypoints(const Detection &detection, const TagMount &mount,
                         const cv::Mat &intrinsics, const cv::Mat &distortion,
                         ModelResultStamped &result);
-    std::string to_json(uint64_t image_stamp_ns, const RgbImage &image,
-                        const CameraInfo &camera_info, const std::optional<cv::Rect> &roi,
-                        const std::vector<Detection> &detections) const;
+    msg::AprilTagRobotTags to_msg(uint64_t image_stamp_ns, const RgbImage &image,
+                                  const CameraInfo &camera_info, const std::optional<cv::Rect> &roi,
+                                  const std::vector<Detection> &detections) const;
 
     AprilTagKeypointModelConfiguration config_;
     std::vector<TagMount> mounts_;
@@ -97,7 +97,7 @@ class AprilTagKeypointModel : public KeypointModelInterface {
     std::optional<cv::Rect> roi_;
     FloorNormalEstimator floor_estimator_;
     DetectionsStamped last_detections_;
-    std::string last_tags_json_;
+    msg::AprilTagRobotTags last_tags_;
 };
 
 }  // namespace auto_battlebot

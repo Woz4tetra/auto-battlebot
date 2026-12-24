@@ -21,6 +21,7 @@ from auto_battlebot.control.firmware_mixer import (
 )
 from auto_battlebot.control.plant import Plant, PlantParams, PlantState
 from auto_battlebot.json_types import JsonObject, as_int
+from auto_battlebot.msg import recording_pb2
 from auto_battlebot.perception.tag_pose_smoother import TagMount
 from auto_battlebot.recording import mcap_write
 from auto_battlebot.recording.sysid_io import ROBOT_TAGS_TOPIC
@@ -30,7 +31,9 @@ DT = 0.01
 FRAME_DT = 1.0 / 60.0
 ROBOT_CLOCK_OFFSET_MS = 123_456
 TAG_SIZE_M = 0.064
-CAMERA = {"fx": 700.0, "fy": 700.0, "cx": 640.0, "cy": 360.0, "width": 1280, "height": 720}
+CAMERA = recording_pb2.CameraIntrinsics(
+    fx=700.0, fy=700.0, cx=640.0, cy=360.0, width=1280, height=720
+)
 ROBOT_RADIUS_M = 0.08
 
 TRUTH = PlantParams(
@@ -71,7 +74,7 @@ HostStampedTelemetryRow = JsonObject
 
 class TagFrame(NamedTuple):
     log_ns: int
-    payload: JsonObject
+    tags: recording_pb2.AprilTagRobotTags
 
 
 class TruthRow(NamedTuple):
@@ -154,9 +157,15 @@ class _Driver:
                 self._hold(0.6, 0.0, 0.0)
 
 
-def _tag_payload(
+def _empty_tags(stamp_ns: int) -> recording_pb2.AprilTagRobotTags:
+    return recording_pb2.AprilTagRobotTags(
+        image_stamp_ns=stamp_ns, frame_id="camera", camera=CAMERA, tag_size_m=TAG_SIZE_M
+    )
+
+
+def _tag_message(
     stamp_ns: int, t_field_body: np.ndarray, mount: TagMount, rng: np.random.Generator
-) -> JsonObject | None:
+) -> recording_pb2.AprilTagRobotTags | None:
     t_cam_tag = np.linalg.inv(camera_pose()) @ t_field_body @ mount.t_body_tag
     r, t = t_cam_tag[:3, :3], t_cam_tag[:3, 3]
     s = TAG_SIZE_M / 2.0
@@ -164,29 +173,25 @@ def _tag_payload(
     pts = (r @ corners_tag.T).T + t
     if np.any(pts[:, 2] <= 0.0):
         return None
-    u = CAMERA["fx"] * pts[:, 0] / pts[:, 2] + CAMERA["cx"]
-    v = CAMERA["fy"] * pts[:, 1] / pts[:, 2] + CAMERA["cy"]
-    return {
-        "image_stamp_ns": stamp_ns,
-        "frame_id": "camera",
-        "camera": dict(CAMERA),
-        "tag_size_m": TAG_SIZE_M,
-        "roi": None,
-        "detections": [
-            {
-                "id": mount.tag_id,
-                "corners": np.stack([u, v], axis=1).round(2).tolist(),
-                "decision_margin": 60.0,
-                "solutions": [
-                    {
-                        "rvec": Rotation.from_matrix(r).as_rotvec().tolist(),
-                        "tvec": t.tolist(),
-                        "reprojection_error_px": float(0.2 + 0.2 * rng.random()),
-                    }
-                ],
-            }
+    u = CAMERA.fx * pts[:, 0] / pts[:, 2] + CAMERA.cx
+    v = CAMERA.fy * pts[:, 1] / pts[:, 2] + CAMERA.cy
+    tags = _empty_tags(stamp_ns)
+    tags.detections.add(
+        id=mount.tag_id,
+        corners=[
+            recording_pb2.PixelPoint(u=cu, v=cv)
+            for cu, cv in np.stack([u, v], axis=1).round(2).tolist()
         ],
-    }
+        decision_margin=60.0,
+        solutions=[
+            recording_pb2.PnpSolution(
+                rvec=Rotation.from_matrix(r).as_rotvec().tolist(),
+                tvec=t.tolist(),
+                reprojection_error_px=float(0.2 + 0.2 * rng.random()),
+            )
+        ],
+    )
+    return tags
 
 
 def simulate_session(
@@ -276,24 +281,12 @@ def simulate_session(
                 body[:3, :3] = Rotation.from_euler("z", yaw).as_matrix() @ pitch
                 body[:3, 3] = [x + rng.normal(0.0, 0.002), y + rng.normal(0.0, 0.002), 0.025]
                 stamp = T0_NS + int(round(t * 1e9))
-                payload = _tag_payload(stamp, body, upright, rng)
-                if payload is not None:
-                    out.frames.append(TagFrame(stamp + 30_000_000, payload))
+                tags = _tag_message(stamp, body, upright, rng)
+                if tags is not None:
+                    out.frames.append(TagFrame(stamp + 30_000_000, tags))
             else:
                 stamp = T0_NS + int(round(t * 1e9))
-                out.frames.append(
-                    TagFrame(
-                        stamp + 30_000_000,
-                        {
-                            "image_stamp_ns": stamp,
-                            "frame_id": "camera",
-                            "camera": dict(CAMERA),
-                            "tag_size_m": TAG_SIZE_M,
-                            "roi": None,
-                            "detections": [],
-                        },
-                    )
-                )
+                out.frames.append(TagFrame(stamp + 30_000_000, _empty_tags(stamp)))
             next_frame += FRAME_DT
         out.truth.append(TruthRow(t, x, y, th))
         plant.step(DT)
@@ -315,19 +308,19 @@ def write_mcap(session: Session, path: Path | str, profile_name: str) -> Path:
     path = Path(path)
     cam = camera_pose()
     with mcap_write.McapWriter(path, active_profile=profile_name, allow_overwrite=True) as writer:
-        events: list[tuple[int, int, JsonObject | None]] = []
+        events: list[tuple[int, int, JsonObject | recording_pb2.AprilTagRobotTags | None]] = []
         for row in session.telemetry:
             events.append((as_int(row["host_receive_ns"]), 0, row))
         for frame in session.frames:
-            events.append((frame.log_ns, 1, frame.payload))
+            events.append((frame.log_ns, 1, frame.tags))
         for k in range(0, len(session.frames), 30):
             events.append((session.frames[k][0], 2, None))
         events.sort(key=lambda e: (e[0], e[1]))
-        for log_ns, kind, payload in events:
-            if kind == 0 and payload is not None:
+        for log_ns, _kind, payload in events:
+            if isinstance(payload, dict):
                 writer.log_json(ESPNOW_TELEMETRY_TOPIC, payload, log_ns)
-            elif kind == 1 and payload is not None:
-                writer.log_json(ROBOT_TAGS_TOPIC, payload, log_ns)
+            elif isinstance(payload, recording_pb2.AprilTagRobotTags):
+                writer.log_proto(ROBOT_TAGS_TOPIC, payload, log_ns)
             else:
                 writer.log(
                     "/tf",

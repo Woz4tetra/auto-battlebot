@@ -15,7 +15,7 @@ from auto_battlebot.calibration.sysid.telemetry import FLIP_SWITCH_DOWN, LiveClo
 from auto_battlebot.control.plant import PARAM_BOUNDS
 from auto_battlebot.paths import REPO_ROOT
 from auto_battlebot.recording.esp32_clock import fit_robot_clock
-from auto_battlebot.recording.sysid_io import parse_robot_tags
+from auto_battlebot.recording.sysid_io import robot_tags_frame
 
 REPO = REPO_ROOT
 TAG_SIGMA = (0.006, 0.002, 0.01)
@@ -84,7 +84,7 @@ def test_synthetic_tag_pose_matches_stamp() -> None:
     camera = synthetic.camera_pose()
     offsets = []
     for frame in sim.frames:
-        parsed = parse_robot_tags(frame.payload, frame.log_ns)
+        parsed = robot_tags_frame(frame.tags, frame.log_ns)
         row = truth[parsed.image_stamp_ns - synthetic.T0_NS]
         for det in parsed.detections:
             centre = camera @ np.append(det.solutions[0].tvec_camera_m, 1.0)

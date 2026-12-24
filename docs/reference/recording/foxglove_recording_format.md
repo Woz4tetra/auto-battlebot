@@ -45,12 +45,12 @@ the wall clock.
 | `/hazard_markers` | `protobuf` | `foxglove.SceneUpdate` | `protobuf` | yes |
 | `/robot_markers` | `protobuf` | `foxglove.SceneUpdate` | `protobuf` | yes |
 | `/nav_markers` | `protobuf` | `foxglove.SceneUpdate` | `protobuf` | yes |
-| `/keypoint_detections` | `json` | `auto_battlebot.Detections` | `jsonschema` | yes |
+| `/keypoint_detections` | `protobuf` | `auto_battlebot.msg.Detections` | `protobuf` | yes |
 | `/keypoint_detections/annotations` | `protobuf` | `foxglove.ImageAnnotations` | `protobuf` | no, live only |
 | `/diagnostics/<module>` | `json` | `auto_battlebot.Diagnostics` | `jsonschema` | yes |
 | `/robot/esp32_diagnostics` | `json` | `auto_battlebot.Esp32Diagnostics` | `jsonschema` | yes |
 | `/robot/espnow_telemetry` | `json` | `auto_battlebot.EspNowTelemetry` | `jsonschema` | yes |
-| `/apriltag/robot_tags` | `json` | `auto_battlebot.AprilTagRobotTags` | `jsonschema` | yes |
+| `/apriltag/robot_tags` | `protobuf` | `auto_battlebot.msg.AprilTagRobotTags` | `protobuf` | yes |
 | `/log` | `protobuf` | `foxglove.Log` | `protobuf` | yes |
 | `/status/system` | `json` | `auto_battlebot.status.System` | `jsonschema` | yes |
 | `/status/app` | `json` | `auto_battlebot.status.App` | `jsonschema` | yes |
@@ -177,11 +177,17 @@ Recordings written before 2026-09-09 carry `svo_frame_index` and `svo_path` inst
 the video lived in a separate `.svo2` file. `auto_battlebot.recording.mcap_io` reads the old
 names and reports the index as `video_frame_index`, which is what it always was.
 
-## `/keypoint_detections` (JSON)
+## `/keypoint_detections`
 
-Recordings made before the blob model was removed also carry `/blob_detections` in the same format.
+`auto_battlebot.msg.Detections` in `proto/auto_battlebot/msg/recording.proto`. `stamp` is the
+frame stamp in seconds, `w` and `h` are the image size, and each entry of `dets` has a box, a
+confidence, a class, and its keypoints in original-image pixels. `kps` is empty when the model
+emits no keypoints.
 
-Payload:
+JSON recordings carry the same field names in an `auto_battlebot.Detections` `jsonschema`
+channel, except that each `kps` entry is `[x, y, confidence]`. Boxes and keypoints there are
+rounded to 0.1 px and confidences to 4 decimals; protobuf carries the full doubles. Recordings
+made before the blob model was removed also carry `/blob_detections` in that format:
 
 ```json
 {"stamp": 1788011445.339499712, "w": 1280, "h": 720,
@@ -189,8 +195,7 @@ Payload:
            "class_id": 0, "label": "mr_stabs_mk1", "kps": [[55.0, 70.0, 0.98]]}]}
 ```
 
-`kps` is present only when the model emits keypoints. Each entry is `[x, y, confidence]` in
-original-image pixels.
+`mcap_io.decode_detections` returns the generated class from either encoding.
 
 ## `/diagnostics/<module>` (JSON)
 
@@ -334,12 +339,17 @@ the robot sends over ESP-NOW (`publish_diag` in `firmware/mr_stabs_mk2/src/main.
 Link health (dongle open, dongle channel, ACK percent, telemetry per second, minimum round trip,
 CRC errors) goes to `/diagnostics/espnow_transmitter` once a second.
 
-## `/apriltag/robot_tags` (JSON)
+## `/apriltag/robot_tags`
 
 Written by `AprilTagKeypointModel`, one message per camera frame, including frames with no
 detection so gaps are explicit. The corners are the measurement: the video is lossy H.264, so they
 let PnP be re-solved offline with a revised tag size or intrinsics. `log_time` is
 `image_stamp_ns`.
+
+The message is `auto_battlebot.msg.AprilTagRobotTags`. JSON recordings carry it in an
+`auto_battlebot.AprilTagRobotTags` `jsonschema` channel with corners as `[u, v]`, `roi` as
+`[x, y, w, h]` or `null`, and `decision_margin` as `null`. `sysid_io.decode_robot_tags` reads
+both:
 
 ```json
 {"image_stamp_ns": 1788011445339499776, "frame_id": "camera",
@@ -355,12 +365,12 @@ let PnP be re-solved offline with a revised tag size or intrinsics. `log_time` i
 ```
 
 - `image_stamp_ns`: the frame's `Header.stamp` times 1e9, rounded. The stamp is a double, so this
-  is within about 250 ns of `/camera/frame_meta`'s exact string, not equal to it; join on the
+  is within about 250 ns of `/camera/frame_meta`'s exact stamp, not equal to it; join on the
   nearest frame.
-- `roi`: `[x, y, w, h]` of the window that was searched, `null` when the full frame was. A window
+- `roi`: the window that was searched, absent when the full frame was. A window
   that finds nothing falls back to the full frame in the same tick.
 - `corners`: pixels, OpenCV aruco order, clockwise from the marker's top-left.
-- `decision_margin`: always `null`. OpenCV's aruco detector does not expose one.
+- `decision_margin`: always absent. OpenCV's aruco detector does not expose one.
 - `solutions`: both `SOLVEPNP_IPPE_SQUARE` solutions as `solvePnPGeneric` returns them, sorted
   by reprojection error ascending. `rvec`/`tvec` map the marker frame (origin at the tag centre, x
   right and y up in the printed image, z out of the face) into the camera frame, metres.
@@ -446,11 +456,13 @@ channel carries them.
 
 `calibration/apriltag/apriltag_mcap.py` writes the MCAP that `apriltag_track.py` records and `analyze_apriltag_mcap.py` replays. It stores raw camera images instead of detections, so the floor lock, the detector tuning, the intrinsics and the yaw offset can be corrected and re-run offline.
 
-- `/calibration/metadata`: one JSON message with the intrinsics, image size, robot tag and floor board parameters. It is written just before the first image, so the image size comes from a real frame.
+- `/calibration/metadata`: one `auto_battlebot.msg.calibration.Metadata` message with the intrinsics, image size, robot tag and floor board parameters. It is written just before the first image, so the image size comes from a real frame.
 - `/floor/image`: the frames captured during the one-time floor-board lock.
 - `/camera/image`: the driving frames the robot tag is tracked in.
-- `/transmitter/channels`: one JSON message per driving frame, only when the OpenTX radio is connected. `log_time` is the image timestamp. `sample_t` is when the snapshot was decoded off the radio, so analysis can measure how stale the sticks are. `channels` holds the raw OpenTX values.
-- `/drive/command`: one JSON message per issued command (about 50 Hz), only when run with `--drive`. `log_time` is the send time. `cmd_lin` and `cmd_ang` are normalized [-1, 1], `trainer_lin` and `trainer_ang` are the integer [-500, 500] values written to the trainer link, and `label` tags the protocol phase so the fitter can slice the run. Analysis zero-order-holds the commands onto the frame times.
+- `/transmitter/channels`: one `auto_battlebot.msg.calibration.TransmitterChannels` message per driving frame, only when the OpenTX radio is connected. `log_time` is the image timestamp. `sample_t` is when the snapshot was decoded off the radio, so analysis can measure how stale the sticks are. `channels` holds the raw OpenTX values.
+- `/drive/command`: one `auto_battlebot.msg.calibration.DriveCommand` message per issued command (about 50 Hz), only when run with `--drive`. `log_time` is the send time. `cmd_lin` and `cmd_ang` are normalized [-1, 1], `trainer_lin` and `trainer_ang` are the integer [-500, 500] values written to the trainer link, and `label` tags the protocol phase so the fitter can slice the run. Analysis zero-order-holds the commands onto the frame times.
+
+The three message channels are protobuf. Older captures hold them as JSON, and `read_metadata`, `read_channels` and `read_commands` return the generated classes from both.
 
 Images are `foxglove.CompressedImage` (JPEG, the default, ZSTD chunks) or `foxglove.RawImage` (uncompressed bgr8, lossless, uncompressed chunks). JPEG is lossy at the marker edges the corner refinement keys on. Raw is bit-identical to the camera output and is stored uncompressed because compressing 6 MB frames caps capture below 60 fps (ZSTD about 26 ms, LZ4 about 13 ms, against about 3.6 ms uncompressed).
 

@@ -19,8 +19,15 @@ from auto_battlebot.json_types import (
     to_float,
     to_int,
 )
+from auto_battlebot.msg import recording_pb2
 from auto_battlebot.recording.diag_io import TRANSMITTER_HW_ID, iter_diagnostic_statuses
-from auto_battlebot.recording.mcap_io import decode_json, decode_tf_message, iter_messages
+from auto_battlebot.recording.mcap_io import (
+    ENCODING_PROTOBUF,
+    decode_json,
+    decode_tf_message,
+    encoding_of,
+    iter_messages,
+)
 
 ROBOT_TAGS_TOPIC = "/apriltag/robot_tags"
 ESPNOW_TELEMETRY_TOPIC = "/robot/espnow_telemetry"
@@ -144,37 +151,13 @@ def _float_or_none(value: ParsedValue | None) -> float | None:
     return None if value is None else to_float(value)
 
 
-def parse_robot_tags(payload: ParsedTable, log_time_ns: int) -> RobotTagsFrame:
-    """One decoded ``/apriltag/robot_tags`` JSON object."""
+def robot_tags_from_json(payload: ParsedTable) -> recording_pb2.AprilTagRobotTags:
+    """The ``/apriltag/robot_tags`` JSON object of older recordings as the generated message."""
     cam = as_dict(payload["camera"], "camera")
-    roi_value = payload.get("roi")
-    roi = None if roi_value is None else as_list(roi_value, "roi")
-    detections = []
-    for det_value in as_list(payload.get("detections", []), "detections"):
-        det = as_dict(det_value, "detection")
-        solutions = [
-            TagSolution(
-                rvec_camera_from_marker=np.asarray(sol["rvec"], dtype=np.float64).reshape(3),
-                tvec_camera_m=np.asarray(sol["tvec"], dtype=np.float64).reshape(3),
-                reprojection_error_px=to_float(sol["reprojection_error_px"]),
-            )
-            for sol in (
-                as_dict(item, "solution") for item in as_list(det.get("solutions", []), "solutions")
-            )
-        ]
-        detections.append(
-            TagDetection(
-                tag_id=to_int(det["id"], "id"),
-                corners_aruco_order_px=np.asarray(det["corners"], dtype=np.float64).reshape(4, 2),
-                decision_margin=_float_or_none(det.get("decision_margin")),
-                solutions=solutions,
-            )
-        )
-    return RobotTagsFrame(
-        log_time_ns=int(log_time_ns),
+    tags = recording_pb2.AprilTagRobotTags(
         image_stamp_ns=to_int(payload["image_stamp_ns"], "image_stamp_ns"),
         frame_id=str(payload.get("frame_id", "")),
-        camera=TagCamera(
+        camera=recording_pb2.CameraIntrinsics(
             fx=to_float(cam["fx"]),
             fy=to_float(cam["fy"]),
             cx=to_float(cam["cx"]),
@@ -183,17 +166,86 @@ def parse_robot_tags(payload: ParsedTable, log_time_ns: int) -> RobotTagsFrame:
             height=to_int(cam["height"]),
         ),
         tag_size_m=to_float(payload["tag_size_m"]),
-        roi=None
-        if roi is None
-        else (to_int(roi[0]), to_int(roi[1]), to_int(roi[2]), to_int(roi[3])),
-        detections=detections,
+        detections=[
+            _tag_detection_from_json(as_dict(det, "detection"))
+            for det in as_list(payload.get("detections", []), "detections")
+        ],
     )
+    roi_value = payload.get("roi")
+    if roi_value is not None:
+        x, y, w, h = (to_int(v, "roi") for v in as_list(roi_value, "roi"))
+        tags.roi.CopyFrom(recording_pb2.PixelRoi(x=x, y=y, w=w, h=h))
+    return tags
+
+
+def _tag_detection_from_json(det: ParsedTable) -> recording_pb2.TagDetection:
+    corners = [as_list(corner, "corner") for corner in as_list(det["corners"], "corners")]
+    solutions = [as_dict(sol, "solution") for sol in as_list(det.get("solutions", []), "solutions")]
+    return recording_pb2.TagDetection(
+        id=to_int(det["id"], "id"),
+        corners=[recording_pb2.PixelPoint(u=to_float(c[0]), v=to_float(c[1])) for c in corners],
+        decision_margin=_float_or_none(det.get("decision_margin")),
+        solutions=[
+            recording_pb2.PnpSolution(
+                rvec=[to_float(v) for v in as_list(sol["rvec"], "rvec")],
+                tvec=[to_float(v) for v in as_list(sol["tvec"], "tvec")],
+                reprojection_error_px=to_float(sol["reprojection_error_px"]),
+            )
+            for sol in solutions
+        ],
+    )
+
+
+def robot_tags_frame(tags: recording_pb2.AprilTagRobotTags, log_time_ns: int) -> RobotTagsFrame:
+    """The numpy view of one ``/apriltag/robot_tags`` message."""
+    return RobotTagsFrame(
+        log_time_ns=int(log_time_ns),
+        image_stamp_ns=tags.image_stamp_ns,
+        frame_id=tags.frame_id,
+        camera=TagCamera(
+            fx=tags.camera.fx,
+            fy=tags.camera.fy,
+            cx=tags.camera.cx,
+            cy=tags.camera.cy,
+            width=tags.camera.width,
+            height=tags.camera.height,
+        ),
+        tag_size_m=tags.tag_size_m,
+        roi=(tags.roi.x, tags.roi.y, tags.roi.w, tags.roi.h) if tags.HasField("roi") else None,
+        detections=[
+            TagDetection(
+                tag_id=det.id,
+                corners_aruco_order_px=np.array(
+                    [[c.u, c.v] for c in det.corners], dtype=np.float64
+                ),
+                decision_margin=det.decision_margin if det.HasField("decision_margin") else None,
+                solutions=[
+                    TagSolution(
+                        rvec_camera_from_marker=np.array(sol.rvec, dtype=np.float64).reshape(3),
+                        tvec_camera_m=np.array(sol.tvec, dtype=np.float64).reshape(3),
+                        reprojection_error_px=sol.reprojection_error_px,
+                    )
+                    for sol in det.solutions
+                ],
+            )
+            for det in tags.detections
+        ],
+    )
+
+
+def decode_robot_tags(data: bytes, log_time_ns: int) -> RobotTagsFrame:
+    """Decode an ``/apriltag/robot_tags`` message from either encoding."""
+    if encoding_of(data) == ENCODING_PROTOBUF:
+        tags = recording_pb2.AprilTagRobotTags.FromString(bytes(data))
+    else:
+        tags = robot_tags_from_json(decode_json(data))
+    return robot_tags_frame(tags, log_time_ns)
 
 
 def load_robot_tags(path: Path | str) -> list[RobotTagsFrame]:
     """Every ``/apriltag/robot_tags`` message, in log order."""
     return [
-        parse_robot_tags(decode_json(data), log_time_ns)
+        decode_robot_tags(data, log_time_ns)
         for _topic, log_time_ns, data in iter_messages(path, [ROBOT_TAGS_TOPIC])
     ]
 

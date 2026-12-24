@@ -9,6 +9,7 @@
   // back to JPEG until the channel is advertised again or the app comes up again.
   import { onDestroy, untrack } from "svelte";
   import { connection } from "../lib/connection";
+  import { decodeDetections, type Detection, type Detections } from "../lib/detections";
   import { decodeCompressed, decodeImage } from "../lib/image";
   import { H264Decoder, videoDecodeSupported } from "../lib/video";
   import { displayLabel, robotColor } from "../lib/robots";
@@ -36,23 +37,6 @@
   const overlapArea = (a: Rect, b: Rect) =>
     Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) *
     Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
-
-  interface Detection {
-    x1: number;
-    y1: number;
-    x2: number;
-    y2: number;
-    conf: number;
-    class_id: number;
-    label: string;
-    kps?: [number, number, number][];
-  }
-  interface Detections {
-    stamp: number;
-    w: number;
-    h: number;
-    dets: Detection[];
-  }
 
   let canvas: HTMLCanvasElement | undefined = $state();
   let source = $state<"video" | "jpeg">("jpeg");
@@ -82,8 +66,10 @@
     appWasUp = up;
   });
   const clock = setInterval(() => (now = Date.now()), 500);
-  const unsubDets = connection.subscribeJson<Detections>(DET_TOPIC, (m) => {
-    detections = m;
+  const unsubDets = connection.subscribeRaw(DET_TOPIC, (m) => {
+    const decoded = decodeDetections(m.data);
+    if (!decoded) return;
+    detections = decoded;
     queueDraw();
   });
 
@@ -198,10 +184,10 @@
       ctx.strokeStyle = color;
       ctx.lineWidth = 2 * px;
       ctx.strokeRect(rect.x, rect.y, rect.w, rect.h);
-      d.kps?.forEach(([kx, ky, kc], i) => {
-        if (kc < 0.3) return;
+      d.kps.forEach((kp, i) => {
+        if (kp.confidence < 0.3) return;
         ctx.beginPath();
-        ctx.arc(kx * sx, ky * sy, 3.5 * px, 0, Math.PI * 2);
+        ctx.arc(kp.x * sx, kp.y * sy, 3.5 * px, 0, Math.PI * 2);
         if (i === 0) {
           ctx.fillStyle = color;
           ctx.fill();

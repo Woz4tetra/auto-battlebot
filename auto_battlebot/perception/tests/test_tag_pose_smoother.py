@@ -403,7 +403,7 @@ def write_mcap(session: Session, path: Path) -> Path:
 
 def parsed_frames(session: Session) -> list[sysid_io.RobotTagsFrame]:
     return [
-        sysid_io.parse_robot_tags(json.loads(json.dumps(p)), log)
+        sysid_io.robot_tags_frame(sysid_io.robot_tags_from_json(json.loads(json.dumps(p))), log)
         for p, log in zip(session.frames, session.frame_log_ns)
     ]
 
@@ -500,7 +500,7 @@ def _single_frame(det: JsonObject, stamp: int) -> sysid_io.RobotTagsFrame:
         "roi": None,
         "detections": [det],
     }
-    return sysid_io.parse_robot_tags(payload, stamp)
+    return sysid_io.robot_tags_frame(sysid_io.robot_tags_from_json(payload), stamp)
 
 
 @pytest.mark.parametrize("upside_down", [False, True])

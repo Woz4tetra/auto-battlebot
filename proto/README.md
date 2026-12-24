@@ -7,7 +7,8 @@ C++, Python, TypeScript, and firmware code all use code generated from these fil
 
 ```
 proto/auto_battlebot/msg/
-  recording.proto   FrameMeta (/camera/frame_meta)
+  recording.proto   FrameMeta, Detections, AprilTagRobotTags (recorded topics)
+  calibration/      AprilTag capture messages, package auto_battlebot.msg.calibration
   telemetry.proto   RobotTelemetry (/robot/espnow_telemetry), wraps link.Telemetry
   link/link.proto   ESP-NOW payloads; link.options holds their nanopb sizes
   hello.proto       Gate T1 round trip; read only by the firmware hello tests

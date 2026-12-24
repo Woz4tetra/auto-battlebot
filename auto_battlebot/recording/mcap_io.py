@@ -716,68 +716,47 @@ def decode_tf_message(data: bytes) -> list[Transform]:
     ]
 
 
-@dataclass
-class DetectionKeypoint:
-    x: float
-    y: float
-    confidence: float
-
-
-@dataclass
-class Detection:
-    x1: float
-    y1: float
-    x2: float
-    y2: float
-    confidence: float
-    class_id: int
-    label: str
-    keypoints: list[DetectionKeypoint] = field(default_factory=list)
-
-
-@dataclass
-class Detections:
-    stamp: float
-    image_width: int
-    image_height: int
-    detections: list[Detection] = field(default_factory=list)
-
-    @property
-    def stamp_ns(self) -> int:
-        return int(round(self.stamp * 1e9))
-
-
-def decode_detections(data: bytes) -> Detections:
-    """Decode a detections message (JSON payload, ``auto_battlebot.Detections``)."""
-    payload = decode_json(data)
-    return Detections(
+def detections_from_json(payload: JsonObject) -> recording_pb2.Detections:
+    """The JSON detections payload of older recordings as the generated message."""
+    return recording_pb2.Detections(
         stamp=to_float(payload["stamp"], "stamp"),
-        image_width=to_int(payload["w"], "w"),
-        image_height=to_int(payload["h"], "h"),
-        detections=[
-            _decode_detection(_json_object(det, "det")) for det in _json_list(payload["dets"])
-        ],
+        w=to_int(payload["w"], "w"),
+        h=to_int(payload["h"], "h"),
+        dets=[_detection_from_json(_json_object(d, "det")) for d in _json_list(payload["dets"])],
     )
 
 
-def _decode_detection(det: JsonObject) -> Detection:
+def _detection_from_json(det: JsonObject) -> recording_pb2.Detection:
     keypoints = [_json_list(kp) for kp in _json_list(det.get("kps", []))]
-    return Detection(
+    return recording_pb2.Detection(
         x1=to_float(det["x1"], "x1"),
         y1=to_float(det["y1"], "y1"),
         x2=to_float(det["x2"], "x2"),
         y2=to_float(det["y2"], "y2"),
-        confidence=to_float(det["conf"], "conf"),
+        conf=to_float(det["conf"], "conf"),
         class_id=to_int(det["class_id"], "class_id"),
         label=str(det["label"]),
-        keypoints=[
-            DetectionKeypoint(x=to_float(kp[0]), y=to_float(kp[1]), confidence=to_float(kp[2]))
+        kps=[
+            recording_pb2.Keypoint(x=to_float(kp[0]), y=to_float(kp[1]), confidence=to_float(kp[2]))
             for kp in keypoints
         ],
     )
 
 
-def read_detections(path: Path | str, topic: str = BLOB_DETECTIONS_TOPIC) -> list[Detections]:
+def decode_detections(data: bytes) -> recording_pb2.Detections:
+    """Decode a detections message from either encoding."""
+    if encoding_of(data) == ENCODING_PROTOBUF:
+        return recording_pb2.Detections.FromString(bytes(data))
+    return detections_from_json(decode_json(data))
+
+
+def detections_stamp_ns(detections: recording_pb2.Detections) -> int:
+    return int(round(detections.stamp * 1e9))
+
+
+def read_detections(
+    path: Path | str, topic: str = BLOB_DETECTIONS_TOPIC
+) -> list[recording_pb2.Detections]:
     """Read every detections message on a topic from an MCAP recording, in log-time order."""
     return [decode_detections(data) for _topic, _ts, data in iter_messages(path, [topic])]
 

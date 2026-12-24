@@ -24,7 +24,7 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\"auto_battlebot/msg/recording.proto\x12\x12\x61uto_battlebot.msg\">\n\tFrameMeta\x12\x16\n\x0eimage_stamp_ns\x18\x01 \x01(\x04\x12\x19\n\x11video_frame_index\x18\x02 \x01(\x12\x62\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\"auto_battlebot/msg/recording.proto\x12\x12\x61uto_battlebot.msg\">\n\tFrameMeta\x12\x16\n\x0eimage_stamp_ns\x18\x01 \x01(\x04\x12\x19\n\x11video_frame_index\x18\x02 \x01(\x12\"4\n\x08Keypoint\x12\t\n\x01x\x18\x01 \x01(\x01\x12\t\n\x01y\x18\x02 \x01(\x01\x12\x12\n\nconfidence\x18\x03 \x01(\x01\"\x95\x01\n\tDetection\x12\n\n\x02x1\x18\x01 \x01(\x01\x12\n\n\x02y1\x18\x02 \x01(\x01\x12\n\n\x02x2\x18\x03 \x01(\x01\x12\n\n\x02y2\x18\x04 \x01(\x01\x12\x0c\n\x04\x63onf\x18\x05 \x01(\x01\x12\x10\n\x08\x63lass_id\x18\x06 \x01(\x05\x12\r\n\x05label\x18\x07 \x01(\t\x12)\n\x03kps\x18\x08 \x03(\x0b\x32\x1c.auto_battlebot.msg.Keypoint\"^\n\nDetections\x12\r\n\x05stamp\x18\x01 \x01(\x01\x12\t\n\x01w\x18\x02 \x01(\x05\x12\t\n\x01h\x18\x03 \x01(\x05\x12+\n\x04\x64\x65ts\x18\x04 \x03(\x0b\x32\x1d.auto_battlebot.msg.Detection\"a\n\x10\x43\x61meraIntrinsics\x12\n\n\x02\x66x\x18\x01 \x01(\x01\x12\n\n\x02\x66y\x18\x02 \x01(\x01\x12\n\n\x02\x63x\x18\x03 \x01(\x01\x12\n\n\x02\x63y\x18\x04 \x01(\x01\x12\r\n\x05width\x18\x05 \x01(\x05\x12\x0e\n\x06height\x18\x06 \x01(\x05\"6\n\x08PixelRoi\x12\t\n\x01x\x18\x01 \x01(\x05\x12\t\n\x01y\x18\x02 \x01(\x05\x12\t\n\x01w\x18\x03 \x01(\x05\x12\t\n\x01h\x18\x04 \x01(\x05\"\"\n\nPixelPoint\x12\t\n\x01u\x18\x01 \x01(\x01\x12\t\n\x01v\x18\x02 \x01(\x01\"H\n\x0bPnpSolution\x12\x0c\n\x04rvec\x18\x01 \x03(\x01\x12\x0c\n\x04tvec\x18\x02 \x03(\x01\x12\x1d\n\x15reprojection_error_px\x18\x03 \x01(\x01\"\xb1\x01\n\x0cTagDetection\x12\n\n\x02id\x18\x01 \x01(\x05\x12/\n\x07\x63orners\x18\x02 \x03(\x0b\x32\x1e.auto_battlebot.msg.PixelPoint\x12\x1c\n\x0f\x64\x65\x63ision_margin\x18\x03 \x01(\x01H\x00\x88\x01\x01\x12\x32\n\tsolutions\x18\x04 \x03(\x0b\x32\x1f.auto_battlebot.msg.PnpSolutionB\x12\n\x10_decision_margin\"\xe8\x01\n\x11\x41prilTagRobotTags\x12\x16\n\x0eimage_stamp_ns\x18\x01 \x01(\x04\x12\x10\n\x08\x66rame_id\x18\x02 \x01(\t\x12\x34\n\x06\x63\x61mera\x18\x03 \x01(\x0b\x32$.auto_battlebot.msg.CameraIntrinsics\x12\x12\n\ntag_size_m\x18\x04 \x01(\x01\x12)\n\x03roi\x18\x05 \x01(\x0b\x32\x1c.auto_battlebot.msg.PixelRoi\x12\x34\n\ndetections\x18\x06 \x03(\x0b\x32 .auto_battlebot.msg.TagDetectionb\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -33,4 +33,22 @@ if not _descriptor._USE_C_DESCRIPTORS:
   DESCRIPTOR._loaded_options = None
   _globals['_FRAMEMETA']._serialized_start=58
   _globals['_FRAMEMETA']._serialized_end=120
+  _globals['_KEYPOINT']._serialized_start=122
+  _globals['_KEYPOINT']._serialized_end=174
+  _globals['_DETECTION']._serialized_start=177
+  _globals['_DETECTION']._serialized_end=326
+  _globals['_DETECTIONS']._serialized_start=328
+  _globals['_DETECTIONS']._serialized_end=422
+  _globals['_CAMERAINTRINSICS']._serialized_start=424
+  _globals['_CAMERAINTRINSICS']._serialized_end=521
+  _globals['_PIXELROI']._serialized_start=523
+  _globals['_PIXELROI']._serialized_end=577
+  _globals['_PIXELPOINT']._serialized_start=579
+  _globals['_PIXELPOINT']._serialized_end=613
+  _globals['_PNPSOLUTION']._serialized_start=615
+  _globals['_PNPSOLUTION']._serialized_end=687
+  _globals['_TAGDETECTION']._serialized_start=690
+  _globals['_TAGDETECTION']._serialized_end=867
+  _globals['_APRILTAGROBOTTAGS']._serialized_start=870
+  _globals['_APRILTAGROBOTTAGS']._serialized_end=1102
 # @@protoc_insertion_point(module_scope)

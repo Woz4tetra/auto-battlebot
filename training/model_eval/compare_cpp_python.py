@@ -24,11 +24,12 @@ from auto_battlebot.eval import (
     pr_from_counts,
     pr_per_frame,
 )
+from auto_battlebot.msg.recording_pb2 import Detections
 from auto_battlebot.perception.trt_yolo import TrtYoloModel
 from auto_battlebot.recording.mcap_io import (
     BLOB_DETECTIONS_TOPIC,
     KEYPOINT_DETECTIONS_TOPIC,
-    Detections,
+    detections_stamp_ns,
     match_stamps,
     read_detections,
 )
@@ -45,7 +46,7 @@ def read_cpp_detections(patterns: list[str], topic: str) -> dict[int, Detections
         raise SystemExit(f"No MCAPs matched {patterns}")
     for path in paths:
         for dets in read_detections(path, topic):
-            by_stamp.setdefault(dets.stamp_ns, dets)
+            by_stamp.setdefault(detections_stamp_ns(dets), dets)
     print(f"C++ detections: {len(by_stamp)} frames from {len(paths)} recording(s)")
     return by_stamp
 
@@ -60,7 +61,7 @@ def cpp_frames(
     frames = []
     for key, (gt_boxes, gt_labels, gt_keypoints) in gt_frames.items():
         dets = cpp_by_stamp[matches[key.stamp_ns]]
-        keep = [d for d in dets.detections if d.label not in taxonomy.exclude]
+        keep = [d for d in dets.dets if d.label not in taxonomy.exclude]
         gt_keep = [i for i, lbl in enumerate(gt_labels) if lbl not in taxonomy.exclude]
         frames.append(
             Frame(
@@ -71,10 +72,10 @@ def cpp_frames(
                     [[d.x1, d.y1, d.x2, d.y2] for d in keep], dtype=np.float64
                 ).reshape(-1, 4),
                 pred_labels=[d.label for d in keep],
-                pred_scores=np.asarray([d.confidence for d in keep], dtype=np.float64),
+                pred_scores=np.asarray([d.conf for d in keep], dtype=np.float64),
                 pred_keypoints=[
                     np.asarray(
-                        [[kp.x, kp.y, kp.confidence] for kp in d.keypoints], dtype=np.float64
+                        [[kp.x, kp.y, kp.confidence] for kp in d.kps], dtype=np.float64
                     ).reshape(-1, 3)
                     for d in keep
                 ],
