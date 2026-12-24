@@ -3,7 +3,6 @@
 #include <algorithm>
 
 #include "enums/anti_banding.hpp"
-#include "remote/json_message.hpp"
 
 namespace auto_battlebot {
 
@@ -20,18 +19,12 @@ struct CameraSettings {
     AntiBanding anti_banding = AntiBanding::OFF;
 
     bool operator==(const CameraSettings &) const = default;
-
-    AB_JSON_MESSAGE(CameraSettings, "auto_battlebot.CameraSettings", auto_exposure, exposure_us,
-                    analog_gain_mdb, digital_gain, auto_white_balance, white_balance_k, saturation,
-                    gamma, sharpness, anti_banding)
 };
 
 struct CameraSettingRange {
     bool supported = false;
     int min = 0;
     int max = 0;
-
-    AB_JSON_MESSAGE(CameraSettingRange, "auto_battlebot.CameraSettingRange", supported, min, max)
 };
 
 inline CameraSettingRange exposure_range_capped_at_frame_period(CameraSettingRange range,
@@ -49,10 +42,6 @@ struct CameraSettingLimits {
     CameraSettingRange gamma;
     CameraSettingRange sharpness;
     CameraSettingRange anti_banding;
-
-    AB_JSON_MESSAGE(CameraSettingLimits, "auto_battlebot.CameraSettingLimits", exposure_us,
-                    analog_gain_mdb, digital_gain, white_balance_k, saturation, gamma, sharpness,
-                    anti_banding)
 };
 
 struct CameraSettingsState {

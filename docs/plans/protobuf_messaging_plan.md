@@ -33,6 +33,14 @@ verdict differs before and after on 105 recordings, and on 2026-12-23 the Foxglo
 (`docs/experiments/protobuf/2026-12-23_gate_l1.md`): on compute-2 `runner.tick` p99 was 0.27 ms
 against 0.34 and 0.36 ms on `main`.
 
+Phase 4 code is on #150. Gates W1 and L1 have not run. What the code settled:
+
+- Foxglove's Publish panel sends JSON, never protobuf (checked in app 3.4.0), so `viz_relay` keeps
+  `{"json", "protobuf"}` for good and `decode_command` keeps both decoders.
+- The `CLIENT_MESSAGE` frame between the relay and the app carries the client's encoding, so
+  the relay, the app, and the web page deploy together.
+- JSON commands name enums by their `.proto` value names, e.g. `SYSTEM_ACTION_REBOOT_HOST`.
+
 The plan was written on 2026-10-17 and checked against the tree on 2026-11-18 and again on
 2026-11-21 (`74ef2fc3`).
 
@@ -1385,8 +1393,8 @@ The C++ side has no grep: `mcap_grader.cpp` is the one C++ reader besides
    round-trip tests and the name `static_assert`s.
 2. `StatusBus` and `CommandLog` use `log_proto`. `decode_command` parses by topic and rejects
    `UNSPECIFIED` enums.
-3. `viz_relay`: `supported_encodings = {"json", "protobuf"}`. JSON stays until the web is moved
-   over, then goes.
+3. `viz_relay`: `supported_encodings = {"json", "protobuf"}`. JSON stays for Foxglove's
+   Publish panel.
 4. Web:
    - protobuf-es types and the topic options replace `protocol.ts`, `gen-protocol.mjs`, and
      `remote_protocol_dump`, which are deleted along with lint's protocol.ts step.
@@ -1484,7 +1492,7 @@ rate for that reason.
 | T1 | 0 | Passed 2026-12-21. The hello message round-trips in C++, Python, TS, and native firmware on dev x86 (22.04 and 24.04) and the JP6 Jetsons (the CI Jetson and the ZED Box Mini), and on the dongle. With hello compiled into `auto_battlebot_lib`, `./scripts/build_and_test.sh` passes and one playback replay runs to the end. `ldd` on the app, the test binary, `remote_protocol_dump`, and `verify_mcap` shows one libprotobuf, and `viz_relay` shows none. The Python runtime installs in the 3.10 and 3.12 venvs with the pin. The playback Docker image builds. JetPack 7 and the protobuf build time on the ZED Box Mini are out of scope |
 | R1 | 1 | A new C++-written MCAP decodes in Python and in the Foxglove app. Every typed decoder returns identical results before and after the change on the NHRL May replay set and the four `nhrl_keypoints_eval_test` recordings. `scripts/verify_mcap` gives the same verdicts on those recordings and on one new protobuf recording of the same SVO |
 | D1 | 3 | In Foxglove, a diagnostics value plots from a message path a person can type, e.g. `/diagnostics/nav.sections[:]{key=="nav"}.value.values[:]{key=="speed"}.value.number`. If that is the best Foxglove offers and it is unusable in practice, diagnostics stays JSON |
-| W1 | 4 | On the ZED Box, every dashboard panel renders and every command is acked against the live app. A command with an `UNSPECIFIED` enum is refused. Open question 2 is answered before JSON command channels are removed |
+| W1 | 4 | On the ZED Box, every dashboard panel renders and every command is acked against the live app. A command with an `UNSPECIFIED` enum is refused. A Foxglove Publish panel sending `{}` on `/command/reinit_field` inits the field |
 | L1 | 1, 2, 3, 4 | Loop time p99 from `scripts/mcap_latency_report.py` on the Jetson regresses by no more than 0.5 ms against a baseline taken the same day on the same build box. For Phase 3 the run has every diagnostics module publishing |
 | F1 | 5 | The nanopb `*_size` `static_assert`s hold, and the macro values are written into the Link size budget table. Golden bytes encoded by nanopb decode identically in libprotobuf and Python, and the reverse for Command |
 | F2 | 5 | `pb_encode` of a full Telemetry on the ESP32-S3 takes under 100 us, measured with `esp_timer` over 10,000 frames |
@@ -1550,15 +1558,12 @@ rate for that reason.
 
 1. Should Phase 6 (sim) wait until the nav v2 work in `nav_scoring_and_rl_v2_plan.md` is not
    using the lockstep server daily?
-2. Does anyone send commands from the Foxglove app's Publish panel? `protocol.hpp` says a
-   Foxglove panel can use them. If so, check that the panel can publish to a protobuf channel
-   before Phase 4 drops JSON from `supported_encodings`; if it cannot, the relay keeps JSON
-   command channels and `decode_command` keeps a JSON path.
+2. Answered 2026-12-23: yes, the field init button is a Publish panel. The app cannot publish
+   protobuf, so the relay keeps JSON command channels and `decode_command` keeps a JSON path.
 
 ## Next steps
 
-1. Phase 1 with FrameMeta and the `.proto` comment exception, then gate R1 on the NHRL May replay
-   set and gate L1 on the ZED Box Mini.
-2. Phase 5 depends only on Phase 1's `proto/` tree, codegen, and `auto_battlebot.msg` package,
-   so it can follow Phase 1 directly. It starts with the F3 bench baseline on the Mk2.
-3. Answer open question 2 before Phase 4 and open question 1 before Phase 6.
+1. Gates W1 and L1 for Phase 4 on the ZED Box, with the app, the relay, and the web page deployed
+   together.
+2. Gate D1 in the Foxglove app, which decides whether Phase 3 goes ahead.
+3. The F3 bench baseline on the Mk2's current firmware, before any Phase 5 firmware is flashed.

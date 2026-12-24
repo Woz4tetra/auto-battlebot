@@ -11,11 +11,16 @@ from pathlib import Path
 import numpy as np
 import tomli_w
 
-from auto_battlebot.json_types import ParsedTable, ParsedValue, as_dict, as_float, as_list, as_str
+from auto_battlebot.json_types import ParsedTable, ParsedValue, as_dict, as_float, as_list
 from auto_battlebot.paths import REPO_ROOT
 from auto_battlebot.perception.sensing_model import SPEC_VERSION, SensingModelFile
 from auto_battlebot.perception.sysid_sessions import OUT as OPPONENT_OUT
-from auto_battlebot.recording.mcap_io import decode_json, iter_messages
+from auto_battlebot.recording.mcap_io import (
+    TRACKS_TOPIC,
+    decode_json,
+    decode_tracks,
+    iter_messages,
+)
 
 OUTPUT = REPO_ROOT / "simulation/sensing_models/provisional.toml"
 REPORT = REPO_ROOT / "data/sim_assets/fit_report.json"
@@ -231,23 +236,11 @@ def load_replay(mcap: Path) -> tuple[list[Track], Scene]:
     stamps: list[float] = []
     frames: list[dict[str, tuple[float, float, str]]] = []
     half: list[tuple[float, float]] = []
-    for _topic, log_ns, data in iter_messages(mcap, ["/status/tracks"]):
-        msg = decode_json(data)
+    for _topic, log_ns, data in iter_messages(mcap, [TRACKS_TOPIC]):
+        status = decode_tracks(data)
         stamps.append(log_ns / 1e9)
-        robots = [as_dict(r, "robot") for r in as_list(msg["robots"], "robots")]
-        frames.append(
-            {
-                as_str(r["id"], "id"): (
-                    as_float(r["x"], "x"),
-                    as_float(r["y"], "y"),
-                    as_str(r.get("label", ""), "label"),
-                )
-                for r in robots
-            }
-        )
-        half.append(
-            (0.5 * as_float(msg["field_x"], "field_x"), 0.5 * as_float(msg["field_y"], "field_y"))
-        )
+        frames.append({r.id: (r.x, r.y, r.label) for r in status.robots})
+        half.append((0.5 * status.field_x, 0.5 * status.field_y))
     ids = sorted({i for f in frames for i in f})
     xy = np.full((len(frames), len(ids), 2), np.nan)
     labels: dict[str, str] = {}

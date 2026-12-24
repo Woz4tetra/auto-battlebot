@@ -8,6 +8,11 @@ C++, Python, TypeScript, and firmware code all use code generated from these fil
 ```
 proto/auto_battlebot/msg/
   recording.proto   FrameMeta (/camera/frame_meta)
+  topic.proto       status_topic and command_topic message options
+  common.proto      Enums and points shared by status and command
+  camera.proto      CameraSettings and CameraSettingLimits
+  status/status.proto     /status/* messages
+  command/command.proto   /command/* messages
   hello.proto       Gate T1 round trip; read only by the firmware hello tests
   hello.options     nanopb sizes for hello
 ```

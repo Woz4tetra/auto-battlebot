@@ -8,6 +8,8 @@ import cv2
 import numpy as np
 import pytest
 
+from auto_battlebot.msg import common_pb2
+from auto_battlebot.msg.status import status_pb2
 from auto_battlebot.recording import diag_io, mcap_io, mcap_write
 
 STAMP = 1788011445.339499712
@@ -206,6 +208,53 @@ def test_camera_info(recording: Path) -> None:
     assert (
         mcap_io.decode_camera_info(_one(recording, "/field_mask/camera_info")).distortion.size == 0
     )
+
+
+def _tracks_message(payload: bytes, encoding: str) -> mcap_io.MessageBytes:
+    return mcap_io.MessageBytes(payload, encoding, "", mcap_io.TRACKS_TOPIC)
+
+
+def test_tracks_decode_the_same_from_json_and_protobuf() -> None:
+    image = common_pb2.ImagePoint(u=0.25, v=0.5)
+    ours = status_pb2.TrackedRobot(
+        id="our_robot_1", label="mr_stabs_mk2", ours=True, x=0.5, y=-1.0, yaw=0.25, image=image
+    )
+    theirs = status_pb2.TrackedRobot(id="their_robot_1", label="opponent", x=1.0)
+    message = status_pb2.Tracks(field_x=2.5, field_y=2.0, robots=[ours, theirs])
+    recorded = {
+        "field_x": 2.5,
+        "field_y": 2.0,
+        "field_outline": [[{"u": 0.0, "v": 0.0}, {"u": 1.0, "v": 1.0}]],
+        "robots": [
+            {
+                "id": "our_robot_1",
+                "label": "mr_stabs_mk2",
+                "ours": True,
+                "x": 0.5,
+                "y": -1.0,
+                "yaw": 0.25,
+                "image": {"u": 0.25, "v": 0.5},
+            },
+            {
+                "id": "their_robot_1",
+                "label": "opponent",
+                "ours": False,
+                "x": 1.0,
+                "y": 0.0,
+                "yaw": 0.0,
+            },
+        ],
+    }
+    from_proto = mcap_io.decode_tracks(_tracks_message(message.SerializeToString(), "protobuf"))
+    from_json = mcap_io.decode_tracks(_tracks_message(json.dumps(recorded).encode(), "json"))
+    assert from_proto == from_json
+    assert [r.image for r in from_proto.robots] == [(0.25, 0.5), None]
+
+
+def test_tracks_keep_the_stale_flag_of_older_recordings() -> None:
+    robot = {"id": "a", "label": "b", "ours": True, "x": 0, "y": 0, "yaw": 0, "stale": True}
+    payload = json.dumps({"robots": [robot]}).encode()
+    assert mcap_io.decode_tracks(_tracks_message(payload, "json")).robots[0].stale
 
 
 def test_frame_meta(recording: Path) -> None:

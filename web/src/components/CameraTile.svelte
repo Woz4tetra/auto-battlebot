@@ -19,7 +19,7 @@
     if (!cam) return "--";
     if (!cam.supported) return "NO LIVE CONTROLS";
     if (appliedAt && !open) return `APPLIED ${appliedAt}`;
-    return (cam.modified ? "EDITED · " : "") + summary(cam.settings);
+    return (cam.modified ? "EDITED · " : "") + (cam.settings ? summary(cam.settings) : "--");
   });
 
   async function pick(name: string) {
@@ -47,7 +47,7 @@
     <span class="rownum">05</span>
     <span class="body">
       <span class="label">CAMERA</span>
-      <span class="state name">{cam?.supported ? cam.active_profile : "--"}</span>
+      <span class="state name">{cam?.supported ? cam.activeProfile : "--"}</span>
       <span class="sub mono" class:on={appliedAt !== null && !open}>
         <span class="subdot"></span>{sub}
       </span>
@@ -61,12 +61,12 @@
       {#each cam.profiles as name (name)}
         <button
           class="profile mono"
-          aria-pressed={name === cam.active_profile}
+          aria-pressed={name === cam.activeProfile}
           disabled={busy || !live}
           onclick={() => pick(name)}
         >
           <span>{name}</span>
-          {#if name === cam.active_profile}<span class="label">LIVE</span>{/if}
+          {#if name === cam.activeProfile}<span class="label">LIVE</span>{/if}
         </button>
       {/each}
     </div>

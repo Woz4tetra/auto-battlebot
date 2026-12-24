@@ -1,0 +1,37 @@
+syntax = "proto3";
+
+package auto_battlebot.msg;
+
+// A point in the camera image as a fraction of its width and height, 0 to 1 on screen.
+message ImagePoint {
+  double u = 1;
+  double v = 2;
+}
+
+// A point on the field floor in the field frame, meters, origin at the field center.
+message FieldPoint {
+  double x = 1;
+  double y = 2;
+}
+
+// Mirrors include/enums/behavior_mode.hpp. Zero is rejected by the command decoder.
+enum BehaviorMode {
+  BEHAVIOR_MODE_UNSPECIFIED = 0;
+  BEHAVIOR_MODE_ATTACK = 1;
+  BEHAVIOR_MODE_RUN_AWAY = 2;
+}
+
+// Mirrors include/enums/system_action.hpp. Zero is rejected by the command decoder.
+enum SystemAction {
+  SYSTEM_ACTION_UNSPECIFIED = 0;
+  SYSTEM_ACTION_REBOOT_HOST = 1;
+  SYSTEM_ACTION_POWEROFF_HOST = 2;
+}
+
+// Mirrors include/enums/camera_profile_action.hpp. Zero is rejected by the command decoder.
+enum CameraProfileAction {
+  CAMERA_PROFILE_ACTION_UNSPECIFIED = 0;
+  CAMERA_PROFILE_ACTION_APPLY = 1;
+  CAMERA_PROFILE_ACTION_SAVE = 2;
+  CAMERA_PROFILE_ACTION_DELETE = 3;
+}

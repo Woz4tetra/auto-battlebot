@@ -1,0 +1,48 @@
+syntax = "proto3";
+
+package auto_battlebot.msg;
+
+// Mirrors include/enums/anti_banding.hpp. Zero is rejected by the command decoder.
+enum AntiBanding {
+  ANTI_BANDING_UNSPECIFIED = 0;
+  ANTI_BANDING_OFF = 1;
+  ANTI_BANDING_AUTO = 2;
+  ANTI_BANDING_HZ_50 = 3;
+  ANTI_BANDING_HZ_60 = 4;
+}
+
+// Live image controls in the ZED SDK's own units. Boundary type: the C++ CameraSettings struct
+// stays, with to_msg/from_msg.
+message CameraSettings {
+  // On: the SDK's AEC/AGC owns exposure and both gains, and the three values below are what it
+  // last chose. Off: they are applied as given.
+  bool auto_exposure = 1;
+  int32 exposure_us = 2;
+  int32 analog_gain_mdb = 3;
+  int32 digital_gain = 4;
+  bool auto_white_balance = 5;
+  int32 white_balance_k = 6;
+  int32 saturation = 7;
+  int32 gamma = 8;
+  int32 sharpness = 9;
+  AntiBanding anti_banding = 10;
+}
+
+// One control's range as the open camera reports it. Unsupported controls are hidden.
+message CameraSettingRange {
+  bool supported = 1;
+  int32 min = 2;
+  int32 max = 3;
+}
+
+// Ranges for the numeric fields of CameraSettings. Exposure is capped at the frame period.
+message CameraSettingLimits {
+  CameraSettingRange exposure_us = 1;
+  CameraSettingRange analog_gain_mdb = 2;
+  CameraSettingRange digital_gain = 3;
+  CameraSettingRange white_balance_k = 4;
+  CameraSettingRange saturation = 5;
+  CameraSettingRange gamma = 6;
+  CameraSettingRange sharpness = 7;
+  CameraSettingRange anti_banding = 8;
+}

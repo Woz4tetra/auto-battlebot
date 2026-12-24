@@ -5,9 +5,18 @@
 
 #include "data_structures/camera.hpp"
 #include "data_structures/field.hpp"
-#include "remote/messages.hpp"
 
 namespace auto_battlebot::remote {
+
+struct ImagePoint {
+    double u = 0.0;
+    double v = 0.0;
+};
+
+struct FieldPoint {
+    double x = 0.0;
+    double y = 0.0;
+};
 
 std::optional<ImagePoint> project_field_point(const FieldDescription &field,
                                               const CameraInfo &camera_info, double x, double y);

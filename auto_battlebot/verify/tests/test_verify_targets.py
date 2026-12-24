@@ -37,13 +37,9 @@ def test_pytest_markers_split_by_target_and_tier(
     assert suites.pytest_markers(fast, target, nightly, gpu_ok) == expected
 
 
-def test_jetson_plan_runs_gtest_then_lints_protocol_on_its_build(tmp_path: Path) -> None:
+def test_jetson_plan_ends_gtest_with_its_run(tmp_path: Path) -> None:
     groups = suites.plan(tmp_path, everything(), fast=True, target="jetson")
-    gtest = groups[0]
-    assert step_names(gtest)[-3:] == ["gtest run", "protocol dump build", "lint protocol.ts"]
-    protocol = gtest.steps[-1].command
-    assert "--only=protocol" in protocol and "--dry-run" in protocol
-    assert f"--protocol-dump={tmp_path / 'build-test' / 'remote_protocol_dump'}" in protocol
+    assert step_names(groups[0])[-1] == "gtest run"
 
 
 @pytest.mark.parametrize("target", ["jetson", "x86"])
@@ -81,10 +77,9 @@ def test_nightly_runs_clang_tidy_over_all_of_src(tmp_path: Path, target: str) ->
     assert "--tidy-changed" not in tidy.steps[-1].command
 
 
-def test_local_plan_leaves_protocol_and_clang_tidy_to_lint(tmp_path: Path) -> None:
+def test_local_plan_leaves_clang_tidy_to_lint(tmp_path: Path) -> None:
     groups = suites.plan(tmp_path, everything())
     assert "clang-tidy" not in names(groups)
-    assert "lint protocol.ts" not in step_names(groups[0])
 
 
 def test_jetson_nightly_adds_release_and_asan_builds(tmp_path: Path) -> None:
@@ -104,9 +99,9 @@ def test_lint_applies_locally_checks_on_x86_and_skips_on_jetson(tmp_path: Path) 
     [x86] = suites.lint_steps(tmp_path, "x86")
     [x86_nightly] = suites.lint_steps(tmp_path, "x86", nightly=True)
     assert "--dry-run" not in local.command
-    skips = {"--skip=protocol", "--skip=clang-tidy"}
-    assert {"--dry-run", "--strict", "--skip=mypy", *skips} <= set(x86.command)
-    assert skips <= set(x86_nightly.command) and "--skip=mypy" not in x86_nightly.command
+    assert {"--dry-run", "--strict", "--skip=mypy", "--skip=clang-tidy"} <= set(x86.command)
+    assert "--skip=clang-tidy" in x86_nightly.command
+    assert "--skip=mypy" not in x86_nightly.command
     assert "--quick" not in x86.command + x86_nightly.command
     assert suites.lint_steps(tmp_path, "jetson") == []
 
@@ -254,11 +249,10 @@ def test_x86_adds_gtest_only_at_nightly() -> None:
     assert suites.target_suites("jetson", nightly=True) == suites.TARGET_SUITES["jetson"]
 
 
-def test_x86_nightly_plans_gtest_without_the_jetson_protocol_lint(tmp_path: Path) -> None:
+def test_x86_nightly_plans_gtest_before_clang_tidy(tmp_path: Path) -> None:
     selection = cli.restrict(everything(), suites.target_suites("x86", nightly=True))
     groups = suites.plan(tmp_path, selection, target="x86", nightly=True)
     assert names(groups)[:2] == ["gtest", "clang-tidy"]
-    assert "lint protocol.ts" not in step_names(groups[0])
     push = cli.restrict(everything(), suites.target_suites("x86", nightly=False))
     assert "gtest" not in names(suites.plan(tmp_path, push, fast=True, target="x86"))
 

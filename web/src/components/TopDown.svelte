@@ -3,7 +3,9 @@
   // things the camera view overlays, without the text labels. Field frame: origin at the field
   // center, meters.
   // Drawn with +x to the right and +y up (away from the camera marker at the bottom).
-  import { aimDrag } from "../lib/aim";
+  import { create } from "@bufbuild/protobuf";
+  import { FieldPointSchema } from "../generated/msg/auto_battlebot/msg/common_pb";
+  import { aimDrag, type AimPoint } from "../lib/aim";
   import { trackColor } from "../lib/robots";
   import { status } from "../lib/status.svelte";
 
@@ -14,10 +16,10 @@
   const BOX = VIEW - 2 * MARGIN;
 
   const tracks = $derived(status.appUp ? status.tracks : null);
-  const hasField = $derived(!!tracks && tracks.field_x > 0 && tracks.field_y > 0);
-  const scale = $derived(hasField ? BOX / Math.max(tracks!.field_x, tracks!.field_y) : 1);
-  const fieldW = $derived(hasField ? tracks!.field_x * scale : BOX);
-  const fieldH = $derived(hasField ? tracks!.field_y * scale : BOX);
+  const hasField = $derived(!!tracks && tracks.fieldX > 0 && tracks.fieldY > 0);
+  const scale = $derived(hasField ? BOX / Math.max(tracks!.fieldX, tracks!.fieldY) : 1);
+  const fieldW = $derived(hasField ? tracks!.fieldX * scale : BOX);
+  const fieldH = $derived(hasField ? tracks!.fieldY * scale : BOX);
   const left = $derived((VIEW - fieldW) / 2);
   const top = $derived(MARGIN + (BOX - fieldH) / 2);
 
@@ -32,18 +34,18 @@
 
   // A tap or drag places the held target while auto tracking is off. The SVG fills a square box,
   // so a touch maps straight to view units and then to field meters.
-  const aiming = $derived(hasField && status.system?.auto_tracking === false);
+  const aiming = $derived(hasField && status.system?.autoTracking === false);
   let svg: SVGSVGElement | undefined = $state();
-  function toField(e: PointerEvent) {
+  function toField(e: PointerEvent): AimPoint | null {
     if (!svg || !tracks) return null;
     const rect = svg.getBoundingClientRect();
     const vx = ((e.clientX - rect.left) / rect.width) * VIEW;
     const vy = ((e.clientY - rect.top) / rect.height) * VIEW;
-    const hx = tracks.field_x / 2;
-    const hy = tracks.field_y / 2;
+    const hx = tracks.fieldX / 2;
+    const hy = tracks.fieldY / 2;
     const x = Math.max(-hx, Math.min(hx, (vx - VIEW / 2) / scale));
     const y = Math.max(-hy, Math.min(hy, (MARGIN + BOX / 2 - vy) / scale));
-    return { field: { x, y } };
+    return { case: "field", value: create(FieldPointSchema, { x, y }) };
   }
 
   const robots = $derived(
@@ -91,8 +93,8 @@
       <line
         class="path"
         class:held={target.manual}
-        x1={toX(target.from_x)}
-        y1={toY(target.from_y)}
+        x1={toX(target.fromX)}
+        y1={toY(target.fromY)}
         x2={toX(target.x)}
         y2={toY(target.y)}
       />

@@ -245,9 +245,13 @@ bool VizSink::read_incoming() {
             if (viz::decode_client_message(body, len, frame)) {
                 std::lock_guard<std::mutex> lock(handler_mutex_);
                 if (client_message_handler_) {
-                    client_message_handler_(frame.topic, frame.payload.data(),
+                    client_message_handler_(frame.topic, frame.encoding, frame.payload.data(),
                                             frame.payload.size());
                 }
+            } else {
+                spdlog::warn(
+                    "[VizSink] Malformed command frame from viz_relay; restart viz_relay from this "
+                    "build");
             }
         }
         off = tmp + len;

@@ -1,23 +1,33 @@
 # Remote protocol
 
-`include/remote/protocol.hpp` is the one place remote topics map to types. Every status topic and command a browser or a Foxglove panel can use is a row there. The rows drive JSON encoding, the JSON Schema each channel advertises, MCAP recording, command dispatch, and `web/src/generated/protocol.ts`.
+`proto/auto_battlebot/msg/status/status.proto` and `command/command.proto` define every status topic and command a browser or a Foxglove panel can use. Each message carries its topic name in a `status_topic` or `command_topic` option (`topic.proto`), with latch and rate for a status topic. C++ and the web read the topic from the generated descriptor. Units, ranges, and absence are in the `.proto` field comments; the tables below add behavior.
 
-Payload structs live in `include/remote/messages.hpp`. A field name is the JSON key and the TypeScript field name, so a rename changes the wire key and breaks old recordings. Units that the name lacks are listed below.
+`include/remote/protocol.hpp` lists the generated types. `StatusBus`, `decode_command`, and the command queue are built from that list.
 
 ## Adding a topic
 
-- Command: a payload struct in `messages.hpp`, one `CommandTopic` row, then a handler in `Runner::handle_commands`. The build fails until the handler exists.
-- Status topic: a message struct, one `StatusTopic` row, and a `status_bus->publish(...)` call at the producer.
+- Command: a message with a `command_topic` option in `command.proto`, its type in `RemoteCommand`, then a handler in `Runner::handle_commands`. The build fails until the handler exists.
+- Status topic: a message with a `status_topic` option in `status.proto`, its type in `StatusMessages`, and a `status_bus->publish(...)` call at the producer.
+- Run `scripts/gen_proto.sh`. `tests/remote/test_protocol.cpp` fails on a message in either file that the C++ list lacks, and on a type with a missing or duplicate topic.
+
+## Encodings
+
+Status messages are protobuf. Commands are accepted as protobuf or JSON, by the encoding the client advertised for its channel. The dashboard sends protobuf. Foxglove's Publish panel can only send JSON, so the relay offers `{"json", "protobuf"}` and JSON commands stay supported.
+
+A Foxglove button that inits the field: Publish panel, topic `/command/reinit_field`, message `{}`.
 
 ## Decoding
 
-- `AB_JSON_MESSAGE` declares a message's fields once. It expands to the schema name, `to_json`/`from_json`, and a `describe()` that feeds the JSON Schema builder.
-- A missing required field throws on parse. A command with no `count` is refused instead of using the default. `std::optional` fields may be absent.
-- `decode` is stricter than nlohmann's `get<T>`: a string never becomes a number, 1.5 never becomes 1, and a number never becomes a bool. A command with a wrong type is refused, not coerced.
+`decode_command` picks the message type from the topic.
+
+- JSON uses the `.proto` field names. Enums are the `.proto` value names: `{"action": "SYSTEM_ACTION_REBOOT_HOST"}`.
+- JSON with a missing field that is not `optional` is refused, so a command with no `count` never reads as 0. Unknown fields are ignored. An empty payload reads as `{}`.
+- Protobuf does not send a scalar at its zero value, so a missing scalar reads as zero. Missing sub-messages are refused.
+- An enum that is `UNSPECIFIED` or a number this build does not know is refused in both encodings.
 
 ## Publishing
 
-`StatusBus::publish` serializes on the topic that `RemoteTopics` maps the message type to. It drops the call when the topic's `max_rate_hz` says it is too soon, and returns whether it published.
+`StatusBus::publish` serializes on the topic of the message's type. It drops the call when the topic's `rate_hz` says it is too soon, and returns whether it published.
 
 ## Status fields
 
@@ -56,7 +66,7 @@ Payload structs live in `include/remote/messages.hpp`. A field name is the JSON 
 
 ## Web client connection
 
-`web/src/lib/connection.ts` is the Foxglove WebSocket client for `viz_relay`: one socket per page, reconnecting forever. Components subscribe by topic. The connection keeps the wanted topics across reconnects and channel re-advertisements, so a subscriber never resubscribes itself.
+`web/src/lib/connection.ts` is the Foxglove WebSocket client for `viz_relay`: one socket per page, reconnecting forever. Components subscribe by generated message schema, and `web/src/lib/protocol.ts` reads the topic from its option. A status payload that is not protobuf is dropped, so the app and the page must come from the same build. The connection keeps the wanted topics across reconnects and channel re-advertisements, so a subscriber never resubscribes itself.
 
 - The Foxglove SDK server answers 400 unless `foxglove.sdk.v1` is offered. The client library speaks the same wire protocol, so the client offers both subprotocols.
 - A handshake that has not opened within `CONNECT_TIMEOUT_MS` (2000) is abandoned. Unplugging the cable mid-attempt leaves the SYN unanswered, and iOS waits over a minute before failing it, with nothing else retrying meanwhile.

@@ -1,0 +1,220 @@
+syntax = "proto3";
+
+package auto_battlebot.msg.status;
+
+import "auto_battlebot/msg/camera.proto";
+import "auto_battlebot/msg/common.proto";
+import "auto_battlebot/msg/topic.proto";
+
+// /status/system, 10 Hz.
+message System {
+  option (auto_battlebot.msg.status_topic) = {
+    name: "/status/system"
+    latch: false
+    rate_hz: 10
+  };
+
+  bool camera_ok = 1;
+  bool transmitter_connected = 2;
+  bool transmitter_receiving = 3;
+  double loop_rate_hz = 4;
+  bool initialized = 5;
+  int32 selected_opponent_count = 6;
+  bool autonomy_enabled = 7;
+  bool camera_recording = 8;
+  bool mcap_recording = 9;
+  optional double jetson_temperature_c = 10;
+  string compute_mode = 11;
+  // Seconds since the app started.
+  double uptime_s = 12;
+  // The transmitter's autonomy (trainer) switch; absent when the transmitter has none.
+  optional bool autonomy_switch_on = 13;
+  // Seconds since that switch last went on; absent while it is off.
+  optional double autonomy_on_s = 14;
+  // Seconds since the current MCAP file started; absent while MCAP recording is off.
+  optional double mcap_file_s = 15;
+  BehaviorMode behavior_mode = 16;
+  // The target selector picks the target. Off, navigation steers to the dashboard's held point.
+  bool auto_tracking = 17;
+}
+
+// A model label and the color it is drawn in, from [ui.label_colors].
+message LabelColor {
+  string label = 1;
+  string color = 2; // "#rrggbb"
+}
+
+// /status/app, every 5 s, latched.
+message App {
+  option (auto_battlebot.msg.status_topic) = {
+    name: "/status/app"
+    latch: true
+    rate_hz: 0.2
+  };
+
+  repeated string available_profiles = 1;
+  string current_profile = 2;
+  double max_loop_rate_hz = 3;
+  double rate_fail_threshold = 4;
+  double rate_fail_duration_sec = 5;
+  repeated LabelColor label_colors = 6;
+  // Short git hash, "-dirty" for uncommitted changes; "unknown" without a stamp.
+  string version = 7;
+}
+
+// One resolved config key. value is TOML text; source names the profile file that set it, or
+// "default" for a struct default.
+message ResolvedConfigField {
+  string section = 1;
+  string key = 2;
+  string value = 3;
+  string source = 4;
+}
+
+// /status/config, every 20 s, latched.
+message ResolvedConfig {
+  option (auto_battlebot.msg.status_topic) = {
+    name: "/status/config"
+    latch: true
+    rate_hz: 0.05
+  };
+
+  string profile = 1;
+  repeated ResolvedConfigField fields = 2;
+}
+
+// /status/sticks, 20 Hz: our robot's sticks as the transmitter read them back, [-1, 1].
+message Sticks {
+  option (auto_battlebot.msg.status_topic) = {
+    name: "/status/sticks"
+    latch: false
+    rate_hz: 20
+  };
+
+  double linear = 1;
+  double angular = 2;
+}
+
+// One tracked robot in the field frame, meters and radians.
+message TrackedRobot {
+  // Track slot, e.g. their_robot_2. Unique per robot even when two share a label.
+  string id = 1;
+  string label = 2;
+  bool ours = 3;
+  double x = 4;
+  double y = 5;
+  double yaw = 6;
+  // Absent when the robot projects behind the camera.
+  ImagePoint image = 7;
+}
+
+// Where navigation is steering this cycle.
+message Target {
+  double from_x = 1;
+  double from_y = 2;
+  ImagePoint from_image = 3;
+  double x = 4;
+  double y = 5;
+  // The targeted robot's label; empty for a point that is not a robot.
+  string label = 6;
+  BehaviorMode mode = 7;
+  ImagePoint image = 8;
+  // The dashboard placed this point; the target selector did not pick it.
+  bool manual = 9;
+}
+
+// Protobuf has no nested repeated, so one polyline is a message.
+message ImagePolyline {
+  repeated ImagePoint points = 1;
+}
+
+// /status/tracks, 20 Hz.
+message Tracks {
+  option (auto_battlebot.msg.status_topic) = {
+    name: "/status/tracks"
+    latch: false
+    rate_hz: 20
+  };
+
+  bool our_robot_seen = 1;
+  int32 opponents_seen = 2;
+  // Field size, m. Zero before init.
+  double field_x = 3;
+  double field_y = 4;
+  repeated TrackedRobot robots = 5;
+  // Field border projected into the image, split where it passes behind the camera.
+  repeated ImagePolyline field_outline = 6;
+  // Top-down view's camera triangle in the image: tip, then base corners. Empty when any corner
+  // is behind the camera.
+  repeated ImagePoint camera_marker = 7;
+  // Absent before navigation has a target.
+  Target target = 8;
+}
+
+// /status/command_ack, per command.
+message CommandAck {
+  option (auto_battlebot.msg.status_topic) = {
+    name: "/status/command_ack"
+    latch: false
+    rate_hz: 0
+  };
+
+  int64 seq = 1;
+  string topic = 2;
+  bool accepted = 3;
+  string message = 4;
+}
+
+// /status/network, every 5 s and on change, latched.
+message Network {
+  option (auto_battlebot.msg.status_topic) = {
+    name: "/status/network"
+    latch: true
+    rate_hz: 0
+  };
+
+  string hostname = 1;
+  // IPv4 link-local address on the cable, empty when no port has one.
+  string cable_address = 2;
+  string wifi_interface = 3;
+  optional string wifi_address = 4;
+  bool wifi_access = 5;
+}
+
+// /status/battery, latched. Never published when the battery source is NONE.
+message Battery {
+  option (auto_battlebot.msg.status_topic) = {
+    name: "/status/battery"
+    latch: true
+    rate_hz: 0
+  };
+
+  // False until the first good read, and again after invalid_read_grace failed reads.
+  bool valid = 1;
+  // Estimated state of charge, 0 to 100.
+  double percent = 2;
+  // The last read's measurements; absent when that read failed.
+  optional double bus_voltage_v = 3;
+  optional double current_a = 4;
+  // Current is flowing into the battery.
+  bool charging = 5;
+}
+
+// /status/camera_settings, latched.
+message CameraSettings {
+  option (auto_battlebot.msg.status_topic) = {
+    name: "/status/camera_settings"
+    latch: true
+    rate_hz: 0
+  };
+
+  // False on cameras without live controls.
+  bool supported = 1;
+  // DEFAULT first, then the saved profiles.
+  repeated string profiles = 2;
+  string active_profile = 3;
+  // Live values changed since the active profile was applied or saved.
+  bool modified = 4;
+  auto_battlebot.msg.CameraSettings settings = 5;
+  auto_battlebot.msg.CameraSettingLimits limits = 6;
+}

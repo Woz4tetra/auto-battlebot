@@ -31,15 +31,15 @@
   const timers = $derived.by(() => {
     const sys = status.appUp ? status.system : null;
     return [
-      { label: "UPTIME", value: sys ? formatDuration(sys.uptime_s) : "--" },
+      { label: "UPTIME", value: sys ? formatDuration(sys.uptimeS) : "--" },
       {
         label: "RADIO SWITCH",
         value: !sys
           ? "--"
-          : sys.autonomy_switch_on === undefined
+          : sys.autonomySwitchOn === undefined
             ? "NONE"
-            : sys.autonomy_switch_on
-              ? formatDuration(sys.autonomy_on_s)
+            : sys.autonomySwitchOn
+              ? formatDuration(sys.autonomyOnS)
               : "OFF",
       },
     ];
