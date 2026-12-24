@@ -4,14 +4,21 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "data_structures.hpp"
+
+namespace google::protobuf {
+class MessageLite;
+}
 
 namespace auto_battlebot {
 
 class SimConnection {
    public:
+    static constexpr std::string_view kPreamble{"auto-battlebot sim v2\0\0\0", 24};
+
     static void configure(const std::string &host, int port);
     static std::shared_ptr<SimConnection> instance();
 
@@ -35,12 +42,16 @@ class SimConnection {
    private:
     SimConnection(const std::string &host, int port);
 
+    bool handshake();
+    bool send_message(const google::protobuf::MessageLite &message);
+    bool recv_message(google::protobuf::MessageLite &message);
     bool send_all(const void *buf, size_t len);
     bool recv_all(void *buf, size_t len);
 
     std::string host_;
     int port_;
     int sock_fd_ = -1;
+    std::string receive_buffer_;
     StickCommand pending_command_{};
     std::vector<Pose2D> last_gt_poses_;
     SimMeasurementFrame last_measurements_;
