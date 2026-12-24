@@ -1,0 +1,19 @@
+syntax = "proto3";
+package auto_battlebot.msg;
+
+import "auto_battlebot/msg/link/link.proto";
+
+enum TelemetryTransport {
+  TELEMETRY_TRANSPORT_UNSPECIFIED = 0;
+  TELEMETRY_TRANSPORT_ESPNOW = 1; // /robot/espnow_telemetry
+}
+
+message RobotTelemetry {
+  link.Telemetry robot = 1;
+  // Host wall clock when the frame arrived, ns; also the MCAP log time.
+  int64 host_receive_ns = 2;
+  TelemetryTransport transport = 3;
+  // ESP-NOW only: host monotonic arrival minus robot.espnow.jetson_tx_us. Absent before the
+  // first accepted command.
+  optional int64 round_trip_us = 4;
+}

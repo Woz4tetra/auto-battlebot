@@ -33,6 +33,10 @@ verdict differs before and after on 105 recordings, and on 2026-12-23 the Foxglo
 (`docs/experiments/protobuf/2026-12-23_gate_l1.md`): on compute-2 `runner.tick` p99 was 0.27 ms
 against 0.34 and 0.36 ms on `main`.
 
+Phase 5 has its schemas on #153 (`link.proto`, `link.options`, `telemetry.proto`) and gate F1
+passed. No firmware or host code uses them yet. The host port edits files that Phases 2 and 4 also
+change, so it follows their merge, and no firmware is flashed before the F3 baseline.
+
 The plan was written on 2026-10-17 and checked against the tree on 2026-11-18 and again on
 2026-11-21 (`74ef2fc3`).
 
@@ -1233,7 +1237,7 @@ Worst case: every field present, every varint at its widest. Today's sizes come 
 `static_assert`s in `espnow_protocol.h:152-159` and the payload struct definitions. The worst
 case uses the widths nanopb's `*_size` macros are expected to use: 4 bytes for a float or
 fixed32, 1 for a bool, 5 for a `uint32`, 2 for an `IS_8` integer (128 to 255 take two varint
-bytes), and 3 for an `IS_16` one. Gate F1 records the real macro values here.
+bytes), and 3 for an `IS_16` one. The macros give exactly these sizes (nanopb 0.4.93, 2026-12-23).
 
 | Message | Today, bytes | Protobuf worst case, bytes | Air frame worst (+5) | Limit |
 | --- | --- | --- | --- | --- |
@@ -1486,7 +1490,7 @@ rate for that reason.
 | D1 | 3 | In Foxglove, a diagnostics value plots from a message path a person can type, e.g. `/diagnostics/nav.sections[:]{key=="nav"}.value.values[:]{key=="speed"}.value.number`. If that is the best Foxglove offers and it is unusable in practice, diagnostics stays JSON |
 | W1 | 4 | On the ZED Box, every dashboard panel renders and every command is acked against the live app. A command with an `UNSPECIFIED` enum is refused. Open question 2 is answered before JSON command channels are removed |
 | L1 | 1, 2, 3, 4 | Loop time p99 from `scripts/mcap_latency_report.py` on the Jetson regresses by no more than 0.5 ms against a baseline taken the same day on the same build box. For Phase 3 the run has every diagnostics module publishing |
-| F1 | 5 | The nanopb `*_size` `static_assert`s hold, and the macro values are written into the Link size budget table. Golden bytes encoded by nanopb decode identically in libprotobuf and Python, and the reverse for Command |
+| F1 | 5 | Passed 2026-12-23 on x86, in `test_link_proto` (native) and `LinkGoldenTest`. The nanopb `*_size` `static_assert`s hold, and the macro values are written into the Link size budget table. Golden bytes encoded by nanopb decode identically in libprotobuf and Python, and the reverse for Command |
 | F2 | 5 | `pb_encode` of a full Telemetry on the ESP32-S3 takes under 100 us, measured with `esp_timer` over 10,000 frames |
 | F3 | 5 | Over a 5-minute bench session, `round_trip_us` p50 and p99 are within 0.2 ms of the baseline taken from the current firmware in Phase 5 step 1. The host reports the mismatch within 1 s in three pairings: a protocol-1 robot that sends FirmwareInfo, a robot from before `a2ee8582` that does not, and an old dongle |
 | S1 | 6 | The lockstep smoke test (Mr Stabs Mk2, MotionProfile, 450 ticks, `config/simulation/mr_stabs_mk2_kinematic_sim_sensing.toml`) gives the same result as before: the same tick count to first command and the same final distance. Its wall-clock tick rate is within 5% of a baseline taken the same day |

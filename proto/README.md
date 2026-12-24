@@ -8,6 +8,8 @@ C++, Python, TypeScript, and firmware code all use code generated from these fil
 ```
 proto/auto_battlebot/msg/
   recording.proto   FrameMeta (/camera/frame_meta)
+  telemetry.proto   RobotTelemetry (/robot/espnow_telemetry), wraps link.Telemetry
+  link/link.proto   ESP-NOW payloads; link.options holds their nanopb sizes
   hello.proto       Gate T1 round trip; read only by the firmware hello tests
   hello.options     nanopb sizes for hello
 ```
@@ -71,7 +73,7 @@ or the reason for a change.
 
 ## Link size budget
 
-ESP-NOW payloads (`link.proto`, not yet defined) must fit `AIR_MAX_PAYLOAD` (245 bytes; the air
+ESP-NOW payloads (`link/link.proto`) must fit `AIR_MAX_PAYLOAD` (245 bytes; the air
 header adds 5). The worst case counts every field present and every varint at its widest: 4 bytes
 for a float or fixed32, 1 for a bool, 5 for a `uint32`, 2 for an `IS_8` integer, 3 for an `IS_16`
 one.

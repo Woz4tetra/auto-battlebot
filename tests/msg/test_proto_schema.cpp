@@ -6,6 +6,7 @@
 #include <fstream>
 #include <string>
 
+#include "auto_battlebot/msg/link/link.pb.h"
 #include "auto_battlebot/msg/recording.pb.h"
 #include "foxglove_adapters/camera_info.hpp"
 #include "msg/proto_schema.hpp"
@@ -45,6 +46,25 @@ TEST(FrameMetaGoldenTest, DecodesTheGoldenBytes) {
     ASSERT_TRUE(meta.has_value());
     EXPECT_EQ(meta->image_stamp_ns(), 1788011445339499712ull);
     EXPECT_EQ(meta->video_frame_index(), 42);
+}
+
+TEST(LinkGoldenTest, CommandEncodesTheGoldenBytes) {
+    msg::link::Command command;
+    command.set_seq(0x01020304);
+    command.set_jetson_tx_us(4000000000u);
+    command.set_channel_a(-0.25F);
+    command.set_channel_b(1.0F);
+    EXPECT_EQ(command.SerializeAsString(), read_hex_fixture("link_command.hex"));
+}
+
+TEST(LinkGoldenTest, TelemetryReencodesTheGoldenBytes) {
+    const std::string golden = read_hex_fixture("link_telemetry.hex");
+    msg::link::Telemetry telemetry;
+    ASSERT_TRUE(telemetry.ParseFromString(golden));
+    EXPECT_EQ(telemetry.SerializeAsString(), golden);
+    EXPECT_EQ(telemetry.guard().erpm_crc_errors(), 65535u);
+    EXPECT_EQ(telemetry.flip_switch(), -128);
+    EXPECT_TRUE(telemetry.has_vbat());
 }
 
 TEST(ProtoSchemaTest, NamesTheMessageAndUsesProtobufEncoding) {
