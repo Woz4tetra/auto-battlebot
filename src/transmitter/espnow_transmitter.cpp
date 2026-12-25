@@ -328,7 +328,7 @@ TransmitterLinkReport EspNowTransmitter::link_report() const {
             report.command_age_ms = static_cast<double>(latest_telemetry_->espnow_age_ms);
         }
         if (std::isfinite(latest_telemetry_->guard_scale)) {
-            report.guard_scale = latest_telemetry_->guard_scale;
+            report.guard_scale = static_cast<double>(latest_telemetry_->guard_scale);
         }
         report.guard_state = latest_telemetry_->guard_state;
         report.imu_yaw_rate_ccw_radps = espnow_yaw_rate_ccw_radps(*latest_telemetry_);
