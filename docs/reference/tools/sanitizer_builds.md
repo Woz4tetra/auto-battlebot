@@ -18,6 +18,8 @@ CI runs the same builds through `scripts/verify`: the `gtest-asan` group on both
 | --- | --- |
 | Builds only `auto_battlebot_test` | `viz_relay` includes Crow's asio headers, which call `atomic_thread_fence`. GCC rejects that under `-fsanitize=thread` with `-Werror=tsan` |
 | `ASAN_OPTIONS=protect_shadow_gap=0:replace_intrin=0` | The CUDA libraries map memory in ASan's shadow gap and break with its intrinsic replacements |
+| `ASAN_OPTIONS=detect_container_overflow=0` | `/opt/protobuf-*` is a release build. It grows `RepeatedField` storage without updating ASan's container annotations, and our instrumented copies then fail a shadow check |
+| `PROTOBUF_MESSAGE_GLOBALS_TEMPORARY_OPTOUT` (ASan builds, `CMakeLists.txt`) | Under ASan the protobuf headers switch message globals to a layout the release library does not have. This define keeps the release layout |
 | `setarch -R` (TSan) | TSan cannot map its shadow memory with ASLR on under this kernel (6.8) |
 | `TSAN_OPTIONS=suppressions=tsan.supp` | OpenCV is not instrumented, so TSan cannot see its thread pool's synchronisation. Every report from `cv::ThreadPool` and `cv::aruco::ArucoDetector` is a false positive of that kind |
 | `thread:test_zed_device_seams.cpp` in `tsan.supp` | `ZedDevice::open` leaks a wedged open thread by design so shutdown does not block. The `ZedDeviceOpenTimeoutTest` cases in that file check exactly that, so TSan's thread-leak report there is the behaviour under test |
