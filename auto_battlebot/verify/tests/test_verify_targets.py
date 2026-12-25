@@ -91,7 +91,10 @@ def test_jetson_nightly_adds_release_and_asan_builds(tmp_path: Path) -> None:
     assert str(tmp_path / "build-asan") in asan.steps[0].command
     run = asan.steps[-1]
     assert run.env["LSAN_OPTIONS"] == f"suppressions={tmp_path / 'lsan.supp'}"
-    assert "protect_shadow_gap=0" in run.env["ASAN_OPTIONS"]
+    asan_options = run.env["ASAN_OPTIONS"].split(":")
+    assert "protect_shadow_gap=0" in asan_options
+    assert "detect_container_overflow=0" in asan_options
+    assert "halt_on_error=1" in run.env["UBSAN_OPTIONS"].split(":")
 
 
 def test_lint_applies_locally_checks_on_x86_and_skips_on_jetson(tmp_path: Path) -> None:

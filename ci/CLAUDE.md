@@ -167,7 +167,7 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
 | playback real time | | | yes | |
 | metrics report and post | | | yes | |
 | release build of every target in `build/` | | | yes | |
-| gtest under ASan in `build-asan/` | | | yes | yes |
+| gtest under ASan and UBSan in `build-asan/` | | | yes | yes |
 | gtest under TSan in `build-tsan/` | | | | yes |
 | `pio run` of every firmware env but `native` | | | | yes |
 
