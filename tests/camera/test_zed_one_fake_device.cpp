@@ -514,7 +514,6 @@ TEST(ZedOneFakeDeviceTest, VideoFrameIndexCountsTheVideoMessages) {
 }
 
 TEST(ZedOneFakeDeviceDeathTest, DestructorExitsWhenTheCaptureThreadIsStuckInGrab) {
-    GTEST_FLAG_SET(death_test_style, "threadsafe");
     EXPECT_EXIT(
         {
             auto state = std::make_shared<OneState>();

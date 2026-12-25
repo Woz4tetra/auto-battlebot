@@ -140,7 +140,6 @@ void load_whole_header_without_a_cuda_device_then_exit() {
 }
 
 TEST(TrtEngineDeathTest, LoadWithoutACudaDeviceFailsWithAnErrorInsteadOfCrashing) {
-    GTEST_FLAG_SET(death_test_style, "threadsafe");
     EXPECT_EXIT(load_whole_header_without_a_cuda_device_then_exit(), testing::ExitedWithCode(0),
                 "");
 }
