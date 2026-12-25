@@ -1,16 +1,16 @@
 ---
 name: eval
-description: Score model or control performance against a baseline. Two modes - detector/keypoint accuracy (model_eval) and navigation/control (sim sweep). Use when asked to "evaluate", "score", "benchmark a model", "compare against baseline", "run the sweep", or measure detector/nav performance.
+description: Score detector or keypoint model accuracy against a baseline with training/model_eval. Use when asked to "evaluate", "score", "benchmark a model", "compare against baseline", or measure detector performance. Nav/control sweeps are retired; this skill says how to restore one.
 ---
 
 # eval
 
-Two independent evaluation flows. Pick by what the user is measuring. If unclear, ask:
-"detector accuracy or nav/control?"
+Detector and keypoint accuracy is the only live flow. A nav/control request goes to the last
+section.
 
 ---
 
-## Mode A: detector / keypoint accuracy (`training/model_eval/`)
+## Detector / keypoint accuracy (`training/model_eval/`)
 
 `score.py` runs candidate TensorRT engines directly on ground-truth images (same
 preprocessing and NMS as the C++ pipeline). No playback run, no hardware, seconds per
@@ -50,41 +50,22 @@ python training/model_eval/score.py training/data/nhrl_keypoints_eval_test \
 README workflow (make_eval_dataset.py or export_labels.py pre-labels + edit_labels.py).
 
 Baseline numbers: `docs/experiments/perception/baseline_2026-07-07.md`.
-Playback-recorded MCAP scoring was removed 2026-07-07; direct inference scores slightly
-higher than the old playback numbers (the C++ stack context is not measured).
+Scores come from direct inference, so they leave out the C++ stack context and run slightly
+higher than a playback run would.
 
 Related: perception reliability over a fight uses
 `training/model_eval/perception_reliability.py`.
 
 ---
 
-## Mode B: navigation / control (sim sweep) - RETIRED
+## Nav / control sweeps
 
-`playground/control_stage0/` was deleted on 2026-09-05. There is no sim-sweep tool in the
-tree right now. Do not tell the user a sweep ran; say the harness is retired and offer to
-restore it.
-
-Restore with `git checkout 5af3d75 -- playground/control_stage0`, then:
-
-```bash
-source scripts/activate_python.sh
-python playground/control_stage0/sim_sweep.py                        # built-in latency sweep
-python playground/control_stage0/sim_sweep.py --sweep my_sweep.toml --out sweep_out
-```
-
-- Output: `<out>/results.csv` (default `playground/control_stage0/sweep_out/`).
-- Metrics are sim-time (tick index x `[sim].dt`), not wall-clock, since runs are accelerated.
-- What the harness and its eighteen sweep specs did:
-  `docs/experiments/control/control_stage0_retired.md`.
-
-**Gotcha:** only nav implementations in `diag_io.NAV_HW_IDS` (currently MotionProfileNavigation,
-plus PursuitNavigation's `pursuit_nav` so older recordings still score) have their diagnostics scored. A brand-new nav impl scores
-**empty** in `results.csv` until its hardware id is added to `NAV_HW_IDS` in
-`auto_battlebot/recording/diag_io.py`. If a new nav's rows are blank, check that first.
+The tree has no sim-sweep tool. Tell the user, and offer to restore it with
+`git checkout 5af3d75 -- playground/control_stage0`; usage and gotchas (including
+`diag_io.NAV_HW_IDS`) are in `docs/experiments/control/control_stage0_retired.md`.
 
 ---
 
 ## Notes
 
 - Do not modify anything under `data/` (recordings, SVO, engines).
-- The branch this work happens on is typically `benw/performance-evaluation`.

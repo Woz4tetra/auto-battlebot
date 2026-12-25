@@ -25,6 +25,7 @@ from mcap.records import Schema
 from mcap_protobuf.decoder import DecoderFactory as _ProtobufDecoderFactory
 
 from auto_battlebot.json_types import JsonObject, JsonValue, to_float, to_int
+from auto_battlebot.msg import recording_pb2
 
 _H264_IDR_NAL_TYPE = 5
 DIAGNOSTICS_TOPIC = "/diagnostics"
@@ -418,20 +419,23 @@ def _json_list(value: JsonValue) -> list[JsonValue]:
     return value
 
 
-@dataclass
-class FrameMeta:
-    image_stamp_ns: int
-    video_frame_index: int
-
-
-def decode_frame_meta(data: bytes) -> FrameMeta:
-    """Decode a `/camera/frame_meta` message."""
+def decode_frame_meta(data: bytes) -> recording_pb2.FrameMeta:
+    """Decode a `/camera/frame_meta` message from either encoding."""
+    if encoding_of(data) == ENCODING_PROTOBUF:
+        return recording_pb2.FrameMeta.FromString(bytes(data))
     payload = decode_json(data)
     index = payload.get("video_frame_index", payload.get("svo_frame_index", -1))
-    return FrameMeta(
+    return recording_pb2.FrameMeta(
         image_stamp_ns=to_int(payload["image_stamp_ns"], "image_stamp_ns"),
         video_frame_index=to_int(index, "video_frame_index"),
     )
+
+
+def frame_meta_svo_path(data: bytes) -> str:
+    """The separate SVO path an older JSON `/camera/frame_meta` names, or empty."""
+    if encoding_of(data) != ENCODING_JSON:
+        return ""
+    return str(decode_json(data).get("svo_path") or "")
 
 
 class DiagnosticStatus(TypedDict):

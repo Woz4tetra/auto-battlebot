@@ -10,6 +10,8 @@ from auto_battlebot.calibration.match import (
     render_match_prediction_camera as _render_match_prediction_camera,
 )
 from auto_battlebot.calibration.match.match_windows import ReplayTrack, _fill_grid
+from auto_battlebot.msg import recording_pb2
+from auto_battlebot.recording.mcap_io import MessageBytes
 
 grid_slots = _render_match_prediction_camera.grid_slots
 
@@ -60,7 +62,21 @@ def test_truncated_jpeg_is_skipped() -> None:
 def test_frame_meta_entry_carries_the_separate_svo_path() -> None:
     frame_meta_entry = _render_match_prediction_camera.frame_meta_entry
 
-    legacy = {"image_stamp_ns": 5, "svo_frame_index": 7, "svo_path": "data/svo/a.svo2"}
+    legacy = MessageBytes(
+        b'{"image_stamp_ns": "5", "svo_frame_index": 7, "svo_path": "data/svo/a.svo2"}',
+        "json",
+        "auto_battlebot.FrameMeta",
+        "/camera/frame_meta",
+    )
     assert frame_meta_entry(1, legacy) == (1, 5, 7, "data/svo/a.svo2")
-    inline = {"image_stamp_ns": 5, "video_frame_index": 9}
+    inline = MessageBytes(
+        b'{"image_stamp_ns": "5", "video_frame_index": 9}', "json", "", "/camera/frame_meta"
+    )
     assert frame_meta_entry(1, inline) == (1, 5, 9, "")
+    current = MessageBytes(
+        recording_pb2.FrameMeta(image_stamp_ns=5, video_frame_index=9).SerializeToString(),
+        "protobuf",
+        "auto_battlebot.msg.FrameMeta",
+        "/camera/frame_meta",
+    )
+    assert frame_meta_entry(1, current) == (1, 5, 9, "")

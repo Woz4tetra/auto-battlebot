@@ -64,7 +64,7 @@ SVO_PATH_REGEX = re.compile(r"(?:Resolved SVO path|SVO recording started):\s+(\S
 def _frame_meta_svo_path(data: bytes) -> Optional[Path]:
     """Return the svo_path from a /camera/frame_meta payload."""
     try:
-        raw = str(mcap_io.decode_json(data).get("svo_path", ""))
+        raw = mcap_io.frame_meta_svo_path(data)
     except (json.JSONDecodeError, UnicodeDecodeError, AttributeError, KeyError, ValueError):
         return None
     if not raw:

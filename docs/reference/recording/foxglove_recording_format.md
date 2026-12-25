@@ -36,7 +36,7 @@ the wall clock.
 | `/camera/video` | `protobuf` | `foxglove.CompressedVideo` | `protobuf` | yes |
 | `/camera/image` | `protobuf` | `foxglove.CompressedImage` | `protobuf` | yes (config may ignore) |
 | `/camera/camera_info` | `protobuf` | `foxglove.CameraCalibration` | `protobuf` | yes |
-| `/camera/frame_meta` | `json` | `auto_battlebot.FrameMeta` | `jsonschema` | yes |
+| `/camera/frame_meta` | `protobuf` | `auto_battlebot.msg.FrameMeta` | `protobuf` | yes |
 | `/tf` | `protobuf` | `foxglove.FrameTransforms` | `protobuf` | yes |
 | `/field_mask` | `protobuf` | `foxglove.CompressedImage` | `protobuf` | yes |
 | `/field_mask/camera_info` | `protobuf` | `foxglove.CameraCalibration` | `protobuf` | yes |
@@ -141,17 +141,26 @@ Seek to the last IDR at or before the target and decode forward, discarding unti
 Seeking into the middle of a GOP returns smeared frames; this is the same failure
 `sl::Camera::setSVOPosition` has, and it applies to any inter-coded stream.
 
-## `/camera/frame_meta` (JSON)
+## `/camera/frame_meta`
+
+`auto_battlebot.msg.FrameMeta` in `proto/auto_battlebot/msg/recording.proto`. The schema data is
+a `FileDescriptorSet`, so Foxglove and `mcap_protobuf` decode it without generated code.
+`image_stamp_ns` is a `uint64`.
+
+Recordings made before the protobuf change carry it as JSON with `auto_battlebot.FrameMeta` and a
+`jsonschema` schema. `image_stamp_ns` there is a string holding the decimal `uint64`, because it
+is above 2^53 and a JSON number would be rounded:
 
 ```json
 {"image_stamp_ns": "1788011445339499712", "video_frame_index": 1234}
 ```
 
-`image_stamp_ns` is a **string** holding the decimal `uint64`. It is above 2^53, so a JSON
-number would be rounded by every JavaScript consumer (Foxglove's Raw Messages panel included).
-Python readers convert it with `int()`. `video_frame_index` is an integer, `-1` when video
-recording is off. It is the return value of `VideoEncoder::submit()`: the position of the frame's
-packet in the file (0, 1, 2... for exactly the frames that become packets), `-1` for a frame the
+`mcap_io.decode_frame_meta` and `foxglove_adapters::decode_frame_meta` (which
+`VideoPlaybackCamera` uses) pick the decoder from the channel's `message_encoding` and return the
+same values from either form.
+
+`video_frame_index` is `-1` when video recording is off. It is the return value of
+`VideoEncoder::submit()`: the position of the frame's packet in the file (0, 1, 2... for exactly the frames that become packets), `-1` for a frame the
 encoder refused, and restarted from 0 each session. Playback reads it back as that position.
 
 Join frame_meta to `/camera/video` on `video_frame_index`, never on the timestamp. The two
@@ -684,7 +693,12 @@ venv/bin/python training/video_mcap_extract.py recording.mcap --frames out_dir/ 
 
 ## Simulation wire protocol
 
-`simulation/protocol.py` appends ground truth after the depth buffer: `uint32 num_robots`, then `num_robots * (x, y, yaw)` as float64 (24 bytes per robot). The first entry is our robot and the rest are opponents in config order. After the ground truth comes what perception delivered this tick from the sensing model (`auto_battlebot/perception/sensing_model.py`): one header (`delivered`, `capture_time` in sim seconds), then one pose per ground-truth slot in the same order. Flags travel as 0.0 or 1.0 so the block stays all float64.
+`auto_battlebot/kinematic_sim/protocol.py` and `src/simulation/sim_connection.cpp` exchange `proto/auto_battlebot/msg/sim/sim.proto` messages over TCP.
+
+1. On connect the client sends a 24-byte version preamble, `auto-battlebot sim v2` padded with NULs, and the server echoes it. A side that gets anything else logs a protocol mismatch and closes the connection. 24 bytes is the size of the packed request older builds send and wait for, so an old binary or server fails this step instead of hanging.
+2. Each tick the client sends one `StepRequest` and the server answers with one `StepResponse`. Each is prefixed by its length as a little-endian `u32`, at most 64 MiB.
+
+`ground_truth` has our robot first, then the opponents in config order. `measurement` is what perception delivered this tick from the sensing model (`auto_battlebot/perception/sensing_model.py`), with one pose per ground-truth slot in the same order.
 
 ## Python diagnostics loader (`diag_io`)
 

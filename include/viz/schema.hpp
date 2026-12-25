@@ -2,6 +2,7 @@
 
 #include <foxglove/schema.hpp>
 #include <string>
+#include <utility>
 
 namespace auto_battlebot {
 
@@ -17,6 +18,10 @@ struct VizSchema {
     static VizSchema jsonschema(std::string name, std::string text) {
         return VizSchema{std::move(name), "jsonschema", std::move(text)};
     }
+    static VizSchema protobuf(std::string name, std::string file_descriptor_set) {
+        return VizSchema{std::move(name), "protobuf", std::move(file_descriptor_set)};
+    }
+
     foxglove::Schema to_sdk() const {
         return foxglove::Schema{name, encoding, reinterpret_cast<const std::byte*>(data.data()),
                                 data.size()};

@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "auto_battlebot/msg/recording.pb.h"
 #include "health/mcap_grader.hpp"
 
 namespace auto_battlebot {
@@ -27,13 +28,17 @@ class RecordingWriter {
     }
 
     void write(const std::string &topic, double t, const json &payload) {
+        write_bytes(topic, "json", t, payload.dump());
+    }
+
+    void write_bytes(const std::string &topic, const std::string &encoding, double t,
+                     const std::string &text) {
         auto [it, inserted] = channels_.try_emplace(topic, 0);
         if (inserted) {
-            mcap::Channel channel(topic, "json", 0);
+            mcap::Channel channel(topic, encoding, 0);
             writer_.addChannel(channel);
             it->second = channel.id;
         }
-        const std::string text = payload.dump();
         mcap::Message message;
         message.channelId = it->second;
         message.sequence = sequence_++;
@@ -62,6 +67,7 @@ struct Session {
     std::optional<int> guard_state;
     std::optional<double> field_init_s;
     std::vector<std::pair<double, double>> frame_gaps;
+    bool protobuf_frame_meta = false;
 };
 
 bool in_gap(const Session &session, double t) {
@@ -91,7 +97,13 @@ std::filesystem::path write_session(const std::string &name, const Session &sess
         const double t = i / 60.0;
         const bool initialized = !session.field_init_s || t >= *session.field_init_s;
         if (i % 2 == 0 && !in_gap(session, t)) {
-            writer.write("/camera/frame_meta", t, {{"video_frame_index", i / 2}});
+            if (session.protobuf_frame_meta) {
+                msg::FrameMeta meta;
+                meta.set_video_frame_index(i / 2);
+                writer.write_bytes("/camera/frame_meta", "protobuf", t, meta.SerializeAsString());
+            } else {
+                writer.write("/camera/frame_meta", t, {{"video_frame_index", i / 2}});
+            }
             if (initialized) writer.write("/keypoint_detections", t, json::object());
         }
         if (i % 2 == 0) {
@@ -204,6 +216,19 @@ TEST(McapGraderTest, CameraSilenceWhileTheFieldInitializesIsRed) {
     session.field_init_s = 5.0;
     session.frame_gaps = {{5.0 - 0.65, 5.0}};
     const auto path = write_session("field_init", session);
+    const McapGrade grade = grade_mcap(path, PerformanceMonitorConfiguration{});
+    std::filesystem::remove(path);
+    const PerformanceWarning *camera = find(grade, PerformanceCheck::CAMERA_FRAMES_LINK);
+    ASSERT_NE(camera, nullptr) << format_grade(grade);
+    EXPECT_EQ(camera->severity, WarningSeverity::RED);
+}
+
+TEST(McapGraderTest, ProtobufFrameMetaGradesTheCameraLikeJson) {
+    Session session;
+    session.field_init_s = 5.0;
+    session.frame_gaps = {{5.0 - 0.65, 5.0}};
+    session.protobuf_frame_meta = true;
+    const auto path = write_session("field_init_protobuf", session);
     const McapGrade grade = grade_mcap(path, PerformanceMonitorConfiguration{});
     std::filesystem::remove(path);
     const PerformanceWarning *camera = find(grade, PerformanceCheck::CAMERA_FRAMES_LINK);

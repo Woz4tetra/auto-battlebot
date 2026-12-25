@@ -15,6 +15,7 @@
 #include <thread>
 #include <vector>
 
+#include "auto_battlebot/msg/recording.pb.h"
 #include "diagnostics_logger/diagnostics_logger.hpp"
 #include "publisher/foxglove_publisher.hpp"
 #include "publisher/output_channel.hpp"
@@ -224,8 +225,9 @@ TEST(FoxglovePublisherTest, FrameMetaFromAnEarlierRecordingGenerationIsDropped) 
     const auto found = recording.find("/camera/frame_meta");
     ASSERT_NE(found, recording.end());
     ASSERT_EQ(found->second.size(), 1u);
-    EXPECT_NE(found->second.front().data.find("8"), std::string::npos);
-    EXPECT_EQ(found->second.front().data.find("7"), std::string::npos);
+    msg::FrameMeta meta;
+    ASSERT_TRUE(meta.ParseFromString(found->second.front().data));
+    EXPECT_EQ(meta.video_frame_index(), 8);
 }
 
 TEST(FoxglovePublisherTest, AnnotationsAreLiveOnly) {

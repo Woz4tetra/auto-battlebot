@@ -5,14 +5,15 @@
 #include <filesystem>
 #include <foxglove/schemas.hpp>
 #include <memory>
+#include <string>
 #include <thread>
 
 #include "../scratch_recordings.hpp"
 #include "config/config_parser.hpp"
 #include "data_structures.hpp"
 #include "foxglove_adapters/camera_info.hpp"
-#include "foxglove_adapters/json_schemas.hpp"
 #include "mcap_recorder/mcap_recorder.hpp"
+#include "msg/proto_schema.hpp"
 #include "nvidia_codec_under_tsan.hpp"
 #include "publisher/output_channel.hpp"
 #include "rgbd_camera/camera_calibration.hpp"
@@ -54,9 +55,17 @@ void submit_waiting_for_encoder(VideoEncoder &encoder, int index, uint64_t log_t
     }
 }
 
+std::string legacy_frame_meta_json(const FrameIdentity &identity) {
+    return "{\"image_stamp_ns\":\"" + std::to_string(identity.image_stamp_ns) +
+           "\",\"video_frame_index\":" + std::to_string(identity.video_frame_index) + "}";
+}
+
 class RecordingWithEmbeddedAndFileCalibration {
    public:
-    explicit RecordingWithEmbeddedAndFileCalibration(uint64_t video_log_offset_ns = 0) {
+    enum class MetaEncoding { PROTOBUF, LEGACY_JSON };
+
+    explicit RecordingWithEmbeddedAndFileCalibration(
+        uint64_t video_log_offset_ns = 0, MetaEncoding meta_encoding = MetaEncoding::PROTOBUF) {
         calibration_path_ = (std::filesystem::temp_directory_path() /
                              "auto_battlebot_video_playback_calibration.toml")
                                 .string();
@@ -84,11 +93,11 @@ class RecordingWithEmbeddedAndFileCalibration {
         OutputChannel video("/camera/video", "protobuf",
                             VizSchema::from_sdk(foxglove::schemas::CompressedVideo::schema()),
                             false, nullptr, recorder_);
-        VizSchema meta_schema;
-        meta_schema.name = foxglove_adapters::kFrameMetaSchemaName;
-        meta_schema.encoding = "jsonschema";
-        meta_schema.data = foxglove_adapters::kFrameMetaSchema;
-        OutputChannel meta("/camera/frame_meta", "json", meta_schema, false, nullptr, recorder_);
+        const bool legacy_json = meta_encoding == MetaEncoding::LEGACY_JSON;
+        OutputChannel meta("/camera/frame_meta", legacy_json ? "json" : "protobuf",
+                           legacy_json ? VizSchema::jsonschema("auto_battlebot.FrameMeta", "{}")
+                                       : proto_schema<msg::FrameMeta>(),
+                           false, nullptr, recorder_);
 
         VideoEncoder encoder;
         VideoEncoderOptions options;
@@ -113,7 +122,11 @@ class RecordingWithEmbeddedAndFileCalibration {
             FrameIdentity identity;
             identity.image_stamp_ns = stamp_ns;
             identity.video_frame_index = i;
-            meta.log(foxglove_adapters::to_frame_meta_json(identity), stamp_ns);
+            if (legacy_json) {
+                meta.log(legacy_frame_meta_json(identity), stamp_ns);
+            } else {
+                meta.log_proto(foxglove_adapters::to_frame_meta(identity), stamp_ns);
+            }
             submit_waiting_for_encoder(encoder, i, stamp_ns + video_log_offset_ns);
         }
         encoder.stop();
@@ -330,10 +343,13 @@ TEST(CameraCalibrationTest, ParseNamesTheSourceOfAMissingField) {
         ConfigValidationError);
 }
 
-TEST(VideoPlaybackCameraJoinTest, ImageStampJoinsFrameMetaOnOrdinalNotLogTime) {
+class VideoPlaybackCameraJoinTest
+    : public ::testing::TestWithParam<RecordingWithEmbeddedAndFileCalibration::MetaEncoding> {};
+
+TEST_P(VideoPlaybackCameraJoinTest, ImageStampJoinsFrameMetaOnOrdinalNotLogTime) {
     if (kNvidiaCodecCrashesUnderThisBuild) GTEST_SKIP() << kNvidiaCodecTsanSkipReason;
     constexpr uint64_t kVideoLogOffsetNs = 5000000000ULL;
-    RecordingWithEmbeddedAndFileCalibration fixture(kVideoLogOffsetNs);
+    RecordingWithEmbeddedAndFileCalibration fixture(kVideoLogOffsetNs, GetParam());
     if (!fixture.started()) GTEST_SKIP() << "No H.264 encoder available to build the recording";
     VideoPlaybackCamera camera(make_config(fixture));
     ASSERT_TRUE(camera.initialize());
@@ -351,6 +367,11 @@ TEST(VideoPlaybackCameraJoinTest, ImageStampJoinsFrameMetaOnOrdinalNotLogTime) {
     }
     EXPECT_EQ(frames, 10);
 }
+
+INSTANTIATE_TEST_SUITE_P(
+    FrameMetaEncodings, VideoPlaybackCameraJoinTest,
+    ::testing::Values(RecordingWithEmbeddedAndFileCalibration::MetaEncoding::PROTOBUF,
+                      RecordingWithEmbeddedAndFileCalibration::MetaEncoding::LEGACY_JSON));
 
 TEST_F(VideoPlaybackCameraTest, PacingReturnsEachFrameOnTheRecordedScheduleNotAPeriodAfterTheWork) {
     constexpr int kPlayed = 15;

@@ -1,0 +1,11 @@
+syntax = "proto3";
+
+package auto_battlebot.msg;
+
+// /camera/frame_meta, one per captured frame.
+message FrameMeta {
+  // Raw camera image stamp, ns.
+  uint64 image_stamp_ns = 1;
+  // Frame index within the /camera/video stream; -1 when video recording is off.
+  sint64 video_frame_index = 2;
+}

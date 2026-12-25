@@ -8,6 +8,7 @@ import pytest
 
 from auto_battlebot.kinematic_sim.config.kinematic import KinematicSimConfig
 from auto_battlebot.kinematic_sim.viewer import Viewer
+from auto_battlebot.msg.sim import sim_pb2
 
 
 def test_construct_and_compose_open_no_window(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -74,12 +75,7 @@ def test_sim_time_advances_by_dt_per_tick_whatever_the_render_cost(
     cfg = KinematicSimConfig()
     cfg.sim.max_ticks = 4
     server = kinematic_sim_server.KinematicServer(cfg)
-    monkeypatch.setattr(kinematic_sim_server, "recv_all", lambda *_a: b"")
-    monkeypatch.setattr(
-        kinematic_sim_server,
-        "unpack_request",
-        lambda _data: SimpleNamespace(linear_x=0.0, angular_z=0.0),
-    )
+    monkeypatch.setattr(kinematic_sim_server, "recv_request", lambda _conn: sim_pb2.StepRequest())
     monkeypatch.setattr(server, "_send_frame", lambda *_a: None)
     server._viewer = SimpleNamespace(render=lambda *_a: time.sleep(render_delay_s))
     server._run_client(object(), None)

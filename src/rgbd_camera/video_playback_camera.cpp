@@ -7,10 +7,12 @@
 #include <filesystem>
 #include <fstream>
 #include <mcap/reader.hpp>
+#include <string_view>
 #include <thread>
 
 #include "config/config_parser.hpp"
 #include "directories.hpp"
+#include "foxglove_adapters/camera_info.hpp"
 
 namespace auto_battlebot {
 struct VideoPlaybackCamera::ReaderState {
@@ -73,32 +75,6 @@ bool compressed_video_payload(const std::byte *message, size_t len, const std::b
         }
     }
     return false;
-}
-
-bool frame_meta_number(std::string_view json, std::string_view key, int64_t &out) {
-    const size_t start = json.find(key);
-    if (start == std::string_view::npos) {
-        return false;
-    }
-    size_t i = start + key.size();
-    if (i < json.size() && json[i] == '"') {
-        ++i;
-    }
-    bool negative = false;
-    if (i < json.size() && json[i] == '-') {
-        negative = true;
-        ++i;
-    }
-    int64_t value = 0;
-    size_t digits = 0;
-    for (; i < json.size() && json[i] >= '0' && json[i] <= '9'; ++i, ++digits) {
-        value = value * 10 + (json[i] - '0');
-    }
-    if (digits == 0) {
-        return false;
-    }
-    out = negative ? -value : value;
-    return true;
 }
 
 std::filesystem::path resolve(const std::string &value) {
@@ -188,13 +164,12 @@ bool VideoPlaybackCamera::scan_file() {
     };
     for (const auto &message : state_->reader.readMessages(nullptr, index_options)) {
         if (message.channel->topic == kFrameMetaTopic) {
-            const std::string_view json(reinterpret_cast<const char *>(message.message.data),
-                                        message.message.dataSize);
-            int64_t ordinal = -1;
-            int64_t stamp = 0;
-            if (frame_meta_number(json, "\"video_frame_index\":", ordinal) && ordinal >= 0 &&
-                frame_meta_number(json, "\"image_stamp_ns\":", stamp)) {
-                image_stamp_by_ordinal_[ordinal] = static_cast<uint64_t>(stamp);
+            const auto meta = foxglove_adapters::decode_frame_meta(
+                message.channel->messageEncoding,
+                std::string_view(reinterpret_cast<const char *>(message.message.data),
+                                 message.message.dataSize));
+            if (meta && meta->video_frame_index() >= 0) {
+                image_stamp_by_ordinal_[meta->video_frame_index()] = meta->image_stamp_ns();
             }
             continue;
         }
