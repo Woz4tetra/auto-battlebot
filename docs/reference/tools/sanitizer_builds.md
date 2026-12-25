@@ -24,6 +24,8 @@ CI runs the same builds through `scripts/verify`: the `gtest-asan` group on both
 | `TSAN_OPTIONS=suppressions=tsan.supp` | OpenCV is not instrumented, so TSan cannot see its thread pool's synchronisation. Every report from `cv::ThreadPool` and `cv::aruco::ArucoDetector` is a false positive of that kind |
 | `thread:test_zed_device_seams.cpp` in `tsan.supp` | `ZedDevice::open` leaks a wedged open thread by design so shutdown does not block. The `ZedDeviceOpenTimeoutTest` cases in that file check exactly that, so TSan's thread-leak report there is the behaviour under test |
 
+`tests/keep_nvrtc_loaded_under_asan.cpp` makes `dlclose` skip CUDA's `libnvrtc.so` in the ASan test binary. The ZED SDK loads and unloads that library, which has libstdc++ linked in and leaves its 72704 byte exception pool allocated. LeakSanitizer cannot name an unloaded module, so no `lsan.supp` entry matches that leak. With the library still loaded, the pool is reachable and is not a leak.
+
 Your own `ASAN_OPTIONS` and `TSAN_OPTIONS` are appended to these.
 
 ## Tests skipped under TSan
