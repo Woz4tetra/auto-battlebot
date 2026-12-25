@@ -20,10 +20,9 @@ from auto_battlebot.kinematic_sim.config.kinematic import (
 from auto_battlebot.kinematic_sim.kinematic_sim_server import KinematicServer
 from auto_battlebot.kinematic_sim.plants.base import Pose
 from auto_battlebot.kinematic_sim.protocol import (
-    REQUEST_SIZE,
+    accept_handshake,
     configure_socket,
-    recv_all,
-    unpack_request,
+    recv_request,
 )
 from auto_battlebot.rl.envs.warp_nav import HOUSE_RADIUS_M, Scenario
 from auto_battlebot.rl.lockstep_world import LockstepWorld
@@ -84,9 +83,9 @@ class RlEvalServer(KinematicServer):
         self._sim_time = 0.0
         ticks = 0
         try:
+            accept_handshake(conn)
             while not world.done:
-                data = recv_all(conn, REQUEST_SIZE)
-                request = unpack_request(data)
+                request = recv_request(conn)
                 cmd = saturate(
                     torch.tensor([[request.linear_x, request.angular_z]], dtype=torch.float64)
                 )[0]

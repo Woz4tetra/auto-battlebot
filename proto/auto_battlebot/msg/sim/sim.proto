@@ -1,0 +1,52 @@
+syntax = "proto3";
+
+package auto_battlebot.msg.sim;
+
+// Client to server, one per tick.
+message StepRequest {
+  // Normalized stick commands, [-1, 1].
+  double linear_x = 1;
+  double linear_y = 2;
+  double angular_z = 3;
+}
+
+message Pose2D {
+  double x = 1;
+  double y = 2;
+  double yaw = 3;
+}
+
+// What perception delivered for one ground-truth slot, from the sensing model.
+message MeasuredPose {
+  bool measured = 1;
+  Pose2D pose = 2;
+}
+
+message Measurement {
+  bool delivered = 1;
+  // Sim seconds.
+  double capture_time = 2;
+  // One per ground-truth slot, same order.
+  repeated MeasuredPose poses = 3;
+}
+
+// Server to client, one per tick.
+message StepResponse {
+  uint32 width = 1;
+  uint32 height = 2;
+  // 4x4 field-to-camera transform, row major, 16 values.
+  repeated double tf_matrix = 3;
+  double fx = 4;
+  double fy = 5;
+  double cx = 6;
+  double cy = 7;
+  // The sim's logical time, s; the sim owns the only dt.
+  double sim_time = 8;
+  // width * height * 3 bytes, rgb8, row major.
+  bytes rgb = 9;
+  // width * height little-endian float32 values, m, row major.
+  bytes depth = 10;
+  // Our robot first, then opponents in config order.
+  repeated Pose2D ground_truth = 11;
+  Measurement measurement = 12;
+}

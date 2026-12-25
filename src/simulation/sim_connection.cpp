@@ -1,16 +1,21 @@
 #include "simulation/sim_connection.hpp"
 
 #include <arpa/inet.h>
+#include <google/protobuf/message_lite.h>
 #include <netinet/tcp.h>
 #include <spdlog/spdlog.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <csignal>
 #include <cstring>
+#include <string_view>
 #include <thread>
+
+#include "auto_battlebot/msg/sim/sim.pb.h"
 
 namespace {
 std::atomic<bool> g_interrupted{false};
@@ -20,21 +25,26 @@ void interrupt_handler(int) { g_interrupted.store(true, std::memory_order_relaxe
 
 namespace auto_battlebot {
 
-#pragma pack(push, 1)
-struct SimRequest {
-    double linear_x;
-    double linear_y;
-    double angular_z;
-};
+namespace {
+constexpr uint32_t kMaxMessageBytes = 64u * 1024u * 1024u;
+constexpr int kTransformValues = 16;
 
-struct SimResponseHeader {
-    uint32_t width;
-    uint32_t height;
-    double tf_matrix[16];
-    double fx, fy, cx, cy;
-    double sim_time_s;
-};
-#pragma pack(pop)
+Pose2D pose_from_msg(const msg::sim::Pose2D& pose) { return {pose.x(), pose.y(), pose.yaw()}; }
+
+std::string response_shape_error(const msg::sim::StepResponse& response) {
+    const size_t pixels = static_cast<size_t>(response.width()) * response.height();
+    if (pixels == 0) return "empty image";
+    if (response.rgb().size() != pixels * 3) return "rgb size does not match width and height";
+    if (response.depth().size() != pixels * sizeof(float)) {
+        return "depth size does not match width and height";
+    }
+    if (response.tf_matrix_size() != kTransformValues) return "tf_matrix is not 16 values";
+    if (response.measurement().poses_size() != response.ground_truth_size()) {
+        return "measurement and ground truth counts differ";
+    }
+    return "";
+}
+}  // namespace
 
 std::shared_ptr<SimConnection> SimConnection::instance_;
 
@@ -118,7 +128,21 @@ bool SimConnection::connect() {
         }
         return false;
     }
-    return true;
+    return handshake();
+}
+
+bool SimConnection::handshake() {
+    std::array<char, kPreamble.size()> reply{};
+    if (send_all(kPreamble.data(), kPreamble.size()) && recv_all(reply.data(), reply.size()) &&
+        std::string_view(reply.data(), reply.size()) == kPreamble) {
+        return true;
+    }
+    spdlog::error(
+        "SimConnection: sim protocol mismatch: the server at {}:{} does not speak '{}'. Run the "
+        "server and this binary from the same checkout.",
+        host_, port_, kPreamble.data());
+    disconnect();
+    return false;
 }
 
 void SimConnection::disconnect() {
@@ -135,92 +159,56 @@ void SimConnection::set_command(StickCommand cmd) { pending_command_ = cmd; }
 bool SimConnection::step_and_receive(CameraData& data) {
     if (!is_connected()) return false;
 
-    SimRequest req{};
-    req.linear_x = pending_command_.forward;
-    req.linear_y = pending_command_.lateral;
-    req.angular_z = pending_command_.yaw;
-    if (!send_all(&req, sizeof(req))) {
+    msg::sim::StepRequest request;
+    request.set_linear_x(pending_command_.forward);
+    request.set_linear_y(pending_command_.lateral);
+    request.set_angular_z(pending_command_.yaw);
+    if (!send_message(request)) {
         spdlog::error("SimConnection: failed to send command");
         disconnect();
         return false;
     }
 
-    SimResponseHeader hdr{};
-    if (!recv_all(&hdr, sizeof(hdr))) {
-        spdlog::error("SimConnection: failed to receive header");
+    msg::sim::StepResponse response;
+    if (!recv_message(response)) {
+        spdlog::error("SimConnection: failed to receive step response");
+        disconnect();
+        return false;
+    }
+    if (const std::string error = response_shape_error(response); !error.empty()) {
+        spdlog::error("SimConnection: bad step response: {}", error);
         disconnect();
         return false;
     }
 
-    int w = static_cast<int>(hdr.width);
-    int h = static_cast<int>(hdr.height);
-
+    const int w = static_cast<int>(response.width());
+    const int h = static_cast<int>(response.height());
     cv::Mat rgb(h, w, CV_8UC3);
-    if (!recv_all(rgb.data, static_cast<size_t>(w * h * 3))) {
-        spdlog::error("SimConnection: failed to receive rgb");
-        disconnect();
-        return false;
-    }
-
+    std::memcpy(rgb.data, response.rgb().data(), response.rgb().size());
     cv::Mat depth(h, w, CV_32FC1);
-    if (!recv_all(depth.data, static_cast<size_t>(w * h) * sizeof(float))) {
-        spdlog::error("SimConnection: failed to receive depth");
-        disconnect();
-        return false;
+    std::memcpy(depth.data, response.depth().data(), response.depth().size());
+
+    last_gt_poses_.clear();
+    for (const auto& pose : response.ground_truth()) {
+        last_gt_poses_.push_back(pose_from_msg(pose));
+    }
+    if (!last_gt_poses_.empty()) {
+        data.ground_truth =
+            SimGroundTruth{last_gt_poses_.front(),
+                           std::vector<Pose2D>(last_gt_poses_.begin() + 1, last_gt_poses_.end())};
     }
 
-    uint32_t gt_count = 0;
-    if (!recv_all(&gt_count, sizeof(gt_count))) {
-        spdlog::error("SimConnection: failed to receive ground truth count");
-        disconnect();
-        return false;
-    }
-
-    std::vector<Pose2D> gt_poses(gt_count);
-    for (uint32_t i = 0; i < gt_count; ++i) {
-        struct {
-            double x, y, yaw;
-        } gt{};
-        if (!recv_all(&gt, sizeof(gt))) {
-            spdlog::error("SimConnection: failed to receive ground truth pose {}", i);
-            disconnect();
-            return false;
-        }
-        gt_poses[i] = Pose2D{gt.x, gt.y, gt.yaw};
-    }
-    if (!gt_poses.empty()) {
-        data.ground_truth = SimGroundTruth{
-            gt_poses.front(), std::vector<Pose2D>(gt_poses.begin() + 1, gt_poses.end())};
-    }
-    last_gt_poses_ = std::move(gt_poses);
-
-    struct {
-        double delivered, capture_time;
-    } meas_header{};
-    if (!recv_all(&meas_header, sizeof(meas_header))) {
-        spdlog::error("SimConnection: failed to receive measurement header");
-        disconnect();
-        return false;
-    }
     SimMeasurementFrame& measurements = data.sim_measurements;
-    measurements.delivered = meas_header.delivered != 0.0;
-    measurements.capture_stamp = meas_header.capture_time;
-    measurements.robots.resize(gt_count);
-    for (uint32_t i = 0; i < gt_count; ++i) {
-        struct {
-            double measured, x, y, yaw;
-        } meas{};
-        if (!recv_all(&meas, sizeof(meas))) {
-            spdlog::error("SimConnection: failed to receive measurement {}", i);
-            disconnect();
-            return false;
-        }
-        measurements.robots[i] =
-            SimRobotMeasurement{meas.measured != 0.0, Pose2D{meas.x, meas.y, meas.yaw}};
+    measurements.delivered = response.measurement().delivered();
+    measurements.capture_stamp = response.measurement().capture_time();
+    measurements.robots.clear();
+    for (const auto& measured : response.measurement().poses()) {
+        measurements.robots.push_back(
+            SimRobotMeasurement{measured.measured(), pose_from_msg(measured.pose())});
     }
     last_measurements_ = measurements;
 
-    Header sim_time_stamp{hdr.sim_time_s, FrameId::CAMERA};
+    const Header sim_time_stamp{response.sim_time(), FrameId::CAMERA};
 
     data.rgb.header = sim_time_stamp;
     data.rgb.image = require_rgb_layout(rgb);
@@ -231,21 +219,42 @@ bool SimConnection::step_and_receive(CameraData& data) {
     data.camera_info.header = sim_time_stamp;
     data.camera_info.width = w;
     data.camera_info.height = h;
-    data.camera_info.intrinsics =
-        cv::Mat(cv::Matx33d(hdr.fx, 0, hdr.cx, 0, hdr.fy, hdr.cy, 0, 0, 1));
+    data.camera_info.intrinsics = cv::Mat(
+        cv::Matx33d(response.fx(), 0, response.cx(), 0, response.fy(), response.cy(), 0, 0, 1));
     data.camera_info.distortion = cv::Mat::zeros(1, 5, CV_64F);
 
     Eigen::Matrix4d tf;
     for (int r = 0; r < 4; ++r)
-        for (int c = 0; c < 4; ++c) tf(r, c) = hdr.tf_matrix[r * 4 + c];
+        for (int c = 0; c < 4; ++c) tf(r, c) = response.tf_matrix(r * 4 + c);
 
-    data.tf_visodom_from_camera.header = {hdr.sim_time_s, FrameId::VISUAL_ODOMETRY};
+    data.tf_visodom_from_camera.header = {response.sim_time(), FrameId::VISUAL_ODOMETRY};
     data.tf_visodom_from_camera.child_frame_id = FrameId::CAMERA;
     data.tf_visodom_from_camera.transform.tf = tf;
     last_camera_from_field_ = tf;
     data.pose_tracking_ready = true;
 
     return true;
+}
+
+bool SimConnection::send_message(const google::protobuf::MessageLite& message) {
+    const std::string payload = message.SerializeAsString();
+    const auto length = static_cast<uint32_t>(payload.size());
+    std::string framed(sizeof(length), '\0');
+    std::memcpy(framed.data(), &length, sizeof(length));
+    framed += payload;
+    return send_all(framed.data(), framed.size());
+}
+
+bool SimConnection::recv_message(google::protobuf::MessageLite& message) {
+    uint32_t length = 0;
+    if (!recv_all(&length, sizeof(length))) return false;
+    if (length > kMaxMessageBytes) {
+        spdlog::error("SimConnection: message length {} is over {} bytes", length,
+                      kMaxMessageBytes);
+        return false;
+    }
+    receive_buffer_.resize(length);
+    return recv_all(receive_buffer_.data(), length) && message.ParseFromString(receive_buffer_);
 }
 
 bool SimConnection::send_all(const void* buf, size_t len) {
