@@ -1,0 +1,11 @@
+auto_battlebot.msg.link.Imu.imu_calib_sys int_size:IS_8
+auto_battlebot.msg.link.Imu.imu_calib_gyro int_size:IS_8
+auto_battlebot.msg.link.Imu.imu_calib_accel int_size:IS_8
+auto_battlebot.msg.link.Imu.imu_calib_mag int_size:IS_8
+auto_battlebot.msg.link.MotorGuard.guard_state int_size:IS_8
+auto_battlebot.msg.link.MotorGuard.guard_sensors int_size:IS_8
+auto_battlebot.msg.link.MotorGuard.stall_flags int_size:IS_8
+auto_battlebot.msg.link.MotorGuard.erpm_crc_errors int_size:IS_16
+auto_battlebot.msg.link.EspNowStatus.espnow_channel int_size:IS_8
+auto_battlebot.msg.link.EspNowStatus.espnow_lq int_size:IS_8
+auto_battlebot.msg.link.Telemetry.flip_switch int_size:IS_8

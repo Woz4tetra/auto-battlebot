@@ -6,7 +6,7 @@
 
 namespace auto_battlebot {
 
-TEST(FoxgloveDiagnosticsBackendTest, ModuleJsonKeepsTypesAndKeysBySubsection) {
+TEST(FoxgloveDiagnosticsBackendTest, MessageKeepsTypesAndKeysBySubsection) {
     DiagnosticStatusSnapshot top;
     top.name = "runner";
     top.subsection = "";
@@ -22,12 +22,24 @@ TEST(FoxgloveDiagnosticsBackendTest, ModuleJsonKeepsTypesAndKeysBySubsection) {
     tick.ms_since_last_logged = 40.5;
     tick.is_repeat_of_earlier_message = true;
 
-    const auto json = diagnostics_module_json("runner", {&top, &tick});
-    EXPECT_EQ(json,
-              "{\"runner\":{\"level\":0,\"message\":\"\",\"age_ms\":0,\"held\":false,"
-              "\"values\":{\"count\":3,\"mode\":\"auto\",\"rate\":59.7}},"
-              "\"tick\":{\"level\":1,\"message\":\"slow \\\"tick\\\"\",\"age_ms\":40.5,"
-              "\"held\":true,\"values\":{\"elapsed_ms\":12.5,\"nan_value\":null}}}");
+    msg::Diagnostics message;
+    to_diagnostics_msg("runner", {&top, &tick}, message);
+
+    ASSERT_EQ(message.sections_size(), 2);
+    const auto &runner = message.sections().at("runner");
+    EXPECT_EQ(runner.level(), msg::DIAGNOSTIC_LEVEL_OK);
+    EXPECT_FALSE(runner.held());
+    EXPECT_DOUBLE_EQ(runner.values().at("rate").number(), 59.7);
+    EXPECT_EQ(runner.values().at("count").kind_case(), msg::DiagnosticValue::kInteger);
+    EXPECT_EQ(runner.values().at("count").integer(), 3);
+    EXPECT_EQ(runner.values().at("mode").text(), "auto");
+
+    const auto &held = message.sections().at("tick");
+    EXPECT_EQ(held.level(), msg::DIAGNOSTIC_LEVEL_WARN);
+    EXPECT_EQ(held.message(), "slow \"tick\"");
+    EXPECT_DOUBLE_EQ(held.age_ms(), 40.5);
+    EXPECT_TRUE(held.held());
+    EXPECT_TRUE(std::isnan(held.values().at("nan_value").number()));
 }
 
 TEST(FoxgloveDiagnosticsBackendTest, NoSinksIsANoop) {

@@ -258,7 +258,7 @@ The sysid monitor's page: one static HTML file and a websocket of JSON snapshots
 
 Robot telemetry for the sysid monitor: the frame schema, the plant inputs, the robot clock.
 
-`/robot/espnow_telemetry` is the source. The column list is read from the JSON schema the recorder writes (`mcap_write.ESPNOW_TELEMETRY_JSON_SCHEMA`). Integers load as nullable `Int64` (`telemetry_seq` is `<NA>` in older recordings), numbers as float with NaN for null, booleans as bool.
+`/robot/espnow_telemetry` is the source. `recording/robot_telemetry.py` takes the column list from the `RobotTelemetry` protobuf descriptor, flattened to leaf field names, and decodes protobuf and older JSON recordings to the same columns. Integers load as nullable `Int64` (`telemetry_seq` is `<NA>` in older recordings), numbers as float with NaN for null, booleans as bool.
 
 Without ESP-NOW telemetry the source is `/robot/esp32_diagnostics`, which only recordings before 2026-11-20 carry: the robot's telemetry ring polled over WiFi (older recordings: its event stream). `from_diagnostics` renames its `seq` to `telemetry_seq`; the columns it lacks (`espnow_active`, `autonomy_enabled`) read as False. Its `backfill` rows waited in the ring, so the live clock skips them.
 

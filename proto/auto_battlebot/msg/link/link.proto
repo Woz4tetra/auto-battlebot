@@ -1,0 +1,137 @@
+syntax = "proto3";
+package auto_battlebot.msg.link;
+
+// Type 0x21, Jetson to robot through the dongle. The dongle repeats the last one every 4 ms.
+message Command {
+  // Higher is new, equal is a dongle repeat, lower is dropped unless 500 ms of silence passed.
+  fixed32 seq = 1;
+  // Host monotonic send time, us, echoed in Telemetry.jetson_tx_us.
+  fixed32 jetson_tx_us = 2;
+  // Normalized [-1, 1]: linear/angular or left/right depending on the drive processor.
+  float channel_a = 3; // ch0
+  float channel_b = 4; // ch1
+}
+
+// BNO055 readings. Every field number is below 16, so each tag is one byte.
+message Imu {
+  // Fused gravity vector.
+  float accel_x = 1;
+  float accel_y = 2;
+  float accel_z = 3;
+  // Euler angles, degrees.
+  float orientation_x = 4;
+  float orientation_y = 5;
+  float orientation_z = 6;
+  // Fused acceleration with gravity removed, m/s^2, chip frame.
+  float linear_accel_x = 7;
+  float linear_accel_y = 8;
+  float linear_accel_z = 9;
+  // Gyro rate about the chip axis, deg/s, right-handed.
+  float gyro_x = 10;
+  float gyro_y = 11;
+  // CALIB_STAT, 0 uncalibrated to 3 fully calibrated. Split from the packed byte.
+  // IMUPLUS mode reaches sys 3 without the magnetometer, and mag stays 0.
+  uint32 imu_calib_sys = 12;
+  uint32 imu_calib_gyro = 13;
+  uint32 imu_calib_accel = 14;
+  uint32 imu_calib_mag = 15;
+}
+
+// Motor stall guard (lib/motor_guard).
+message MotorGuard {
+  // Winding temperature rise above ambient from the thermal model, C.
+  float motor_rise_left = 1;
+  float motor_rise_right = 2;
+  // Motor shaft speed, rad/s, signed.
+  float motor_speed_left = 3;
+  float motor_speed_right = 4;
+  // Estimated winding current, A.
+  float motor_amps_left = 5;
+  float motor_amps_right = 6;
+  // Command scale; 1 passes commands through, below 1 is limiting.
+  float guard_scale = 7;
+  // Shunt correction gain on the model current.
+  float guard_gain = 8;
+  // motor_guard::State: 0 OFF, 1 NOMINAL, 2 HOT, 3 LIMITING, 4 TRIPPED.
+  uint32 guard_state = 9;
+  // motor_guard::Sensors: 0 FUSED, 1 SHUNT_ONLY, 2 ERPM_ONLY, 3 NONE.
+  uint32 guard_sensors = 10;
+  // Bit 0 left motor stalled, bit 1 right.
+  uint32 stall_flags = 11;
+  // eRPM telemetry CRC errors, both ESCs summed since boot.
+  uint32 erpm_crc_errors = 12;
+}
+
+// The robot's view of the ESP-NOW link.
+message EspNowStatus {
+  // ESP-NOW supplied this tick's drive command.
+  bool espnow_active = 1;
+  // Channel the robot listens on; 0 while sweeping.
+  uint32 espnow_channel = 2;
+  // Since the robot last accepted a command frame; absent before the first.
+  optional uint32 espnow_age_ms = 3;
+  // Last accepted Command.seq, and its jetson_tx_us echoed for round-trip measurement.
+  fixed32 espnow_seq = 4;
+  fixed32 jetson_tx_us = 5;
+  // Telemetry send ACK success, percent over the last 32 frames.
+  uint32 espnow_lq = 6;
+}
+
+// Type 0x22, robot to Jetson at 100 Hz over ESP-NOW.
+// Leaf field names are unique across this message and its sub-messages.
+message Telemetry {
+  // Robot clock, ms.
+  fixed32 timestamp_ms = 1;
+  uint32 loop_us = 2;
+  // Arbitrated drive command, after the flip, percent.
+  float a_percent = 3;
+  float b_percent = 4;
+  // Motor commands after PID and mixer, percent.
+  float left_cmd = 5;
+  float right_cmd = 6;
+  // deg/s clockwise.
+  float yaw_rate = 7;
+  // deg/s clockwise; absent when the yaw loop is not running.
+  optional float yaw_rate_cmd = 8;
+  // +1 per frame sent; a gap means dropped frames.
+  uint32 telemetry_seq = 9;
+  float pid_setpoint = 10;
+  float pid_output = 11;
+  // Pack voltage, V, and current, A, positive discharging; absent without the INA228.
+  optional float vbat = 12;
+  optional float ibat = 13;
+  Imu imu = 14;
+  MotorGuard guard = 15;
+  EspNowStatus espnow = 16;
+  bool armed = 17;
+  bool radio_connected = 18;
+  // ch5 (SA) as the robot saw it; gates espnow_active.
+  bool autonomy_enabled = 19;
+  bool button_state = 20;
+  sint32 flip_switch = 21;
+  bool is_upside_down = 22;
+}
+
+enum TunableId {
+  TUNABLE_ID_UNSPECIFIED = 0; // rejected by the robot
+  TUNABLE_ID_LEFT_ESC_DEADZONE = 1;
+  TUNABLE_ID_RIGHT_ESC_DEADZONE = 2;
+}
+
+// Type 0x23, Jetson to robot.
+message TunableSet {
+  TunableId id = 1;
+  float value = 2;
+}
+
+// Type 0x24, dongle to Jetson every 100 ms, serial only.
+message LinkStats {
+  uint32 sent = 1;
+  uint32 acked = 2;
+  uint32 failed = 3;
+  // esp_now_send to send callback for the newest unicast frame, us.
+  uint32 last_rtt_us = 4;
+  uint32 channel = 5;
+  // False while the dongle broadcasts, true once it has learned the robot MAC.
+  bool robot_known = 6;
+}

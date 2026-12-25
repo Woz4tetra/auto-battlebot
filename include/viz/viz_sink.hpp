@@ -26,8 +26,8 @@ struct VizSinkTiming {
 
 class VizSink {
    public:
-    using ClientMessageHandler =
-        std::function<void(const std::string& topic, const std::byte* data, size_t len)>;
+    using ClientMessageHandler = std::function<void(
+        const std::string& topic, const std::string& encoding, const std::byte* data, size_t len)>;
 
     explicit VizSink(std::string socket_path = viz::default_socket_path(),
                      VizSinkTiming timing = {});

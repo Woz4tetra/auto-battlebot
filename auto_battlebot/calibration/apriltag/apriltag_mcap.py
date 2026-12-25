@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-import json
 import math
 from pathlib import Path
-from typing import Iterator
+from typing import Iterator, NamedTuple, Sequence
 
 import cv2
 import foxglove.messages as fg
 import numpy as np
+from google.protobuf import json_format
 
-from auto_battlebot.json_types import JsonObject
+from auto_battlebot.msg.calibration import calibration_pb2
 from auto_battlebot.recording import mcap_io, mcap_write
 
 TOPIC_METADATA = "/calibration/metadata"
@@ -22,58 +22,10 @@ TOPIC_COMMAND = "/drive/command"
 
 JPEG_QUALITY = 95
 
-METADATA_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "t": {"type": "number", "description": "CLOCK_MONOTONIC seconds at recording start"},
-        "camera_matrix": {
-            "type": "array",
-            "items": {"type": "number"},
-            "description": "3x3 K, row-major (9 values)",
-        },
-        "dist_coeffs": {"type": "array", "items": {"type": "number"}},
-        "image_width": {"type": "integer"},
-        "image_height": {"type": "integer"},
-        "tag_size": {"type": "number", "description": "robot tag edge length (m)"},
-        "tag_id": {"type": "integer"},
-        "yaw_offset_deg": {"type": "number"},
-        "floor": {"type": "object", "description": "floor grid board parameters for the lock"},
-        "image_format": {"type": "string", "description": "jpeg (lossy) or raw (lossless bgr8)"},
-        "clock": {"type": "string"},
-    },
+IMAGE_FORMATS: dict[str, calibration_pb2.ImageFormat] = {
+    "jpeg": calibration_pb2.IMAGE_FORMAT_JPEG,
+    "raw": calibration_pb2.IMAGE_FORMAT_RAW,
 }
-
-CHANNELS_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "sample_t": {
-            "type": "number",
-            "description": "CLOCK_MONOTONIC seconds the channel snapshot was decoded",
-        },
-        "channels": {
-            "type": "array",
-            "items": {"type": "integer"},
-            "description": "raw OpenTX channel values (~[-1024, 1024]); stick axes on low chans",
-        },
-    },
-}
-
-COMMAND_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "cmd_lin": {"type": "number", "description": "normalized linear command [-1, 1]"},
-        "cmd_ang": {"type": "number", "description": "normalized angular command [-1, 1]"},
-        "trainer_lin": {"type": "integer", "description": "trainer linear value sent [-500, 500]"},
-        "trainer_ang": {"type": "integer", "description": "trainer angular value sent [-500, 500]"},
-        "label": {"type": "string", "description": "excitation protocol phase label"},
-    },
-}
-
-METADATA_JSON_SCHEMA = ("apriltag_calibration_metadata", json.dumps(METADATA_SCHEMA))
-CHANNELS_JSON_SCHEMA = ("transmitter_channels", json.dumps(CHANNELS_SCHEMA))
-COMMAND_JSON_SCHEMA = ("drive_command", json.dumps(COMMAND_SCHEMA))
-
-IMAGE_FORMATS = ("jpeg", "raw")
 
 
 def _ns(t: float) -> int:
@@ -92,23 +44,34 @@ def _decode_image(data: bytes) -> np.ndarray:
     return mcap_io.decode_compressed_image(data).image
 
 
+def transmitter_channels(
+    sample_t: float, channels: Sequence[int]
+) -> calibration_pb2.TransmitterChannels:
+    return calibration_pb2.TransmitterChannels(
+        sample_t=float(sample_t), channels=[int(c) for c in channels]
+    )
+
+
 class CaptureWriter:
     """Writes the calibration metadata and the floor / camera image streams to an MCAP file."""
 
     def __init__(self, path: Path, image_format: str = "jpeg") -> None:
         if image_format not in IMAGE_FORMATS:
-            raise ValueError(f"image_format must be one of {IMAGE_FORMATS}, got {image_format!r}")
+            raise ValueError(
+                f"image_format must be one of {tuple(IMAGE_FORMATS)}, got {image_format!r}"
+            )
         self._image_format = image_format
         compression = (
             mcap_write.Compression.ZSTD if image_format == "jpeg" else mcap_write.Compression.NONE
         )
         self._writer = mcap_write.McapWriter(path, allow_overwrite=True, compression=compression)
-        self._meta: dict | None = None
+        self._meta: calibration_pb2.Metadata | None = None
         self._meta_written = False
 
-    def set_metadata(self, meta: dict) -> None:
+    def set_metadata(self, meta: calibration_pb2.Metadata) -> None:
         """Stash the metadata; image size is filled from the first frame."""
-        self._meta = dict(meta)
+        self._meta = calibration_pb2.Metadata()
+        self._meta.CopyFrom(meta)
 
     def _ensure_metadata(self, t: float, frame: np.ndarray) -> None:
         if self._meta_written:
@@ -116,14 +79,11 @@ class CaptureWriter:
         if self._meta is None:
             raise RuntimeError("set_metadata() must be called before recording frames")
         h, w = frame.shape[:2]
-        payload = {
-            **self._meta,
-            "t": t,
-            "image_width": int(w),
-            "image_height": int(h),
-            "image_format": self._image_format,
-        }
-        self._writer.log_json(TOPIC_METADATA, payload, _ns(t), schema=METADATA_JSON_SCHEMA)
+        self._meta.t = t
+        self._meta.image_width = int(w)
+        self._meta.image_height = int(h)
+        self._meta.image_format = IMAGE_FORMATS[self._image_format]
+        self._writer.log_proto(TOPIC_METADATA, self._meta, _ns(t))
         self._meta_written = True
 
     def _image_message(self, t: float, frame: np.ndarray) -> fg.RawImage | fg.CompressedImage:
@@ -146,8 +106,9 @@ class CaptureWriter:
 
     def write_channels(self, image_t: float, sample_t: float, channels: list[int]) -> None:
         """Record the driver's stick axes for one frame at image time `image_t`."""
-        payload: JsonObject = {"sample_t": sample_t, "channels": [int(c) for c in channels]}
-        self._writer.log_json(TOPIC_TRANSMITTER, payload, _ns(image_t), schema=CHANNELS_JSON_SCHEMA)
+        self._writer.log_proto(
+            TOPIC_TRANSMITTER, transmitter_channels(sample_t, channels), _ns(image_t)
+        )
 
     def write_command(
         self,
@@ -159,24 +120,53 @@ class CaptureWriter:
         label: str,
     ) -> None:
         """Record one scripted excitation command (--drive) at send time `t`."""
-        payload: JsonObject = {
-            "cmd_lin": float(cmd_lin),
-            "cmd_ang": float(cmd_ang),
-            "trainer_lin": int(trainer_lin),
-            "trainer_ang": int(trainer_ang),
-            "label": str(label),
-        }
-        self._writer.log_json(TOPIC_COMMAND, payload, _ns(t), schema=COMMAND_JSON_SCHEMA)
+        command = calibration_pb2.DriveCommand(
+            cmd_lin=float(cmd_lin),
+            cmd_ang=float(cmd_ang),
+            trainer_lin=int(trainer_lin),
+            trainer_ang=int(trainer_ang),
+            label=str(label),
+        )
+        self._writer.log_proto(TOPIC_COMMAND, command, _ns(t))
 
     def close(self) -> None:
         self._writer.close()
 
 
-def read_metadata(path: Path) -> dict:
-    """Return the calibration metadata dict from a recording."""
+def decode_metadata(data: bytes) -> calibration_pb2.Metadata:
+    """Decode a `/calibration/metadata` message from either encoding."""
+    if mcap_io.encoding_of(data) == mcap_io.ENCODING_PROTOBUF:
+        return calibration_pb2.Metadata.FromString(bytes(data))
+    payload = mcap_io.decode_json(data)
+    image_format = IMAGE_FORMATS[str(payload.pop("image_format", "jpeg"))]
+    metadata = calibration_pb2.Metadata(image_format=image_format)
+    return json_format.ParseDict(payload, metadata, ignore_unknown_fields=True)
+
+
+def decode_channels(data: bytes) -> calibration_pb2.TransmitterChannels:
+    """Decode a `/transmitter/channels` message from either encoding."""
+    if mcap_io.encoding_of(data) == mcap_io.ENCODING_PROTOBUF:
+        return calibration_pb2.TransmitterChannels.FromString(bytes(data))
+    return json_format.ParseDict(
+        mcap_io.decode_json(data),
+        calibration_pb2.TransmitterChannels(),
+        ignore_unknown_fields=True,
+    )
+
+
+def decode_command(data: bytes) -> calibration_pb2.DriveCommand:
+    """Decode a `/drive/command` message from either encoding."""
+    if mcap_io.encoding_of(data) == mcap_io.ENCODING_PROTOBUF:
+        return calibration_pb2.DriveCommand.FromString(bytes(data))
+    return json_format.ParseDict(
+        mcap_io.decode_json(data), calibration_pb2.DriveCommand(), ignore_unknown_fields=True
+    )
+
+
+def read_metadata(path: Path) -> calibration_pb2.Metadata:
+    """Return the calibration metadata from a recording."""
     for _topic, _log_time, data in mcap_io.iter_messages(path, [TOPIC_METADATA]):
-        metadata: dict = mcap_io.decode_json(data)
-        return metadata
+        return decode_metadata(data)
     raise SystemExit(f"{path}: no {TOPIC_METADATA} message; not an apriltag_track recording.")
 
 
@@ -191,23 +181,26 @@ def read_floor_frames(path: Path) -> list[np.ndarray]:
     return [frame for _t, frame in iter_images(path, TOPIC_FLOOR_IMAGE)]
 
 
-def read_channels(path: Path) -> dict[float, dict]:
+def read_channels(path: Path) -> dict[float, calibration_pb2.TransmitterChannels]:
     """Read the per-frame transmitter stick axes, keyed by their frame time."""
-    out: dict[float, dict] = {}
-    for _topic, log_time, data in mcap_io.iter_messages(path, [TOPIC_TRANSMITTER]):
-        out[log_time / 1e9] = mcap_io.decode_json(data)
-    return out
+    return {
+        log_time / 1e9: decode_channels(data)
+        for _topic, log_time, data in mcap_io.iter_messages(path, [TOPIC_TRANSMITTER])
+    }
 
 
-def read_commands(path: Path) -> list[dict]:
+class TimedCommand(NamedTuple):
+    t: float
+    command: calibration_pb2.DriveCommand
+
+
+def read_commands(path: Path) -> list[TimedCommand]:
     """Read the scripted excitation commands, sorted by send time."""
-    out: list[dict] = []
-    for _topic, log_time, data in mcap_io.iter_messages(path, [TOPIC_COMMAND]):
-        payload = mcap_io.decode_json(data)
-        payload["t"] = log_time / 1e9
-        out.append(payload)
-    out.sort(key=lambda r: r["t"])
-    return out
+    commands = [
+        TimedCommand(log_time / 1e9, decode_command(data))
+        for _topic, log_time, data in mcap_io.iter_messages(path, [TOPIC_COMMAND])
+    ]
+    return sorted(commands, key=lambda c: c.t)
 
 
 TOPIC_CAMERA_INFO = "/camera/camera_info"
@@ -435,8 +428,7 @@ class OverlayWriter:
 
     def write_channels(self, t: float, sample_t: float, channels: list[int]) -> None:
         """Copy one frame's transmitter stick axes into the overlay."""
-        payload: JsonObject = {"sample_t": sample_t, "channels": [int(c) for c in channels]}
-        self._writer.log_json(TOPIC_TRANSMITTER, payload, _ns(t), schema=CHANNELS_JSON_SCHEMA)
+        self._writer.log_proto(TOPIC_TRANSMITTER, transmitter_channels(sample_t, channels), _ns(t))
 
     def close(self) -> None:
         self._writer.close()
@@ -445,7 +437,7 @@ class OverlayWriter:
 def write_overlay(
     out_path: Path,
     src_path: Path,
-    metadata: dict,
+    metadata: calibration_pb2.Metadata,
     rows: list[dict],
     r_fc: np.ndarray,
     t_fc: np.ndarray,
@@ -454,10 +446,10 @@ def write_overlay(
     out_path.parent.mkdir(parents=True, exist_ok=True)
     writer = OverlayWriter(
         out_path,
-        metadata["camera_matrix"],
-        metadata["dist_coeffs"],
-        int(metadata["image_width"]),
-        int(metadata["image_height"]),
+        list(metadata.camera_matrix),
+        list(metadata.dist_coeffs),
+        metadata.image_width,
+        metadata.image_height,
     )
     if rows:
         writer.write_static_tf(rows[0]["t"], r_fc, t_fc)

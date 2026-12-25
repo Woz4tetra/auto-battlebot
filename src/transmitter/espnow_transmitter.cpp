@@ -1,14 +1,14 @@
 #include "transmitter/espnow_transmitter.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
-#include <cstdio>
 #include <cstring>
 #include <numbers>
 #include <vector>
 
 #include "diagnostics_logger/diagnostics_logger.hpp"
-#include "foxglove_adapters/json_schemas.hpp"
+#include "msg/proto_schema.hpp"
 
 namespace auto_battlebot {
 namespace {
@@ -17,115 +17,16 @@ constexpr auto kDongleSilence = 5 * kDongleLinkStatsPeriod;
 constexpr auto kHealthPeriod = std::chrono::seconds(1);
 constexpr const char *kTopic = "/robot/espnow_telemetry";
 
-void append_key(std::string &json, const char *key) {
-    if (json.size() > 1) json += ',';
-    json += '"';
-    json += key;
-    json += "\":";
-}
-
-void append_number(std::string &json, const char *key, double value) {
-    append_key(json, key);
-    if (!std::isfinite(value)) {
-        json += "null";
-        return;
-    }
-    char buffer[32];
-    std::snprintf(buffer, sizeof(buffer), "%.9g", value);
-    json += buffer;
-}
-
-void append_integer(std::string &json, const char *key, int64_t value) {
-    append_key(json, key);
-    json += std::to_string(value);
-}
-
-void append_bool(std::string &json, const char *key, bool value) {
-    append_key(json, key);
-    json += value ? "true" : "false";
-}
-
-void append_null(std::string &json, const char *key) {
-    append_key(json, key);
-    json += "null";
-}
-
+constexpr const char *kRetiredRobotProtocol =
+    "robot firmware uses the retired link protocol, reflash it";
+constexpr const char *kRetiredDongleProtocol =
+    "dongle firmware uses the retired link protocol, reflash it";
 }  // namespace
 
 uint32_t espnow_monotonic_us() {
     const auto now = std::chrono::steady_clock::now().time_since_epoch();
     return static_cast<uint32_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(now).count());
-}
-
-std::string to_espnow_telemetry_json(const espnow_protocol::TelemetryPayload &t,
-                                     uint64_t host_receive_ns,
-                                     std::optional<int64_t> round_trip_us) {
-    std::string json = "{";
-    append_integer(json, "host_receive_ns", static_cast<int64_t>(host_receive_ns));
-    append_integer(json, "timestamp_ms", t.timestamp_ms);
-    append_integer(json, "loop_us", t.loop_us);
-    append_number(json, "a_percent", t.a_percent);
-    append_number(json, "b_percent", t.b_percent);
-    append_number(json, "left_cmd", t.left_cmd);
-    append_number(json, "right_cmd", t.right_cmd);
-    append_number(json, "accel_x", t.accel_x);
-    append_number(json, "accel_y", t.accel_y);
-    append_number(json, "accel_z", t.accel_z);
-    append_number(json, "orientation_x", t.orientation_x);
-    append_number(json, "orientation_y", t.orientation_y);
-    append_number(json, "orientation_z", t.orientation_z);
-    append_number(json, "pid_setpoint", t.pid_setpoint);
-    append_number(json, "pid_output", t.pid_output);
-    append_number(json, "vbat", t.pack_volts);
-    append_number(json, "ibat", t.pack_amps_discharge);
-    append_number(json, "yaw_rate", t.yaw_rate_cw_dps);
-    append_number(json, "yaw_rate_cmd", t.yaw_rate_cmd_cw_dps);
-    append_number(json, "linear_accel_x", t.linear_accel_x_mps2);
-    append_number(json, "linear_accel_y", t.linear_accel_y_mps2);
-    append_number(json, "linear_accel_z", t.linear_accel_z_mps2);
-    append_number(json, "gyro_x", t.gyro_x_dps);
-    append_number(json, "gyro_y", t.gyro_y_dps);
-    append_integer(json, "imu_calib_sys", (t.imu_calib_stat >> 6) & 0x03);
-    append_integer(json, "imu_calib_gyro", (t.imu_calib_stat >> 4) & 0x03);
-    append_integer(json, "imu_calib_accel", (t.imu_calib_stat >> 2) & 0x03);
-    append_integer(json, "imu_calib_mag", t.imu_calib_stat & 0x03);
-    append_bool(json, "radio_connected", t.radio_connected != 0);
-    append_bool(json, "armed", t.armed != 0);
-    append_bool(json, "autonomy_enabled", t.autonomy_switch_sa != 0);
-    append_bool(json, "button_state", t.button_state != 0);
-    append_integer(json, "flip_switch", t.flip_switch);
-    append_bool(json, "is_upside_down", t.is_upside_down != 0);
-    append_bool(json, "espnow_active", t.espnow_driving != 0);
-    append_integer(json, "espnow_channel", t.espnow_channel);
-    if (t.espnow_age_ms == UINT32_MAX) {
-        append_null(json, "espnow_age_ms");
-    } else {
-        append_integer(json, "espnow_age_ms", t.espnow_age_ms);
-    }
-    append_integer(json, "espnow_seq", t.espnow_seq);
-    append_integer(json, "jetson_tx_us", t.jetson_tx_us);
-    append_integer(json, "espnow_lq", t.espnow_lq);
-    append_integer(json, "telemetry_seq", t.telemetry_seq);
-    append_number(json, "motor_rise_left", t.motor_rise_left_c);
-    append_number(json, "motor_rise_right", t.motor_rise_right_c);
-    append_number(json, "motor_speed_left", t.motor_speed_left_rad_s);
-    append_number(json, "motor_speed_right", t.motor_speed_right_rad_s);
-    append_number(json, "motor_amps_left", t.motor_amps_est_left);
-    append_number(json, "motor_amps_right", t.motor_amps_est_right);
-    append_number(json, "guard_scale", t.guard_scale);
-    append_number(json, "guard_gain", t.guard_shunt_gain);
-    append_integer(json, "guard_state", t.guard_state);
-    append_integer(json, "guard_sensors", t.guard_sensors);
-    append_integer(json, "stall_flags", t.stall_flags);
-    append_integer(json, "erpm_crc_errors", t.erpm_crc_errors);
-    if (round_trip_us) {
-        append_integer(json, "round_trip_us", *round_trip_us);
-    } else {
-        append_null(json, "round_trip_us");
-    }
-    json += '}';
-    return json;
 }
 
 EspNowTransmitter::EspNowTransmitter(const EspNowTransmitterConfiguration &config,
@@ -141,10 +42,8 @@ EspNowTransmitter::EspNowTransmitter(const EspNowTransmitterConfiguration &confi
                                           .reverse_angular = config.reverse_angular_channel,
                                       },
                                       logger_)),
-      telemetry_channel_(kTopic, "json",
-                         VizSchema::jsonschema(foxglove_adapters::kEspNowTelemetrySchemaName,
-                                               foxglove_adapters::kEspNowTelemetrySchema),
-                         false, std::move(sink), std::move(mcap_recorder)) {
+      telemetry_channel_(kTopic, "protobuf", proto_schema<msg::RobotTelemetry>(), false,
+                         std::move(sink), std::move(mcap_recorder)) {
     if (config_.max_motor_rpm_per_s && config_.max_motor_rpm > 0.0) {
         max_normalized_linear_rate_per_s_ = *config_.max_motor_rpm_per_s / config_.max_motor_rpm;
     }
@@ -179,17 +78,17 @@ TransmitterStatus EspNowTransmitter::get_status() const {
     const bool connected = dongle_.is_open();
     const bool fresh = connected && latest_telemetry_ &&
                        std::chrono::steady_clock::now() - latest_telemetry_time_ <= kTelemetryStale;
-    const bool receiving = fresh && latest_telemetry_->radio_connected != 0;
+    const bool receiving = fresh && latest_telemetry_->radio_connected();
     return {.connected = connected,
             .receiving_channels = receiving,
             .has_trainer_autonomy_switch = true,
-            .autonomy_switch_on = receiving && latest_telemetry_->autonomy_switch_sa != 0};
+            .autonomy_switch_on = receiving && latest_telemetry_->autonomy_enabled()};
 }
 
-DriveProcessorInterface::Channels espnow_telemetry_channels(
-    const espnow_protocol::TelemetryPayload &telemetry) {
-    const double a_percent = telemetry.is_upside_down ? -telemetry.a_percent : telemetry.a_percent;
-    return {.first_output = -a_percent / 100.0, .second_output = telemetry.b_percent / 100.0};
+DriveProcessorInterface::Channels espnow_telemetry_channels(const msg::link::Telemetry &telemetry) {
+    const double a_percent =
+        telemetry.is_upside_down() ? -telemetry.a_percent() : telemetry.a_percent();
+    return {.first_output = -a_percent / 100.0, .second_output = telemetry.b_percent() / 100.0};
 }
 
 int64_t espnow_round_trip_us(uint32_t now_us, uint32_t jetson_tx_us) {
@@ -203,14 +102,13 @@ void EspNowTransmitter::send(StickCommand command) {
     command.forward = limit_linear_acceleration(command.forward);
     last_sent_ = command;
     const auto channels = processor_->process(command);
-    const espnow_protocol::CommandPayload payload{
-        ++seq_,
-        espnow_monotonic_us(),
-        static_cast<float>(channels.first_output),
-        static_cast<float>(channels.second_output),
-    };
-    if (!write_frame(espnow_protocol::MSG_COMMAND, &payload, sizeof(payload))) {
-        logger_->warning("dongle_write_failed", {{"seq", static_cast<int>(payload.seq)}});
+    msg::link::Command payload;
+    payload.set_seq(++seq_);
+    payload.set_jetson_tx_us(espnow_monotonic_us());
+    payload.set_channel_a(static_cast<float>(channels.first_output));
+    payload.set_channel_b(static_cast<float>(channels.second_output));
+    if (!write_command(payload)) {
+        logger_->warning("dongle_write_failed", {{"seq", static_cast<int>(payload.seq())}});
         dongle_.close();
         next_reconnect_attempt_ = std::chrono::steady_clock::now();
         return;
@@ -257,19 +155,31 @@ void EspNowTransmitter::handle_frame(uint8_t type, const uint8_t *payload, uint8
     last_dongle_frame_time_ = std::chrono::steady_clock::now();
     switch (type) {
         case espnow_protocol::MSG_LINK_STATS: {
-            if (length != sizeof(espnow_protocol::LinkStatsPayload)) return;
-            espnow_protocol::LinkStatsPayload stats;
-            std::memcpy(&stats, payload, sizeof(stats));
+            msg::link::LinkStats stats;
+            if (!stats.ParseFromArray(payload, length)) {
+                ++undecodable_frames_;
+                return;
+            }
             link_stats_ = stats;
             break;
         }
         case espnow_protocol::MSG_TELEMETRY: {
-            if (length != sizeof(espnow_protocol::TelemetryPayload)) return;
-            espnow_protocol::TelemetryPayload telemetry;
-            std::memcpy(&telemetry, payload, sizeof(telemetry));
+            msg::link::Telemetry telemetry;
+            if (!telemetry.ParseFromArray(payload, length)) {
+                ++undecodable_frames_;
+                return;
+            }
             handle_telemetry(telemetry);
             break;
         }
+        case espnow_protocol::MSG_RETIRED_01:
+        case espnow_protocol::MSG_RETIRED_02:
+        case espnow_protocol::MSG_RETIRED_03:
+            ++retired_robot_frames_since_health_log_;
+            break;
+        case espnow_protocol::MSG_RETIRED_04:
+            ++retired_dongle_frames_since_health_log_;
+            break;
         case espnow_protocol::MSG_FIRMWARE_INFO: {
             if (length != sizeof(espnow_protocol::FirmwareInfoPayload)) return;
             espnow_protocol::FirmwareInfoPayload info;
@@ -287,11 +197,10 @@ FirmwareInfo decode_firmware_info(const espnow_protocol::FirmwareInfoPayload &in
             .build = std::string(info.build, strnlen(info.build, sizeof(info.build)))};
 }
 
-std::optional<double> espnow_yaw_rate_ccw_radps(
-    const espnow_protocol::TelemetryPayload &telemetry) {
-    if (!std::isfinite(telemetry.yaw_rate_cw_dps)) return std::nullopt;
-    const double cw_radps = telemetry.yaw_rate_cw_dps * std::numbers::pi / 180.0;
-    return telemetry.is_upside_down ? cw_radps : -cw_radps;
+std::optional<double> espnow_yaw_rate_ccw_radps(const msg::link::Telemetry &telemetry) {
+    if (!std::isfinite(telemetry.yaw_rate())) return std::nullopt;
+    const double cw_radps = telemetry.yaw_rate() * std::numbers::pi / 180.0;
+    return telemetry.is_upside_down() ? cw_radps : -cw_radps;
 }
 
 void EspNowTransmitter::handle_firmware_info(const espnow_protocol::FirmwareInfoPayload &info) {
@@ -324,32 +233,40 @@ TransmitterLinkReport EspNowTransmitter::link_report() const {
     const bool fresh = latest_telemetry_ &&
                        std::chrono::steady_clock::now() - latest_telemetry_time_ <= kTelemetryStale;
     if (fresh) {
-        if (latest_telemetry_->espnow_age_ms != UINT32_MAX) {
-            report.command_age_ms = static_cast<double>(latest_telemetry_->espnow_age_ms);
+        if (latest_telemetry_->espnow().has_espnow_age_ms()) {
+            report.command_age_ms =
+                static_cast<double>(latest_telemetry_->espnow().espnow_age_ms());
         }
-        if (std::isfinite(latest_telemetry_->guard_scale)) {
-            report.guard_scale = latest_telemetry_->guard_scale;
+        if (latest_telemetry_->has_guard()) {
+            const msg::link::MotorGuard &guard = latest_telemetry_->guard();
+            if (std::isfinite(guard.guard_scale())) report.guard_scale = guard.guard_scale();
+            report.guard_state = static_cast<int>(guard.guard_state());
         }
-        report.guard_state = latest_telemetry_->guard_state;
         report.imu_yaw_rate_ccw_radps = espnow_yaw_rate_ccw_radps(*latest_telemetry_);
     }
     return report;
 }
 
-void EspNowTransmitter::handle_telemetry(const espnow_protocol::TelemetryPayload &telemetry) {
+void EspNowTransmitter::handle_telemetry(const msg::link::Telemetry &telemetry) {
     telemetry_frames_++;
-    if (std::isfinite(telemetry.yaw_rate_cw_dps)) imu_samples_++;
+    if (std::isfinite(telemetry.yaw_rate())) imu_samples_++;
     latest_telemetry_ = telemetry;
     latest_telemetry_time_ = std::chrono::steady_clock::now();
     std::optional<int64_t> round_trip_us;
-    if (telemetry.espnow_age_ms != UINT32_MAX && telemetry.espnow_seq != 0) {
-        const int64_t sample = espnow_round_trip_us(espnow_monotonic_us(), telemetry.jetson_tx_us);
+    if (telemetry.espnow().has_espnow_age_ms() && telemetry.espnow().espnow_seq() != 0) {
+        const int64_t sample =
+            espnow_round_trip_us(espnow_monotonic_us(), telemetry.espnow().jetson_tx_us());
         round_trip_us = sample;
         if (!min_round_trip_us_since_health_log_ || sample < *min_round_trip_us_since_health_log_)
             min_round_trip_us_since_health_log_ = sample;
     }
     const uint64_t now_ns = mcap_log_time_ns();
-    telemetry_channel_.log(to_espnow_telemetry_json(telemetry, now_ns, round_trip_us), now_ns);
+    recorded_telemetry_.Clear();
+    *recorded_telemetry_.mutable_robot() = telemetry;
+    recorded_telemetry_.set_host_receive_ns(static_cast<int64_t>(now_ns));
+    recorded_telemetry_.set_transport(msg::TELEMETRY_TRANSPORT_ESPNOW);
+    if (round_trip_us) recorded_telemetry_.set_round_trip_us(*round_trip_us);
+    telemetry_channel_.log_proto(recorded_telemetry_, now_ns);
 }
 
 void EspNowTransmitter::log_health() {
@@ -372,14 +289,14 @@ void EspNowTransmitter::log_health() {
         data["min_round_trip_us"] = static_cast<int>(*min_round_trip_us_since_health_log_);
     min_round_trip_us_since_health_log_.reset();
     if (link_stats_) {
-        data["channel"] = static_cast<int>(link_stats_->channel);
-        data["robot_known"] = static_cast<int>(link_stats_->robot_known);
-        data["sent"] = static_cast<int>(link_stats_->sent);
-        data["failed"] = static_cast<int>(link_stats_->failed);
-        data["last_send_us"] = static_cast<int>(link_stats_->last_unicast_rtt_us);
+        data["channel"] = static_cast<int>(link_stats_->channel());
+        data["robot_known"] = static_cast<int>(link_stats_->robot_known());
+        data["sent"] = static_cast<int>(link_stats_->sent());
+        data["failed"] = static_cast<int>(link_stats_->failed());
+        data["last_send_us"] = static_cast<int>(link_stats_->last_rtt_us());
         if (link_stats_at_last_log_) {
-            const uint32_t sent = link_stats_->sent - link_stats_at_last_log_->sent;
-            const uint32_t acked = link_stats_->acked - link_stats_at_last_log_->acked;
+            const uint32_t sent = link_stats_->sent() - link_stats_at_last_log_->sent();
+            const uint32_t acked = link_stats_->acked() - link_stats_at_last_log_->acked();
             ack_percent_.reset();
             if (sent > 0) ack_percent_ = 100.0 * acked / sent;
             data["ack_percent"] = ack_percent_.value_or(0.0);
@@ -387,13 +304,23 @@ void EspNowTransmitter::log_health() {
         link_stats_at_last_log_ = link_stats_;
     }
 
+    data["undecodable_frames"] = static_cast<int>(undecodable_frames_);
+    data["retired_robot_frames"] = static_cast<int>(retired_robot_frames_since_health_log_);
+    data["retired_dongle_frames"] = static_cast<int>(retired_dongle_frames_since_health_log_);
+
     if (!dongle_.is_open()) {
         logger_->warning("link", data, "dongle not open at " + config_.dongle_serial_path);
-    } else if (!link_stats_ || link_stats_->robot_known == 0) {
+    } else if (retired_dongle_frames_since_health_log_ > 0) {
+        logger_->error("link", data, kRetiredDongleProtocol);
+    } else if (retired_robot_frames_since_health_log_ > 0) {
+        logger_->error("link", data, kRetiredRobotProtocol);
+    } else if (!link_stats_ || !link_stats_->robot_known()) {
         logger_->warning("link", data, "dongle has not heard the robot");
     } else {
         logger_->info("link", data);
     }
+    retired_robot_frames_since_health_log_ = 0;
+    retired_dongle_frames_since_health_log_ = 0;
 }
 
 bool EspNowTransmitter::reconnect_if_needed() {
@@ -427,10 +354,13 @@ bool EspNowTransmitter::reconnect_if_needed() {
     return true;
 }
 
-bool EspNowTransmitter::write_frame(uint8_t type, const void *payload, uint8_t length) {
+bool EspNowTransmitter::write_command(const msg::link::Command &command) {
+    std::array<uint8_t, espnow_protocol::AIR_MAX_PAYLOAD> payload;
+    const size_t length = command.ByteSizeLong();
+    if (!command.SerializeToArray(payload.data(), static_cast<int>(payload.size()))) return false;
     uint8_t frame[espnow_protocol::SERIAL_MAX_FRAME];
     const size_t size = espnow_protocol::encode_serial_frame(
-        type, static_cast<const uint8_t *>(payload), length, frame);
+        espnow_protocol::MSG_COMMAND, payload.data(), static_cast<uint8_t>(length), frame);
     return dongle_.write(frame, size);
 }
 

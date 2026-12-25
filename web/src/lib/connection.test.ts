@@ -1,4 +1,20 @@
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { base64Decode } from "@bufbuild/protobuf/wire";
+import { FileDescriptorSetSchema } from "@bufbuild/protobuf/wkt";
+import { decodeStatus, encodeCommand, fileDescriptorSet } from "./protocol";
+import {
+  SetAutonomySchema,
+  SetManualTargetSchema,
+  SetOpponentCountSchema,
+} from "../generated/msg/auto_battlebot/msg/command/command_pb";
+import { FieldPointSchema } from "../generated/msg/auto_battlebot/msg/common_pb";
+import {
+  CommandAckSchema,
+  SticksSchema,
+  SystemSchema,
+  type System,
+} from "../generated/msg/auto_battlebot/msg/status/status_pb";
 
 class FakeSocket {
   static instances: FakeSocket[] = [];
@@ -34,8 +50,8 @@ class FakeSocket {
     this.onmessage?.({ data: JSON.stringify(message) });
   }
 
-  serverData(subscriptionId: number, payload: string): void {
-    const body = new TextEncoder().encode(payload);
+  serverData(subscriptionId: number, payload: string | Uint8Array): void {
+    const body = typeof payload === "string" ? new TextEncoder().encode(payload) : payload;
     const buf = new ArrayBuffer(13 + body.length);
     const view = new DataView(buf);
     view.setUint8(0, 1);
@@ -61,9 +77,15 @@ function isOp(m: unknown, op: string): boolean {
 }
 
 const CHANNELS = [
-  { id: 7, topic: "/status/system", encoding: "json", schemaName: "s", schema: "" },
-  { id: 8, topic: "/status/command_ack", encoding: "json", schemaName: "a", schema: "" },
+  { id: 7, topic: "/status/system", encoding: "protobuf", schemaName: "s", schema: "" },
+  { id: 8, topic: "/status/command_ack", encoding: "protobuf", schemaName: "a", schema: "" },
 ];
+
+interface ClientChannel {
+  id: number;
+  topic: string;
+  encoding: string;
+}
 
 let healthz: () => Promise<Response>;
 
@@ -76,9 +98,9 @@ function lastSocket(): FakeSocket {
   return FakeSocket.instances[FakeSocket.instances.length - 1];
 }
 
-function openSocket(ws: FakeSocket): void {
+function openSocket(ws: FakeSocket, capabilities: string[] = []): void {
   ws.open();
-  ws.serverJson({ op: "serverInfo", name: "r", capabilities: [], supportedEncodings: [] });
+  ws.serverJson({ op: "serverInfo", name: "r", capabilities, supportedEncodings: [] });
   ws.serverJson({ op: "advertise", channels: CHANNELS });
 }
 
@@ -221,5 +243,85 @@ describe("Connection", () => {
     expect(ws.subscribeIds()).toHaveLength(2);
     off();
     expect(ws.sent.some((m) => isOp(m, "unsubscribe"))).toBe(true);
+  });
+
+  it("decodes a protobuf status message and drops other payloads", async () => {
+    const { Connection } = await makeConnection();
+    const conn = new Connection();
+    conn.start();
+    const ws = lastSocket();
+    openSocket(ws);
+    const seen: System[] = [];
+    conn.subscribe(SystemSchema, (m) => seen.push(m));
+    const id = ws.subscribeIds()[1];
+    ws.serverData(id, new Uint8Array([0xff]));
+    ws.serverData(id, toBinary(SystemSchema, create(SystemSchema, { autonomyOnS: 1.5 })));
+    expect(seen).toHaveLength(1);
+    expect(seen[0].autonomyOnS).toBe(1.5);
+    expect(seen[0].cameraOk).toBe(false);
+    expect(seen[0].jetsonTemperatureC).toBeUndefined();
+  });
+
+  it("sends commands as protobuf and resolves on their ack", async () => {
+    const { Connection } = await makeConnection();
+    const conn = new Connection();
+    conn.start();
+    const ws = lastSocket();
+    openSocket(ws, ["clientPublish"]);
+    const advertised = ws.sent
+      .filter((m) => isOp(m, "advertise"))
+      .flatMap((m) => (m as { channels: ClientChannel[] }).channels);
+    expect(advertised).toHaveLength(12);
+    expect(new Set(advertised.map((c) => c.encoding))).toEqual(new Set(["protobuf"]));
+    const channel = advertised.find((c) => c.topic === "/command/set_opponent_count");
+
+    const sent = conn.send(SetOpponentCountSchema, { count: 3 });
+    const frame = new Uint8Array(ws.sent[ws.sent.length - 1] as ArrayBuffer);
+    expect(frame[0]).toBe(1);
+    expect(new DataView(frame.buffer).getUint32(1, true)).toBe(channel?.id);
+    expect(fromBinary(SetOpponentCountSchema, frame.slice(5)).count).toBe(3);
+
+    const ack = { seq: 1n, topic: "/command/set_opponent_count", accepted: true };
+    ws.serverData(ws.subscribeIds()[0], toBinary(CommandAckSchema, create(CommandAckSchema, ack)));
+    await expect(sent).resolves.toMatchObject(ack);
+  });
+});
+
+describe("status decoding", () => {
+  it("reads the field sent for an all-zero message as zeros", () => {
+    const ignored = new Uint8Array([0xf8, 0xff, 0xff, 0xff, 0x0f, 0x00]);
+    expect(decodeStatus(SticksSchema, "protobuf", ignored)).toMatchObject({
+      linear: 0,
+      angular: 0,
+    });
+  });
+});
+
+describe("command encoding", () => {
+  it("encodes a false bool as an empty message", () => {
+    expect(encodeCommand(SetAutonomySchema, { enabled: false })).toHaveLength(0);
+  });
+
+  it("keeps the point a manual target was given", () => {
+    const value = create(FieldPointSchema, { x: 0.5, y: 0 });
+    const bytes = encodeCommand(SetManualTargetSchema, { point: { case: "field", value } });
+    expect(fromBinary(SetManualTargetSchema, bytes).point).toMatchObject({
+      case: "field",
+      value: { x: 0.5, y: 0 },
+    });
+  });
+
+  it("describes every file a command schema needs", () => {
+    const set = fromBinary(
+      FileDescriptorSetSchema,
+      base64Decode(fileDescriptorSet(SetManualTargetSchema.file)),
+    );
+    expect(set.file.map((f) => f.name)).toEqual([
+      "auto_battlebot/msg/camera.proto",
+      "auto_battlebot/msg/common.proto",
+      "google/protobuf/descriptor.proto",
+      "auto_battlebot/msg/topic.proto",
+      "auto_battlebot/msg/command/command.proto",
+    ]);
   });
 });

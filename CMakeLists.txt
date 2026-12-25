@@ -433,12 +433,6 @@ target_link_libraries(viz_relay
     Threads::Threads
 )
 
-add_executable(remote_protocol_dump
-    tools/remote_protocol_dump.cpp
-)
-target_link_libraries(remote_protocol_dump auto_battlebot_lib)
-target_compile_options(remote_protocol_dump PRIVATE ${COMMON_COMPILE_FLAGS})
-
 add_executable(verify_mcap
     tools/verify_mcap.cpp
 )

@@ -5,10 +5,10 @@
 
   let { strip = false }: { strip?: boolean } = $props();
 
-  const loop = $derived(status.system ? status.system.loop_rate_hz.toFixed(1) : "--");
+  const loop = $derived(status.system ? status.system.loopRateHz.toFixed(1) : "--");
   const temp = $derived(
-    status.system?.jetson_temperature_c !== undefined
-      ? Math.round(status.system.jetson_temperature_c).toString()
+    status.system?.jetsonTemperatureC !== undefined
+      ? Math.round(status.system.jetsonTemperatureC).toString()
       : "--",
   );
   // The current MCAP file's length, so it restarts at a rollover and survives a page reload.

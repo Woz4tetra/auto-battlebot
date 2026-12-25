@@ -23,12 +23,15 @@ FRAME_NS = 33_333_333
 FRAMES = 60
 
 
-def diag(sections: dict[str, JsonObject]) -> bytes:
-    return json.dumps(sections).encode()
+def diag(sections: dict[str, mcap_io.DiagnosticSection]) -> bytes:
+    data = mcap_write.diagnostics_message(sections).SerializeToString()
+    return mcap_io.MessageBytes(data, mcap_io.ENCODING_PROTOBUF, "", "")
 
 
-def section(values: JsonObject, level: int = 0, held: bool = False, age: float = 1.0) -> JsonObject:
-    return {"level": level, "message": "", "age_ms": age, "held": held, "values": values}
+def section(
+    values: JsonObject, level: int = 0, held: bool = False, age: float = 1.0
+) -> mcap_io.DiagnosticSection:
+    return mcap_io.DiagnosticSection(level, "", values, age, held)
 
 
 def robot_scene(robots: dict[str, tuple[float, float]]) -> fg.SceneUpdate:

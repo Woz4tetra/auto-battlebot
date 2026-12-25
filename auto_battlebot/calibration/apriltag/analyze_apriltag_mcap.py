@@ -12,6 +12,7 @@ import numpy as np
 
 from auto_battlebot.calibration.apriltag import apriltag_detect as ad
 from auto_battlebot.calibration.apriltag import apriltag_mcap as amcap
+from auto_battlebot.msg.calibration import calibration_pb2
 
 OVERLAY_DEFAULT = object()
 
@@ -19,20 +20,16 @@ ROBOT_DETECT_SCALE = 2.0
 
 
 def solve_floor(
-    metadata: dict,
+    metadata: calibration_pb2.Metadata,
     path: Path,
     detector: cv2.aruco.ArucoDetector,
     k: np.ndarray,
     d: np.ndarray,
 ) -> ad.FieldToCamera:
     """Re-solve the floor extrinsic (R_fc, t_fc) from the recorded /floor/image lock burst."""
-    floor = metadata["floor"]
+    floor = metadata.floor
     board = ad.make_floor_board(
-        int(floor["cols"]),
-        int(floor["rows"]),
-        float(floor["marker_size"]),
-        float(floor["marker_sep"]),
-        int(floor["first_id"]),
+        floor.cols, floor.rows, floor.marker_size, floor.marker_sep, floor.first_id
     )
     frames = amcap.read_floor_frames(path)
     if not frames:
@@ -51,38 +48,42 @@ def tag_field_height(
     return float((r_fc.T @ (tvec - t_fc))[2])
 
 
-def attach_sticks(row: dict, channels_by_t: dict, t: float) -> None:
+def attach_sticks(
+    row: dict, channels_by_t: dict[float, calibration_pb2.TransmitterChannels], t: float
+) -> None:
     tx = channels_by_t.get(t)
     if tx is not None:
-        row["sample_t"] = tx["sample_t"]
-        row["channels"] = tx["channels"]
+        row["sample_t"] = tx.sample_t
+        row["channels"] = list(tx.channels)
 
 
-def attach_zoh_command(row: dict, commands: list, cmd_t: np.ndarray, t: float) -> None:
+def attach_zoh_command(
+    row: dict, commands: list[amcap.TimedCommand], cmd_t: np.ndarray, t: float
+) -> None:
     if cmd_t.size:
         ci = int(np.searchsorted(cmd_t, t, side="right")) - 1
         if ci >= 0:
-            c = commands[ci]
-            row["cmd_lin"] = c["cmd_lin"]
-            row["cmd_ang"] = c["cmd_ang"]
-            row["trainer_lin"] = c["trainer_lin"]
-            row["trainer_ang"] = c["trainer_ang"]
-            row["label"] = c["label"]
+            c = commands[ci].command
+            row["cmd_lin"] = c.cmd_lin
+            row["cmd_ang"] = c.cmd_ang
+            row["trainer_lin"] = c.trainer_lin
+            row["trainer_ang"] = c.trainer_ang
+            row["label"] = c.label
 
 
 def solve_poses(
-    metadata: dict, path: Path, tag_id: int, yaw_offset: float
+    metadata: calibration_pb2.Metadata, path: Path, tag_id: int, yaw_offset: float
 ) -> tuple[list[dict], np.ndarray, np.ndarray]:
     """Detect the robot tag per frame and solve its field-plane pose."""
-    k = np.asarray(metadata["camera_matrix"], dtype=np.float64).reshape(3, 3)
-    d = np.asarray(metadata["dist_coeffs"], dtype=np.float64).reshape(-1, 1)
+    k = np.asarray(metadata.camera_matrix, dtype=np.float64).reshape(3, 3)
+    d = np.asarray(metadata.dist_coeffs, dtype=np.float64).reshape(-1, 1)
     detector = ad.make_detector()
     r_fc, t_fc = solve_floor(metadata, path, detector, k, d)
-    obj = ad.tag_object_points(float(metadata["tag_size"]))
+    obj = ad.tag_object_points(metadata.tag_size)
 
     channels_by_t = amcap.read_channels(path)
     commands = amcap.read_commands(path)
-    cmd_t = np.array([c["t"] for c in commands], dtype=np.float64)
+    cmd_t = np.array([c.t for c in commands], dtype=np.float64)
 
     rows: list[dict] = []
     for t, frame in amcap.iter_images(path, amcap.TOPIC_CAMERA_IMAGE):
@@ -279,11 +280,9 @@ def main() -> None:
     args = parser.parse_args()
 
     metadata = amcap.read_metadata(args.mcap)
-    tag_id = args.tag_id if args.tag_id is not None else int(metadata["tag_id"])
+    tag_id = args.tag_id if args.tag_id is not None else metadata.tag_id
     yaw_offset_deg = (
-        args.yaw_offset_deg
-        if args.yaw_offset_deg is not None
-        else float(metadata["yaw_offset_deg"])
+        args.yaw_offset_deg if args.yaw_offset_deg is not None else metadata.yaw_offset_deg
     )
 
     rows, r_fc, t_fc = solve_poses(metadata, args.mcap, tag_id, math.radians(yaw_offset_deg))

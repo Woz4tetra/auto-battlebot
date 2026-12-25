@@ -4,7 +4,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <limits>
 #include <opencv2/calib3d.hpp>
 #include <opencv2/imgproc.hpp>
@@ -13,7 +12,7 @@
 #include "diagnostics_logger/function_timer.hpp"
 #include "field_filter/fiducial_field_filter.hpp"
 #include "foxglove_adapters/common.hpp"
-#include "foxglove_adapters/json_schemas.hpp"
+#include "msg/proto_schema.hpp"
 
 namespace auto_battlebot {
 namespace {
@@ -55,24 +54,6 @@ void body_in_camera(const TagPoseSolution &solution, const TagMount &mount,
     translation_camera_body = solution.tvec - rotation_camera_body * mount.translation_body_tag;
 }
 
-void append_number(std::string &json, double value) {
-    if (!std::isfinite(value)) {
-        json += "null";
-        return;
-    }
-    char buffer[32];
-    std::snprintf(buffer, sizeof(buffer), "%.9g", value);
-    json += buffer;
-}
-
-void append_vec3(std::string &json, const cv::Vec3d &value) {
-    json += '[';
-    for (int i = 0; i < 3; ++i) {
-        if (i > 0) json += ',';
-        append_number(json, value[i]);
-    }
-    json += ']';
-}
 std::vector<cv::Point3f> ippe_square_object_corners(float half) {
     return {{-half, half, 0.0f}, {half, half, 0.0f}, {half, -half, 0.0f}, {-half, -half, 0.0f}};
 }
@@ -230,10 +211,8 @@ AprilTagKeypointModel::AprilTagKeypointModel(const AprilTagKeypointModelConfigur
     : config_(config),
       detector_(cv::aruco::getPredefinedDictionary(cv::aruco::DICT_APRILTAG_36h11),
                 small_apriltag_detector_parameters()),
-      channel_(kTopic, "json",
-               VizSchema::jsonschema(foxglove_adapters::kAprilTagRobotTagsSchemaName,
-                                     foxglove_adapters::kAprilTagRobotTagsSchema),
-               false, std::move(sink), std::move(mcap_recorder)),
+      channel_(kTopic, "protobuf", proto_schema<msg::AprilTagRobotTags>(), false, std::move(sink),
+               std::move(mcap_recorder)),
       diagnostics_logger_(DiagnosticsLogger::get_logger("apriltag_keypoint_model")) {
     for (const auto &tag : config_.tags) {
         mounts_.push_back(make_tag_mount(tag, config_.rest_pitch_rad));
@@ -337,8 +316,8 @@ ModelResultStamped AprilTagKeypointModel::update(RgbImage image, const CameraInf
     update_search_roi();
 
     const auto image_stamp_ns = static_cast<uint64_t>(std::llround(image.header.stamp * 1e9));
-    last_tags_json_ = to_json(image_stamp_ns, image, camera_info, searched_roi, detections);
-    channel_.log(last_tags_json_, image_stamp_ns);
+    last_tags_ = to_msg(image_stamp_ns, image, camera_info, searched_roi, detections);
+    channel_.log_proto(last_tags_, image_stamp_ns);
 
     const auto select_best_fitting_tag = [&]() {
         const Detection *best = nullptr;
@@ -440,70 +419,47 @@ void AprilTagKeypointModel::emit_keypoints(const Detection &detection, const Tag
     last_detections_.detections.push_back(detection_2d);
 }
 
-std::string AprilTagKeypointModel::to_json(uint64_t image_stamp_ns, const RgbImage &image,
-                                           const CameraInfo &camera_info,
-                                           const std::optional<cv::Rect> &roi,
-                                           const std::vector<Detection> &detections) const {
+msg::AprilTagRobotTags AprilTagKeypointModel::to_msg(
+    uint64_t image_stamp_ns, const RgbImage &image, const CameraInfo &camera_info,
+    const std::optional<cv::Rect> &roi, const std::vector<Detection> &detections) const {
     cv::Mat k;
     camera_info.intrinsics.convertTo(k, CV_64F);
-    std::string json;
-    json.reserve(512 + detections.size() * 512);
-    json += "{\"image_stamp_ns\":";
-    json += std::to_string(image_stamp_ns);
-    json += ",\"frame_id\":\"";
-    json += foxglove_adapters::frame_id_string(image.header.frame_id);
-    json += "\",\"camera\":{\"fx\":";
-    append_number(json, k.at<double>(0, 0));
-    json += ",\"fy\":";
-    append_number(json, k.at<double>(1, 1));
-    json += ",\"cx\":";
-    append_number(json, k.at<double>(0, 2));
-    json += ",\"cy\":";
-    append_number(json, k.at<double>(1, 2));
-    json += ",\"width\":";
-    json += std::to_string(camera_info.width > 0 ? camera_info.width : image.image.cols);
-    json += ",\"height\":";
-    json += std::to_string(camera_info.height > 0 ? camera_info.height : image.image.rows);
-    json += "},\"tag_size_m\":";
-    append_number(json, config_.tag_size_m);
-    json += ",\"roi\":";
+    msg::AprilTagRobotTags tags;
+    tags.set_image_stamp_ns(image_stamp_ns);
+    tags.set_frame_id(foxglove_adapters::frame_id_string(image.header.frame_id));
+    msg::CameraIntrinsics *camera = tags.mutable_camera();
+    camera->set_fx(k.at<double>(0, 0));
+    camera->set_fy(k.at<double>(1, 1));
+    camera->set_cx(k.at<double>(0, 2));
+    camera->set_cy(k.at<double>(1, 2));
+    camera->set_width(camera_info.width > 0 ? camera_info.width : image.image.cols);
+    camera->set_height(camera_info.height > 0 ? camera_info.height : image.image.rows);
+    tags.set_tag_size_m(config_.tag_size_m);
     if (roi) {
-        json += '[' + std::to_string(roi->x) + ',' + std::to_string(roi->y) + ',' +
-                std::to_string(roi->width) + ',' + std::to_string(roi->height) + ']';
-    } else {
-        json += "null";
+        msg::PixelRoi *searched = tags.mutable_roi();
+        searched->set_x(roi->x);
+        searched->set_y(roi->y);
+        searched->set_w(roi->width);
+        searched->set_h(roi->height);
     }
-    json += ",\"detections\":[";
-    for (size_t d = 0; d < detections.size(); ++d) {
-        const Detection &detection = detections[d];
-        if (d > 0) json += ',';
-        json += "{\"id\":";
-        json += std::to_string(detection.id);
-        json += ",\"corners\":[";
-        for (size_t c = 0; c < 4; ++c) {
-            if (c > 0) json += ',';
-            json += '[';
-            append_number(json, detection.corners[c].x);
-            json += ',';
-            append_number(json, detection.corners[c].y);
-            json += ']';
+    for (const Detection &detection : detections) {
+        msg::TagDetection *tag = tags.add_detections();
+        tag->set_id(detection.id);
+        for (const auto &corner : detection.corners) {
+            msg::PixelPoint *point = tag->add_corners();
+            point->set_u(corner.x);
+            point->set_v(corner.y);
         }
-        json += "],\"decision_margin\":null,\"solutions\":[";
-        for (size_t s = 0; s < detection.solutions.size(); ++s) {
-            const TagPoseSolution &solution = detection.solutions[s];
-            if (s > 0) json += ',';
-            json += "{\"rvec\":";
-            append_vec3(json, solution.rvec);
-            json += ",\"tvec\":";
-            append_vec3(json, solution.tvec);
-            json += ",\"reprojection_error_px\":";
-            append_number(json, solution.reprojection_error_px);
-            json += '}';
+        for (const TagPoseSolution &solution : detection.solutions) {
+            msg::PnpSolution *out = tag->add_solutions();
+            for (int i = 0; i < 3; ++i) {
+                out->add_rvec(solution.rvec[i]);
+                out->add_tvec(solution.tvec[i]);
+            }
+            out->set_reprojection_error_px(solution.reprojection_error_px);
         }
-        json += "]}";
     }
-    json += "]}";
-    return json;
+    return tags;
 }
 
 }  // namespace auto_battlebot

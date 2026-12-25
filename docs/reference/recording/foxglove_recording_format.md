@@ -45,38 +45,39 @@ the wall clock.
 | `/hazard_markers` | `protobuf` | `foxglove.SceneUpdate` | `protobuf` | yes |
 | `/robot_markers` | `protobuf` | `foxglove.SceneUpdate` | `protobuf` | yes |
 | `/nav_markers` | `protobuf` | `foxglove.SceneUpdate` | `protobuf` | yes |
-| `/keypoint_detections` | `json` | `auto_battlebot.Detections` | `jsonschema` | yes |
+| `/keypoint_detections` | `protobuf` | `auto_battlebot.msg.Detections` | `protobuf` | yes |
 | `/keypoint_detections/annotations` | `protobuf` | `foxglove.ImageAnnotations` | `protobuf` | no, live only |
-| `/diagnostics/<module>` | `json` | `auto_battlebot.Diagnostics` | `jsonschema` | yes |
+| `/diagnostics/<module>` | `protobuf` | `auto_battlebot.msg.Diagnostics` | `protobuf` | yes |
 | `/robot/esp32_diagnostics` | `json` | `auto_battlebot.Esp32Diagnostics` | `jsonschema` | yes |
 | `/robot/espnow_telemetry` | `json` | `auto_battlebot.EspNowTelemetry` | `jsonschema` | yes |
-| `/apriltag/robot_tags` | `json` | `auto_battlebot.AprilTagRobotTags` | `jsonschema` | yes |
+| `/apriltag/robot_tags` | `protobuf` | `auto_battlebot.msg.AprilTagRobotTags` | `protobuf` | yes |
 | `/log` | `protobuf` | `foxglove.Log` | `protobuf` | yes |
-| `/status/system` | `json` | `auto_battlebot.status.System` | `jsonschema` | yes |
-| `/status/app` | `json` | `auto_battlebot.status.App` | `jsonschema` | yes |
-| `/status/config` | `json` | `auto_battlebot.status.ResolvedConfig` | `jsonschema` | yes |
-| `/status/sticks` | `json` | `auto_battlebot.status.Sticks` | `jsonschema` | yes |
-| `/status/tracks` | `json` | `auto_battlebot.status.Tracks` | `jsonschema` | yes |
-| `/status/command_ack` | `json` | `auto_battlebot.status.CommandAck` | `jsonschema` | yes |
-| `/status/network` | `json` | `auto_battlebot.status.Network` | `jsonschema` | yes |
-| `/command/<name>` | `json` | `auto_battlebot.command.<Name>` | `jsonschema` | yes, recorder only |
+| `/status/system` | `protobuf` | `auto_battlebot.msg.status.System` | `protobuf` | yes |
+| `/status/app` | `protobuf` | `auto_battlebot.msg.status.App` | `protobuf` | yes |
+| `/status/config` | `protobuf` | `auto_battlebot.msg.status.ResolvedConfig` | `protobuf` | yes |
+| `/status/sticks` | `protobuf` | `auto_battlebot.msg.status.Sticks` | `protobuf` | yes |
+| `/status/tracks` | `protobuf` | `auto_battlebot.msg.status.Tracks` | `protobuf` | yes |
+| `/status/command_ack` | `protobuf` | `auto_battlebot.msg.status.CommandAck` | `protobuf` | yes |
+| `/status/network` | `protobuf` | `auto_battlebot.msg.status.Network` | `protobuf` | yes |
+| `/command/<name>` | `protobuf` | `auto_battlebot.msg.command.<Name>` | `protobuf` | yes, recorder only |
 
 Protobuf schemas are the ones shipped with the Foxglove SDK (schema data is the serialized
 `FileDescriptorSet`, exactly what `foxglove::schemas::X::schema()` in C++ and
-`foxglove.schemas.X` in Python emit). The jsonschema texts live in
-`include/foxglove_adapters/json_schemas.hpp` (C++) and `auto_battlebot/recording/mcap_write.py` (Python)
-and must stay byte-identical.
+`foxglove.schemas.X` in Python emit). The jsonschema texts left for older topics live in
+`auto_battlebot/recording/mcap_write.py`; the app writes none.
 
 Latched topics (the relay re-sends the last message to a newly subscribed client):
 `/field_mask`, `/field_mask/camera_info`, `/field_markers`, `/field_points`, `/hazard_markers`,
 `/robot_markers`, `/nav_markers`, `/status/app`, `/status/network`.
 
-## `/status/*` and `/command/*` (JSON)
+## `/status/*` and `/command/*` (protobuf)
 
-The remote UI protocol. Every topic, its message struct, and its rate is one row in
-`include/remote/protocol.hpp`; the structs are in `include/remote/messages.hpp`, and each
-channel's jsonschema is generated from the struct, so this doc does not repeat the fields.
-`web/src/generated/protocol.ts` is generated from the same table by `remote_protocol_dump`.
+The remote UI protocol. The messages are in `proto/auto_battlebot/msg/status/status.proto` and
+`command/command.proto`, and each names its topic, latch, and rate in a message option.
+Recordings from before protobuf carry the same topics as JSON named `auto_battlebot.status.*` and
+`auto_battlebot.command.*`. A message whose fields are all zero encodes to 0 bytes, which the
+Foxglove SDK refuses to log. `OutputChannel::log_proto` sends one unknown field (number 536870911)
+in its place, which readers skip. `mcap_io.decode_tracks` and `verify_mcap` read both encodings.
 
 | Topic | Rate | Content |
 | --- | --- | --- |
@@ -88,14 +89,14 @@ channel's jsonschema is generated from the struct, so this doc does not repeat t
 | `/status/command_ack` | per command | `seq`, `topic`, `accepted`, `message` |
 | `/status/network` | every 5 s and on change, latched | Hostname, cable and Wi-Fi addresses, Wi-Fi access |
 
-Commands are recorded when the Runner drains them, one channel per command topic, recorder only:
-the relay already has these topics as client channels. Enums are lowercase strings
-(`{"action": "reboot_host"}`); optional fields are left out when empty.
+Commands are recorded as protobuf when the Runner drains them, one channel per command topic,
+recorder only: the relay already has these topics as client channels.
 
-`decode_command` (`include/remote/command_decode.hpp`) turns a command topic and payload into a
-`RemoteCommand`. It never throws, so a bad payload from the dashboard cannot kill the remote
-thread. An unknown topic logs a warning with the valid topic list. Bad JSON or a missing field logs
-a warning with the schema name and the parse error. An empty payload reads as `{}`.
+`decode_command` (`include/remote/command_decode.hpp`) turns a command topic, encoding, and payload
+into a `RemoteCommand`. It never throws, so a bad payload from the dashboard cannot kill the remote
+thread. An unknown topic logs a warning with the valid topic list. A payload that does not decode
+logs a warning with the message name and the reason. The rules for each encoding are in
+`docs/reference/remote/protocol.md`.
 
 `CommandQueue` (`include/remote/command_queue.hpp`) carries commands from the viz sink thread to
 the loop thread: the sink posts on its own thread, and the Runner drains the queue at the start of
@@ -177,11 +178,17 @@ Recordings written before 2026-09-09 carry `svo_frame_index` and `svo_path` inst
 the video lived in a separate `.svo2` file. `auto_battlebot.recording.mcap_io` reads the old
 names and reports the index as `video_frame_index`, which is what it always was.
 
-## `/keypoint_detections` (JSON)
+## `/keypoint_detections`
 
-Recordings made before the blob model was removed also carry `/blob_detections` in the same format.
+`auto_battlebot.msg.Detections` in `proto/auto_battlebot/msg/recording.proto`. `stamp` is the
+frame stamp in seconds, `w` and `h` are the image size, and each entry of `dets` has a box, a
+confidence, a class, and its keypoints in original-image pixels. `kps` is empty when the model
+emits no keypoints.
 
-Payload:
+JSON recordings carry the same field names in an `auto_battlebot.Detections` `jsonschema`
+channel, except that each `kps` entry is `[x, y, confidence]`. Boxes and keypoints there are
+rounded to 0.1 px and confidences to 4 decimals; protobuf carries the full doubles. Recordings
+made before the blob model was removed also carry `/blob_detections` in that format:
 
 ```json
 {"stamp": 1788011445.339499712, "w": 1280, "h": 720,
@@ -189,22 +196,25 @@ Payload:
            "class_id": 0, "label": "mr_stabs_mk1", "kps": [[55.0, 70.0, 0.98]]}]}
 ```
 
-`kps` is present only when the model emits keypoints. Each entry is `[x, y, confidence]` in
-original-image pixels.
+`mcap_io.decode_detections` returns the generated class from either encoding.
 
-## `/diagnostics/<module>` (JSON)
+## `/diagnostics/<module>` (protobuf)
 
 One channel per `DiagnosticsModuleLogger` name (`runner`, `motion_profile_nav`,
 `opentx_transmitter`, ...). The topic is `/diagnostics/` + module name. One message per
-`DiagnosticsLogger::publish()` tick that had data for that module. Payload:
+`DiagnosticsLogger::publish()` tick that had data for that module. The message is
+`Diagnostics` in `proto/auto_battlebot/msg/diagnostics.proto`: a map from subsection name to
+`DiagnosticSection` (`level`, `message`, `age_ms`, `held`, `values`). In protobuf text form:
 
-```json
-{"runner":     {"level": 0, "message": "", "age_ms": 3.1, "held": false, "values": {"rate": 59.7}},
- "navigation": {"level": 0, "message": "", "age_ms": 2.8, "held": false,
-                "values": {"behavior_mode": "ATTACK"}},
- "tick":       {"level": 0, "message": "", "age_ms": 41.0, "held": true,
-                "values": {"elapsed_ms": 12.3}}}
+```text
+sections { key: "runner" value { level: DIAGNOSTIC_LEVEL_OK age_ms: 3.1
+  values { key: "rate" value { number: 59.7 } } } }
+sections { key: "tick" value { level: DIAGNOSTIC_LEVEL_OK age_ms: 41.0 held: true
+  values { key: "elapsed_ms" value { number: 12.3 } } } }
 ```
+
+Protobuf maps have no order on the wire, so a reader that shows or compares sections sorts them by
+key.
 
 Subsections are sticky. Every message carries every subsection the module logged in the last
 10 s, so a subsection logged only on change does not drop out of the messages between changes.
@@ -214,13 +224,21 @@ logged. Readers that treat messages as samples must skip held subsections, as
 `decode_diagnostic_array` does. Recordings from before 2026-10-13 have neither field and
 contain only the subsections logged in that tick.
 
-Top-level keys are the subsection names. The empty subsection (data logged straight on the
-module logger) is keyed by the module name itself. `level` is 0 OK, 1 WARN, 2 ERROR, 3 STALE. `values` keys
-are the flattened `DiagnosticsData` keys (`/`-joined nested keys, `/N` array indexes) and the
-values are typed: JSON integers for `int`, JSON numbers for `double` (NaN and infinities become
-`null`), JSON strings for `std::string`. Nothing is stringified.
+The empty subsection (data logged straight on the module logger) is keyed by the module name
+itself. `values` keys are the flattened `DiagnosticsData` keys (`/`-joined nested keys, `/N` array
+indexes) and the values are typed: `integer` for `int`, `number` for `double`, `text` for
+`std::string`. NaN and infinities are kept on the wire; the Python, C++ grader and web readers turn
+them into `None` or `null`.
 
-Foxglove plot path example: `/diagnostics/motion_profile_nav.profile.values.angle_error_deg`.
+`mcap_io.decode_diagnostics` returns every section by name, held ones included, from either
+encoding, with `level` as 0 OK, 1 WARN, 2 ERROR, 3 STALE. The proto enum is one higher, because its
+0 is `DIAGNOSTIC_LEVEL_UNSPECIFIED`. Recordings from before protobuf carry JSON named
+`auto_battlebot.Diagnostics`: one object keyed by subsection name, with the same five fields and
+levels 0 to 3.
+
+Foxglove plot path example:
+`/diagnostics/motion_profile_nav.sections[:]{key=="profile"}.value.values[:]{key=="angle_error_deg"}.value.number`.
+JSON recordings use `/diagnostics/motion_profile_nav.profile.values.angle_error_deg`.
 
 ## `/robot/esp32_diagnostics` (JSON)
 
@@ -271,13 +289,16 @@ Link health (connected, rows per second, polls and failed polls, parse errors, b
 lost records, records still waiting in the ring, ring capacity, robot reboots, largest robot-clock
 gap, clock offset) goes to `/diagnostics/esp32_diagnostics` once a second.
 
-## `/robot/espnow_telemetry` (JSON)
+## `/robot/espnow_telemetry` (`auto_battlebot.msg.RobotTelemetry`)
 
 Written by `EspNowTransmitter` (the Mr Stabs Mk2 ZED Box profiles). One message per telemetry frame
 the robot sends over ESP-NOW (`publish_diag` in `firmware/mr_stabs_mk2/src/main.cpp`), at most
-100 Hz. The binary layout is `TelemetryPayload` in
-`firmware/shared/espnow_protocol/src/espnow_protocol.h`. `log_time` is `host_receive_ns`. See
-`firmware/shared/espnow_protocol/`.
+100 Hz. The robot's frame is `link.Telemetry` (`proto/auto_battlebot/msg/link/link.proto`), stored
+unchanged in `robot`. The host adds `host_receive_ns`, `transport`, and `round_trip_us`. `log_time`
+is `host_receive_ns`. The IMU, motor guard, and link fields sit in `robot.imu`, `robot.guard`, and
+`robot.espnow`, so a plot path is `/robot/espnow_telemetry.robot.guard.guard_scale`.
+
+Older recordings carry the same leaf names as one flat JSON object:
 
 ```json
 {"host_receive_ns": 1788011445339499712, "timestamp_ms": 123457, "loop_us": 905,
@@ -296,8 +317,9 @@ the robot sends over ESP-NOW (`publish_diag` in `firmware/mr_stabs_mk2/src/main.
  "guard_sensors": 0, "stall_flags": 0, "erpm_crc_errors": 0, "round_trip_us": 6120}
 ```
 
-- The fields shared with `/robot/esp32_diagnostics` mean the same thing. Every float is `null`
-  when the firmware sends NaN.
+- The fields shared with `/robot/esp32_diagnostics` mean the same thing. In JSON recordings
+  every float is `null` when the firmware sends NaN. In protobuf, `null` below means the field is
+  absent.
 - `vbat`, `ibat`: INA238 pack volts and amps, `ibat` positive while discharging. Both are `null`
   when the INA238 is absent. `yaw_rate`, `yaw_rate_cmd`: deg/s clockwise; `yaw_rate_cmd` is `null`
   when the yaw loop is not running.
@@ -334,12 +356,17 @@ the robot sends over ESP-NOW (`publish_diag` in `firmware/mr_stabs_mk2/src/main.
 Link health (dongle open, dongle channel, ACK percent, telemetry per second, minimum round trip,
 CRC errors) goes to `/diagnostics/espnow_transmitter` once a second.
 
-## `/apriltag/robot_tags` (JSON)
+## `/apriltag/robot_tags`
 
 Written by `AprilTagKeypointModel`, one message per camera frame, including frames with no
 detection so gaps are explicit. The corners are the measurement: the video is lossy H.264, so they
 let PnP be re-solved offline with a revised tag size or intrinsics. `log_time` is
 `image_stamp_ns`.
+
+The message is `auto_battlebot.msg.AprilTagRobotTags`. JSON recordings carry it in an
+`auto_battlebot.AprilTagRobotTags` `jsonschema` channel with corners as `[u, v]`, `roi` as
+`[x, y, w, h]` or `null`, and `decision_margin` as `null`. `sysid_io.decode_robot_tags` reads
+both:
 
 ```json
 {"image_stamp_ns": 1788011445339499776, "frame_id": "camera",
@@ -355,12 +382,12 @@ let PnP be re-solved offline with a revised tag size or intrinsics. `log_time` i
 ```
 
 - `image_stamp_ns`: the frame's `Header.stamp` times 1e9, rounded. The stamp is a double, so this
-  is within about 250 ns of `/camera/frame_meta`'s exact string, not equal to it; join on the
+  is within about 250 ns of `/camera/frame_meta`'s exact stamp, not equal to it; join on the
   nearest frame.
-- `roi`: `[x, y, w, h]` of the window that was searched, `null` when the full frame was. A window
+- `roi`: the window that was searched, absent when the full frame was. A window
   that finds nothing falls back to the full frame in the same tick.
 - `corners`: pixels, OpenCV aruco order, clockwise from the marker's top-left.
-- `decision_margin`: always `null`. OpenCV's aruco detector does not expose one.
+- `decision_margin`: always absent. OpenCV's aruco detector does not expose one.
 - `solutions`: both `SOLVEPNP_IPPE_SQUARE` solutions as `solvePnPGeneric` returns them, sorted
   by reprojection error ascending. `rvec`/`tvec` map the marker frame (origin at the tag centre, x
   right and y up in the printed image, z out of the face) into the camera frame, metres.
@@ -446,11 +473,13 @@ channel carries them.
 
 `calibration/apriltag/apriltag_mcap.py` writes the MCAP that `apriltag_track.py` records and `analyze_apriltag_mcap.py` replays. It stores raw camera images instead of detections, so the floor lock, the detector tuning, the intrinsics and the yaw offset can be corrected and re-run offline.
 
-- `/calibration/metadata`: one JSON message with the intrinsics, image size, robot tag and floor board parameters. It is written just before the first image, so the image size comes from a real frame.
+- `/calibration/metadata`: one `auto_battlebot.msg.calibration.Metadata` message with the intrinsics, image size, robot tag and floor board parameters. It is written just before the first image, so the image size comes from a real frame.
 - `/floor/image`: the frames captured during the one-time floor-board lock.
 - `/camera/image`: the driving frames the robot tag is tracked in.
-- `/transmitter/channels`: one JSON message per driving frame, only when the OpenTX radio is connected. `log_time` is the image timestamp. `sample_t` is when the snapshot was decoded off the radio, so analysis can measure how stale the sticks are. `channels` holds the raw OpenTX values.
-- `/drive/command`: one JSON message per issued command (about 50 Hz), only when run with `--drive`. `log_time` is the send time. `cmd_lin` and `cmd_ang` are normalized [-1, 1], `trainer_lin` and `trainer_ang` are the integer [-500, 500] values written to the trainer link, and `label` tags the protocol phase so the fitter can slice the run. Analysis zero-order-holds the commands onto the frame times.
+- `/transmitter/channels`: one `auto_battlebot.msg.calibration.TransmitterChannels` message per driving frame, only when the OpenTX radio is connected. `log_time` is the image timestamp. `sample_t` is when the snapshot was decoded off the radio, so analysis can measure how stale the sticks are. `channels` holds the raw OpenTX values.
+- `/drive/command`: one `auto_battlebot.msg.calibration.DriveCommand` message per issued command (about 50 Hz), only when run with `--drive`. `log_time` is the send time. `cmd_lin` and `cmd_ang` are normalized [-1, 1], `trainer_lin` and `trainer_ang` are the integer [-500, 500] values written to the trainer link, and `label` tags the protocol phase so the fitter can slice the run. Analysis zero-order-holds the commands onto the frame times.
+
+The three message channels are protobuf. Older captures hold them as JSON, and `read_metadata`, `read_channels` and `read_commands` return the generated classes from both.
 
 Images are `foxglove.CompressedImage` (JPEG, the default, ZSTD chunks) or `foxglove.RawImage` (uncompressed bgr8, lossless, uncompressed chunks). JPEG is lossy at the marker edges the corner refinement keys on. Raw is bit-identical to the camera output and is stored uncompressed because compressing 6 MB frames caps capture below 60 fps (ZSTD about 26 ms, LZ4 about 13 ms, against about 3.6 ms uncompressed).
 
@@ -523,7 +552,7 @@ Keep-out discs are published every cycle at the inflated radius the controller s
 
 ### Diagnostics values
 
-A diagnostics value stays typed: numbers stay numbers all the way to the recording, and only the UI stringifies at render time. The Foxglove backend publishes one JSON channel per module, `/diagnostics/<module>`, keyed by subsection so a Foxglove plot path cannot silently retarget when a module first logs mid-run.
+A diagnostics value stays typed: numbers stay numbers all the way to the recording, and only the UI stringifies at render time. The Foxglove backend publishes one protobuf channel per module, `/diagnostics/<module>`, keyed by subsection so a Foxglove plot path cannot silently retarget when a module first logs mid-run.
 
 Subsections are sticky. Each publish window (the span between two `clear()` calls) starts a subsection over on its first log, then merges later logs into it. A subsection not logged in the current window keeps its last values and is reported as held, with its age, until `HELD_SECTION_EXPIRY` (10 s) passes without a log. A module that logs one subsection per send and another only on change therefore publishes both in every message. A module logger has two writers (the control thread logging, and the Runner thread clearing during `DiagnosticsLogger::publish()`), so a mutex guards the sections.
 
@@ -571,7 +600,7 @@ A recording that carries only `/camera/image` opens fine and then produces nothi
 
 ### Status bus
 
-`StatusBus` publishes the status topics in `RemoteTopics::status` to the relay and the MCAP recorder. Every status channel is advertised at construction, so a client sees the full list before the first message. Throttling is UI pacing on `std::chrono::steady_clock` and never feeds control, so it does not follow the playback clock. `/status/app` repeats every 5 s so a relay that connects late still gets it. `/status/network` is paced by `HostServices` (after each change and every 5 s), so the bus does not throttle it.
+`StatusBus` publishes the types in `StatusMessages` (`include/remote/protocol.hpp`) to the relay and the MCAP recorder. Every status channel is advertised at construction, so a client sees the full list before the first message. Throttling is UI pacing on `std::chrono::steady_clock` and never feeds control, so it does not follow the playback clock. `/status/app` repeats every 5 s so a relay that connects late still gets it. `/status/network` is paced by `HostServices` (after each change and every 5 s), so the bus does not throttle it.
 
 ### JPEG preview encoding
 
@@ -771,7 +800,7 @@ Converts a legacy ROS 1 recording into this layout. It never writes in place and
 Payload bytes that are already the right thing (JPEGs, the detections JSON) pass through untouched. `log_time` and `publish_time` are preserved, and the `auto_battlebot` metadata record (with `active_profile`) is copied. Four topics change shape, as the C++ stack's own output did:
 
 - `/field_markers` splits into the border `SceneUpdate` and a `/field_points` float32 `PointCloud`. Every coordinate is asserted to round-trip through float32 unchanged.
-- `/diagnostics` splits into one JSON channel per module with typed values, using the same string-to-number rule `diag_io` applied to legacy recordings.
+- `/diagnostics` splits into one protobuf channel per module with typed values, using the same string-to-number rule `diag_io` applied to legacy recordings.
 - `/camera/frame_meta` re-emits `image_stamp_ns` as a decimal string (asserted equal).
 - `/blob_detections` and `/keypoint_detections` lose the `std_msgs/String` wrapper.
 

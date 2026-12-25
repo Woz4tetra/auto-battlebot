@@ -4,16 +4,22 @@ import {
   type IWebSocket,
   type MessageData,
 } from "@foxglove/ws-protocol";
+import type { DescMessage, MessageShape } from "@bufbuild/protobuf";
+import {
+  CommandAckSchema,
+  type CommandAck,
+} from "../generated/msg/auto_battlebot/msg/status/status_pb";
 import {
   COMMAND_SCHEMAS,
-  type CommandAckStatus,
-  type CommandPayloads,
-  type CommandTopic,
-  type StatusMessages,
-  type StatusTopic,
-} from "../generated/protocol";
+  commandTopic,
+  decodeStatus,
+  encodeCommand,
+  fileDescriptorSet,
+  statusTopic,
+  type CommandFields,
+} from "./protocol";
 
-export type CommandAck = CommandAckStatus;
+export type { CommandAck };
 export type ConnectionState = "connecting" | "open" | "closed";
 
 export interface RawMessage {
@@ -23,7 +29,6 @@ export interface RawMessage {
 }
 export type RawListener = (message: RawMessage) => void;
 
-const ACK_TOPIC = "/status/command_ack";
 const ACK_TIMEOUT_MS = 1000;
 const BACKOFF_MIN_MS = 500;
 const BACKOFF_MAX_MS = 5000;
@@ -70,10 +75,9 @@ export class Connection {
 
   #stateListeners = new Set<(state: ConnectionState) => void>();
   #channelListeners = new Set<(channels: ReadonlyMap<string, Channel>) => void>();
-  #decoder = new TextDecoder();
 
   constructor() {
-    this.#listen(ACK_TOPIC, (m) => this.#onAck(this.#parse<CommandAck>(m)));
+    this.subscribe(CommandAckSchema, (ack) => this.#onAck(ack));
   }
 
   get state(): ConnectionState {
@@ -135,9 +139,17 @@ export class Connection {
     return () => this.#channelListeners.delete(cb);
   }
 
-  subscribe<T extends StatusTopic>(topic: T, cb: (m: StatusMessages[T]) => void): () => void {
+  subscribe<T extends DescMessage>(schema: T, cb: (m: MessageShape<T>) => void): () => void {
+    return this.subscribeTopic(statusTopic(schema), schema, cb);
+  }
+
+  subscribeTopic<T extends DescMessage>(
+    topic: string,
+    schema: T,
+    cb: (m: MessageShape<T>) => void,
+  ): () => void {
     return this.#listen(topic, (m) => {
-      const parsed = this.#parse<StatusMessages[T]>(m);
+      const parsed = decodeStatus(schema, m.channel.encoding, m.data);
       if (parsed !== null) cb(parsed);
     });
   }
@@ -146,14 +158,8 @@ export class Connection {
     return this.#listen(topic, cb);
   }
 
-  subscribeJson<T>(topic: string, cb: (m: T, raw: RawMessage) => void): () => void {
-    return this.#listen(topic, (m) => {
-      const parsed = this.#parse<T>(m);
-      if (parsed !== null) cb(parsed, m);
-    });
-  }
-
-  send<T extends CommandTopic>(topic: T, payload: CommandPayloads[T]): Promise<CommandAck> {
+  send<T extends DescMessage>(schema: T, fields: CommandFields<T>): Promise<CommandAck> {
+    const topic = commandTopic(schema);
     const channelId = this.#clientChannels.get(topic);
     if (!this.#client || this.#state !== "open") {
       return Promise.reject(new Error("not connected"));
@@ -173,7 +179,7 @@ export class Connection {
       };
       this.#pending.push(pending);
       try {
-        this.#client!.sendMessage(channelId, new TextEncoder().encode(JSON.stringify(payload)));
+        this.#client!.sendMessage(channelId, encodeCommand(schema, fields));
       } catch (err) {
         clearTimeout(pending.timer);
         this.#pending = this.#pending.filter((p) => p !== pending);
@@ -197,14 +203,6 @@ export class Connection {
         this.#syncSubscription(topic);
       }
     };
-  }
-
-  #parse<T>(m: RawMessage): T | null {
-    try {
-      return JSON.parse(this.#decoder.decode(m.data)) as T;
-    } catch {
-      return null;
-    }
   }
 
   #syncSubscription(topic: string): void {
@@ -314,8 +312,15 @@ export class Connection {
       console.warn("relay does not advertise clientPublish; commands are disabled");
       return;
     }
-    for (const [topic, schemaName] of Object.entries(COMMAND_SCHEMAS)) {
-      const id = client.advertise({ topic, encoding: "json", schemaName });
+    for (const command of COMMAND_SCHEMAS) {
+      const topic = commandTopic(command);
+      const id = client.advertise({
+        topic,
+        encoding: "protobuf",
+        schemaName: command.typeName,
+        schemaEncoding: "protobuf",
+        schema: fileDescriptorSet(command.file),
+      });
       this.#clientChannels.set(topic, id);
     }
   }
@@ -327,8 +332,7 @@ export class Connection {
     this.#topicBySubId.delete(subId);
   }
 
-  #onAck(ack: CommandAck | null): void {
-    if (!ack) return;
+  #onAck(ack: CommandAck): void {
     const index = this.#pending.findIndex((p) => p.topic === ack.topic);
     if (index < 0) return;
     const [pending] = this.#pending.splice(index, 1);

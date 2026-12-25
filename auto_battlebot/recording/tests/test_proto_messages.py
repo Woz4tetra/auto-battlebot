@@ -4,9 +4,10 @@ from pathlib import Path
 
 from google.protobuf import descriptor_pb2
 
+from auto_battlebot.json_types import JsonObject, JsonValue
 from auto_battlebot.msg import recording_pb2
 from auto_battlebot.paths import REPO_ROOT
-from auto_battlebot.recording import mcap_io, mcap_write, proto_messages
+from auto_battlebot.recording import mcap_io, mcap_write, proto_messages, sysid_io
 
 FIXTURES = REPO_ROOT / "tests" / "fixtures" / "msg"
 STAMP_ABOVE_2_POW_53 = 1788011445339499712
@@ -97,3 +98,87 @@ def test_svo_path_comes_only_from_legacy_json() -> None:
         "/camera/frame_meta",
     )
     assert mcap_io.frame_meta_svo_path(current) == ""
+
+
+def test_detections_decode_the_same_from_both_encodings(tmp_path: Path) -> None:
+    golden = recording_pb2.Detections.FromString(_fixture("detections.hex"))
+    det = golden.dets[0]
+    legacy = {
+        "stamp": golden.stamp,
+        "w": golden.w,
+        "h": golden.h,
+        "dets": [
+            {
+                "x1": det.x1,
+                "y1": det.y1,
+                "x2": det.x2,
+                "y2": det.y2,
+                "conf": det.conf,
+                "class_id": det.class_id,
+                "label": det.label,
+                "kps": [[k.x, k.y, k.confidence] for k in det.kps],
+            }
+        ],
+    }
+    path = tmp_path / "detections.mcap"
+    with mcap_write.McapWriter(path) as writer:
+        writer.log_json(mcap_io.BLOB_DETECTIONS_TOPIC, legacy, 1)
+        writer.log_proto(mcap_io.KEYPOINT_DETECTIONS_TOPIC, golden, 2)
+    assert mcap_io.read_detections(path, mcap_io.BLOB_DETECTIONS_TOPIC) == [golden]
+    assert mcap_io.read_detections(path, mcap_io.KEYPOINT_DETECTIONS_TOPIC) == [golden]
+
+
+def _legacy_tags(tags: recording_pb2.AprilTagRobotTags, with_roi: bool) -> JsonObject:
+    roi: JsonValue = [tags.roi.x, tags.roi.y, tags.roi.w, tags.roi.h] if with_roi else None
+    return {
+        "image_stamp_ns": tags.image_stamp_ns,
+        "frame_id": tags.frame_id,
+        "camera": {
+            "fx": tags.camera.fx,
+            "fy": tags.camera.fy,
+            "cx": tags.camera.cx,
+            "cy": tags.camera.cy,
+            "width": tags.camera.width,
+            "height": tags.camera.height,
+        },
+        "tag_size_m": tags.tag_size_m,
+        "roi": roi,
+        "detections": [
+            {
+                "id": det.id,
+                "corners": [[c.u, c.v] for c in det.corners],
+                "decision_margin": None,
+                "solutions": [
+                    {
+                        "rvec": list(sol.rvec),
+                        "tvec": list(sol.tvec),
+                        "reprojection_error_px": sol.reprojection_error_px,
+                    }
+                    for sol in det.solutions
+                ],
+            }
+            for det in tags.detections
+        ],
+    }
+
+
+def test_legacy_robot_tags_json_becomes_the_generated_message() -> None:
+    golden = recording_pb2.AprilTagRobotTags.FromString(_fixture("apriltag_robot_tags.hex"))
+    assert sysid_io.robot_tags_from_json(_legacy_tags(golden, with_roi=True)) == golden
+    full_frame = sysid_io.robot_tags_from_json(_legacy_tags(golden, with_roi=False))
+    assert not full_frame.HasField("roi")
+    assert not full_frame.detections[0].HasField("decision_margin")
+
+
+def test_robot_tags_protobuf_channel_reads_back_as_numpy(tmp_path: Path) -> None:
+    golden = recording_pb2.AprilTagRobotTags.FromString(_fixture("apriltag_robot_tags.hex"))
+    path = tmp_path / "tags.mcap"
+    with mcap_write.McapWriter(path) as writer:
+        writer.log_proto(sysid_io.ROBOT_TAGS_TOPIC, golden, 7)
+    (frame,) = sysid_io.load_robot_tags(path)
+    assert (frame.log_time_ns, frame.image_stamp_ns) == (7, golden.image_stamp_ns)
+    assert frame.roi == (820, 410, 240, 236)
+    (det,) = frame.detections
+    assert det.decision_margin is None
+    assert det.corners_aruco_order_px.tolist()[0] == [900.1, 480.2]
+    assert det.solutions[0].tvec_camera_m.tolist() == [-0.05, 0.02, 0.71]

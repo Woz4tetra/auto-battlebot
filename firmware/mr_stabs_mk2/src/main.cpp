@@ -15,6 +15,7 @@
 #include <esp_timer.h>
 #include <espnow_link.h>
 #include <i2c_bus.h>
+#include <link_codec.h>
 #include <motor_guard.h>
 #include <tuning_store.h>
 #include <updown_sensor.h>
@@ -145,6 +146,42 @@ void stop_escs() {
     set_led_intensity(0);
 }
 
+void fill_imu(const diag_data_t &diag, auto_battlebot_msg_link_Imu &imu) {
+    imu.accel_x = diag.accel_x;
+    imu.accel_y = diag.accel_y;
+    imu.accel_z = diag.accel_z;
+    imu.orientation_x = diag.orientation_x;
+    imu.orientation_y = diag.orientation_y;
+    imu.orientation_z = diag.orientation_z;
+    const updown_sensor::vector3_t *linear_accel = accel->get_linear_accel_mps2_chip();
+    imu.linear_accel_x = linear_accel->x;
+    imu.linear_accel_y = linear_accel->y;
+    imu.linear_accel_z = linear_accel->z;
+    const updown_sensor::vector3_t *gyro = accel->get_gyro_rad_s_chip();
+    imu.gyro_x = gyro->x * RAD_TO_DEG;
+    imu.gyro_y = gyro->y * RAD_TO_DEG;
+    const uint8_t calib_stat = accel->get_status().calibration;
+    imu.imu_calib_sys = (calib_stat >> 6) & 0x03;
+    imu.imu_calib_gyro = (calib_stat >> 4) & 0x03;
+    imu.imu_calib_accel = (calib_stat >> 2) & 0x03;
+    imu.imu_calib_mag = calib_stat & 0x03;
+}
+
+void fill_guard(const diag_data_t &diag, auto_battlebot_msg_link_MotorGuard &out) {
+    out.motor_rise_left = diag.motor_rise_left_c;
+    out.motor_rise_right = diag.motor_rise_right_c;
+    out.motor_speed_left = diag.motor_speed_left_rad_s;
+    out.motor_speed_right = diag.motor_speed_right_rad_s;
+    out.motor_amps_left = diag.motor_amps_est_left;
+    out.motor_amps_right = diag.motor_amps_est_right;
+    out.guard_scale = diag.guard_scale;
+    out.guard_gain = diag.guard_shunt_gain;
+    out.guard_state = static_cast<uint8_t>(diag.guard_state);
+    out.guard_sensors = static_cast<uint8_t>(diag.guard_sensors);
+    out.stall_flags = diag.stall_flags;
+    out.erpm_crc_errors = diag.erpm_crc_errors;
+}
+
 void publish_diag(diag_data_t &diag, bool autonomy_enabled, bool espnow_active, uint32_t now_ms) {
     diag.motor_rise_left_c = guard.rise_c(0);
     diag.motor_rise_right_c = guard.rise_c(1);
@@ -163,52 +200,31 @@ void publish_diag(diag_data_t &diag, bool autonomy_enabled, bool espnow_active, 
     diag_server.update(&diag);
     last_espnow_driving = espnow_active;
     if (!ESPNOW_ENABLED) return;
-    espnow_protocol::TelemetryPayload telemetry = {};
+    auto_battlebot_msg_link_Telemetry telemetry = auto_battlebot_msg_link_Telemetry_init_zero;
     telemetry.timestamp_ms = diag.timestamp_ms;
     telemetry.loop_us = diag.loop_us;
     telemetry.a_percent = diag.a_percent;
     telemetry.b_percent = diag.b_percent;
     telemetry.left_cmd = diag.left_cmd;
     telemetry.right_cmd = diag.right_cmd;
-    telemetry.accel_x = diag.accel_x;
-    telemetry.accel_y = diag.accel_y;
-    telemetry.accel_z = diag.accel_z;
-    telemetry.orientation_x = diag.orientation_x;
-    telemetry.orientation_y = diag.orientation_y;
-    telemetry.orientation_z = diag.orientation_z;
+    telemetry.yaw_rate = diag.yaw_rate_cw_dps;
+    link_codec::set_if_finite(diag.yaw_rate_cmd_cw_dps, telemetry.has_yaw_rate_cmd,
+                              telemetry.yaw_rate_cmd);
     telemetry.pid_setpoint = diag.pid_setpoint;
     telemetry.pid_output = diag.pid_output;
-    telemetry.pack_volts = diag.pack_volts;
-    telemetry.pack_amps_discharge = diag.pack_amps_discharge;
-    telemetry.yaw_rate_cw_dps = diag.yaw_rate_cw_dps;
-    telemetry.yaw_rate_cmd_cw_dps = diag.yaw_rate_cmd_cw_dps;
-    updown_sensor::vector3_t *linear_accel = accel->get_linear_accel_mps2_chip();
-    telemetry.linear_accel_x_mps2 = linear_accel->x;
-    telemetry.linear_accel_y_mps2 = linear_accel->y;
-    telemetry.linear_accel_z_mps2 = linear_accel->z;
-    updown_sensor::vector3_t *gyro = accel->get_gyro_rad_s_chip();
-    telemetry.gyro_x_dps = gyro->x * RAD_TO_DEG;
-    telemetry.gyro_y_dps = gyro->y * RAD_TO_DEG;
-    telemetry.imu_calib_stat = accel->get_status().calibration;
-    telemetry.radio_connected = diag.radio_connected;
+    link_codec::set_if_finite(diag.pack_volts, telemetry.has_vbat, telemetry.vbat);
+    link_codec::set_if_finite(diag.pack_amps_discharge, telemetry.has_ibat, telemetry.ibat);
     telemetry.armed = diag.armed;
-    telemetry.autonomy_switch_sa = autonomy_enabled;
+    telemetry.radio_connected = diag.radio_connected;
+    telemetry.autonomy_enabled = autonomy_enabled;
     telemetry.button_state = diag.button_state;
     telemetry.flip_switch = diag.flip_switch;
     telemetry.is_upside_down = diag.is_upside_down;
-    telemetry.espnow_driving = espnow_active;
-    telemetry.motor_rise_left_c = diag.motor_rise_left_c;
-    telemetry.motor_rise_right_c = diag.motor_rise_right_c;
-    telemetry.motor_speed_left_rad_s = diag.motor_speed_left_rad_s;
-    telemetry.motor_speed_right_rad_s = diag.motor_speed_right_rad_s;
-    telemetry.motor_amps_est_left = diag.motor_amps_est_left;
-    telemetry.motor_amps_est_right = diag.motor_amps_est_right;
-    telemetry.guard_scale = diag.guard_scale;
-    telemetry.guard_shunt_gain = diag.guard_shunt_gain;
-    telemetry.guard_state = static_cast<uint8_t>(diag.guard_state);
-    telemetry.guard_sensors = static_cast<uint8_t>(diag.guard_sensors);
-    telemetry.stall_flags = diag.stall_flags;
-    telemetry.erpm_crc_errors = diag.erpm_crc_errors;
+    fill_imu(diag, telemetry.imu);
+    telemetry.has_imu = true;
+    fill_guard(diag, telemetry.guard);
+    telemetry.has_guard = true;
+    telemetry.espnow.espnow_active = espnow_active;
     espnow.send_telemetry(telemetry, now_ms);
 }
 
@@ -548,9 +564,9 @@ void loop() {
     bool espnow_active = false;
     if (drive_gate::substitution_active(ESPNOW_ENABLED, ESPNOW_COMMAND_SUBSTITUTION,
                                         radio_data->autonomy_enabled, espnow.fresh(now_ms))) {
-        const espnow_protocol::CommandPayload &cmd = espnow.latest();
-        radio_data->a_percent = -100.0f * cmd.ch0_value;
-        radio_data->b_percent = 100.0f * cmd.ch1_value;
+        const espnow_protocol::DriveCommand &cmd = espnow.latest();
+        radio_data->a_percent = -100.0f * cmd.channel_a;
+        radio_data->b_percent = 100.0f * cmd.channel_b;
         espnow_active = true;
     }
 

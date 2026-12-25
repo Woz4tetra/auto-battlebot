@@ -24,8 +24,9 @@ from mcap.reader import McapReader, make_reader
 from mcap.records import Schema
 from mcap_protobuf.decoder import DecoderFactory as _ProtobufDecoderFactory
 
-from auto_battlebot.json_types import JsonObject, JsonValue, to_float, to_int
-from auto_battlebot.msg import recording_pb2
+from auto_battlebot.json_types import JsonObject, JsonScalar, JsonValue, to_float, to_int
+from auto_battlebot.msg import diagnostics_pb2, recording_pb2
+from auto_battlebot.msg.status import status_pb2
 
 _H264_IDR_NAL_TYPE = 5
 DIAGNOSTICS_TOPIC = "/diagnostics"
@@ -41,6 +42,7 @@ FIELD_MARKERS_TOPIC = "/field_markers"
 FIELD_POINTS_TOPIC = "/field_points"
 ROBOT_MARKERS_TOPIC = "/robot_markers"
 LOG_TOPIC = "/log"
+TRACKS_TOPIC = "/status/tracks"
 
 ENCODING_PROTOBUF = "protobuf"
 ENCODING_JSON = "json"
@@ -431,6 +433,62 @@ def decode_frame_meta(data: bytes) -> recording_pb2.FrameMeta:
     )
 
 
+@dataclass(frozen=True)
+class TrackedRobot:
+    """One robot of `/status/tracks`: field-frame pose in meters and radians, image fractions."""
+
+    id: str
+    label: str
+    ours: bool
+    x: float
+    y: float
+    yaw: float
+    image: tuple[float, float] | None
+    stale: bool = False
+
+
+@dataclass(frozen=True)
+class Tracks:
+    """The field size and tracked robots of one `/status/tracks` message."""
+
+    field_x: float
+    field_y: float
+    robots: list[TrackedRobot]
+
+
+def decode_tracks(data: bytes) -> Tracks:
+    """Decode a `/status/tracks` message from either encoding."""
+    if encoding_of(data) == ENCODING_PROTOBUF:
+        msg = status_pb2.Tracks.FromString(bytes(data))
+        return Tracks(msg.field_x, msg.field_y, [_proto_tracked_robot(r) for r in msg.robots])
+    payload = decode_json(data)
+    return Tracks(
+        to_float(payload.get("field_x", 0.0), "field_x"),
+        to_float(payload.get("field_y", 0.0), "field_y"),
+        [_json_tracked_robot(_json_object(r, "robot")) for r in _json_list(payload["robots"])],
+    )
+
+
+def _proto_tracked_robot(r: status_pb2.TrackedRobot) -> TrackedRobot:
+    image = (r.image.u, r.image.v) if r.HasField("image") else None
+    return TrackedRobot(r.id, r.label, r.ours, r.x, r.y, r.yaw, image)
+
+
+def _json_tracked_robot(r: JsonObject) -> TrackedRobot:
+    raw = r.get("image")
+    point = _json_object(raw, "image") if raw else None
+    return TrackedRobot(
+        id=str(r.get("id", "")),
+        label=str(r.get("label", "")),
+        ours=bool(r.get("ours", False)),
+        x=to_float(r["x"], "x"),
+        y=to_float(r["y"], "y"),
+        yaw=to_float(r.get("yaw", math.nan), "yaw"),
+        image=(to_float(point["u"], "u"), to_float(point["v"], "v")) if point else None,
+        stale=bool(r.get("stale", False)),
+    )
+
+
 def frame_meta_svo_path(data: bytes) -> str:
     """The separate SVO path an older JSON `/camera/frame_meta` names, or empty."""
     if encoding_of(data) != ENCODING_JSON:
@@ -446,24 +504,73 @@ class DiagnosticStatus(TypedDict):
     values: JsonObject
 
 
+@dataclass
+class DiagnosticSection:
+    """One subsection of a `/diagnostics/<module>` message; level is 0 OK to 3 STALE."""
+
+    level: int = 0
+    message: str = ""
+    values: JsonObject = field(default_factory=dict)
+    age_ms: float = 0.0
+    held: bool = False
+
+
+def decode_diagnostics(data: bytes) -> dict[str, DiagnosticSection]:
+    """Every section of a `/diagnostics/<module>` message by name, held ones included."""
+    if encoding_of(data) == ENCODING_PROTOBUF:
+        msg = diagnostics_pb2.Diagnostics.FromString(bytes(data))
+        return {name: _proto_section(msg.sections[name]) for name in sorted(msg.sections)}
+    return {
+        name: _json_section(_json_object(section, name))
+        for name, section in decode_json(data).items()
+    }
+
+
+def _proto_section(section: diagnostics_pb2.DiagnosticSection) -> DiagnosticSection:
+    return DiagnosticSection(
+        level=max(section.level - diagnostics_pb2.DIAGNOSTIC_LEVEL_OK, 0),
+        message=section.message,
+        values={key: _proto_scalar(section.values[key]) for key in sorted(section.values)},
+        age_ms=section.age_ms,
+        held=section.held,
+    )
+
+
+def _proto_scalar(value: diagnostics_pb2.DiagnosticValue) -> JsonScalar:
+    kind = value.WhichOneof("kind")
+    if kind == "text":
+        return value.text
+    if kind == "integer":
+        return value.integer
+    return value.number if kind == "number" and math.isfinite(value.number) else None
+
+
+def _json_section(section: JsonObject) -> DiagnosticSection:
+    return DiagnosticSection(
+        level=to_int(section.get("level", 0), "level"),
+        message=str(section.get("message", "")),
+        values=dict(_json_object(section.get("values", {}), "values")),
+        age_ms=to_float(section.get("age_ms", 0.0), "age_ms"),
+        held=bool(section.get("held", False)),
+    )
+
+
 def decode_diagnostic_array(data: bytes) -> list[DiagnosticStatus]:
     """One status per diagnostic section that is not held."""
     topic = topic_of(data)
     module = (
         topic[len(DIAGNOSTICS_TOPIC_PREFIX) :] if topic.startswith(DIAGNOSTICS_TOPIC_PREFIX) else ""
     )
-    payload = decode_json(data)
-    sections = {name: _json_object(section, name) for name, section in payload.items()}
     return [
         {
-            "level": to_int(section.get("level", 0), "level"),
+            "level": section.level,
             "name": name,
-            "message": str(section.get("message", "")),
+            "message": section.message,
             "hardware_id": module,
-            "values": dict(_json_object(section.get("values", {}), "values")),
+            "values": section.values,
         }
-        for name, section in sections.items()
-        if not section.get("held", False)
+        for name, section in decode_diagnostics(data).items()
+        if not section.held
     ]
 
 
@@ -716,68 +823,47 @@ def decode_tf_message(data: bytes) -> list[Transform]:
     ]
 
 
-@dataclass
-class DetectionKeypoint:
-    x: float
-    y: float
-    confidence: float
-
-
-@dataclass
-class Detection:
-    x1: float
-    y1: float
-    x2: float
-    y2: float
-    confidence: float
-    class_id: int
-    label: str
-    keypoints: list[DetectionKeypoint] = field(default_factory=list)
-
-
-@dataclass
-class Detections:
-    stamp: float
-    image_width: int
-    image_height: int
-    detections: list[Detection] = field(default_factory=list)
-
-    @property
-    def stamp_ns(self) -> int:
-        return int(round(self.stamp * 1e9))
-
-
-def decode_detections(data: bytes) -> Detections:
-    """Decode a detections message (JSON payload, ``auto_battlebot.Detections``)."""
-    payload = decode_json(data)
-    return Detections(
+def detections_from_json(payload: JsonObject) -> recording_pb2.Detections:
+    """The JSON detections payload of older recordings as the generated message."""
+    return recording_pb2.Detections(
         stamp=to_float(payload["stamp"], "stamp"),
-        image_width=to_int(payload["w"], "w"),
-        image_height=to_int(payload["h"], "h"),
-        detections=[
-            _decode_detection(_json_object(det, "det")) for det in _json_list(payload["dets"])
-        ],
+        w=to_int(payload["w"], "w"),
+        h=to_int(payload["h"], "h"),
+        dets=[_detection_from_json(_json_object(d, "det")) for d in _json_list(payload["dets"])],
     )
 
 
-def _decode_detection(det: JsonObject) -> Detection:
+def _detection_from_json(det: JsonObject) -> recording_pb2.Detection:
     keypoints = [_json_list(kp) for kp in _json_list(det.get("kps", []))]
-    return Detection(
+    return recording_pb2.Detection(
         x1=to_float(det["x1"], "x1"),
         y1=to_float(det["y1"], "y1"),
         x2=to_float(det["x2"], "x2"),
         y2=to_float(det["y2"], "y2"),
-        confidence=to_float(det["conf"], "conf"),
+        conf=to_float(det["conf"], "conf"),
         class_id=to_int(det["class_id"], "class_id"),
         label=str(det["label"]),
-        keypoints=[
-            DetectionKeypoint(x=to_float(kp[0]), y=to_float(kp[1]), confidence=to_float(kp[2]))
+        kps=[
+            recording_pb2.Keypoint(x=to_float(kp[0]), y=to_float(kp[1]), confidence=to_float(kp[2]))
             for kp in keypoints
         ],
     )
 
 
-def read_detections(path: Path | str, topic: str = BLOB_DETECTIONS_TOPIC) -> list[Detections]:
+def decode_detections(data: bytes) -> recording_pb2.Detections:
+    """Decode a detections message from either encoding."""
+    if encoding_of(data) == ENCODING_PROTOBUF:
+        return recording_pb2.Detections.FromString(bytes(data))
+    return detections_from_json(decode_json(data))
+
+
+def detections_stamp_ns(detections: recording_pb2.Detections) -> int:
+    return int(round(detections.stamp * 1e9))
+
+
+def read_detections(
+    path: Path | str, topic: str = BLOB_DETECTIONS_TOPIC
+) -> list[recording_pb2.Detections]:
     """Read every detections message on a topic from an MCAP recording, in log-time order."""
     return [decode_detections(data) for _topic, _ts, data in iter_messages(path, [topic])]
 

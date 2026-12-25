@@ -9,3 +9,82 @@ message FrameMeta {
   // Frame index within the /camera/video stream; -1 when video recording is off.
   sint64 video_frame_index = 2;
 }
+
+// Keypoint in image pixels.
+message Keypoint {
+  double x = 1;
+  double y = 2;
+  double confidence = 3;
+}
+
+message Detection {
+  double x1 = 1;
+  double y1 = 2;
+  double x2 = 3;
+  double y2 = 4;
+  double conf = 5;
+  int32 class_id = 6;
+  string label = 7;
+  // Empty for detectors without keypoints.
+  repeated Keypoint kps = 8;
+}
+
+// /keypoint_detections, one per processed frame.
+message Detections {
+  // Frame stamp, s.
+  double stamp = 1;
+  // Image size, pixels.
+  int32 w = 2;
+  int32 h = 3;
+  repeated Detection dets = 4;
+}
+
+message CameraIntrinsics {
+  double fx = 1;
+  double fy = 2;
+  double cx = 3;
+  double cy = 4;
+  int32 width = 5;
+  int32 height = 6;
+}
+
+// Pixel rectangle.
+message PixelRoi {
+  int32 x = 1;
+  int32 y = 2;
+  int32 w = 3;
+  int32 h = 4;
+}
+
+message PixelPoint {
+  double u = 1;
+  double v = 2;
+}
+
+// One solvePnPGeneric IPPE_SQUARE solution; rvec/tvec map tag to camera.
+message PnpSolution {
+  repeated double rvec = 1; // 3 values, Rodrigues
+  repeated double tvec = 2; // 3 values, m
+  double reprojection_error_px = 3;
+}
+
+message TagDetection {
+  int32 id = 1;
+  // 4 corners in OpenCV aruco order: clockwise from the marker's top-left.
+  repeated PixelPoint corners = 2;
+  optional double decision_margin = 3;
+  // Sorted by reprojection error, ascending.
+  repeated PnpSolution solutions = 4;
+}
+
+// /apriltag/robot_tags: robot AprilTag detections for one frame, with both IPPE solutions.
+message AprilTagRobotTags {
+  // Frame image stamp, ns.
+  uint64 image_stamp_ns = 1;
+  string frame_id = 2;
+  CameraIntrinsics camera = 3;
+  double tag_size_m = 4;
+  // Region searched; absent when the full frame was searched.
+  PixelRoi roi = 5;
+  repeated TagDetection detections = 6;
+}

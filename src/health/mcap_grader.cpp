@@ -1,5 +1,6 @@
 #include "health/mcap_grader.hpp"
 
+#include <google/protobuf/json/json.h>
 #include <spdlog/fmt/fmt.h>
 
 #include <cmath>
@@ -9,6 +10,10 @@
 #include <numbers>
 #include <set>
 #include <string_view>
+
+#include "auto_battlebot/msg/diagnostics.pb.h"
+#include "auto_battlebot/msg/status/status.pb.h"
+#include "auto_battlebot/msg/telemetry.pb.h"
 
 namespace auto_battlebot {
 namespace {
@@ -32,6 +37,74 @@ constexpr double kShutdownTailS = 1.0;
 
 const std::set<std::string, std::less<>> kCrsfSubsections = {"link_statistics", "battery",
                                                              "attitude", "flight_mode"};
+
+struct Payload {
+    std::string_view encoding;
+    std::string_view bytes;
+};
+
+template <typename Message>
+json proto_to_json(std::string_view bytes) {
+    Message message;
+    if (!message.ParseFromArray(bytes.data(), static_cast<int>(bytes.size()))) return {};
+    google::protobuf::json::PrintOptions options;
+    options.preserve_proto_field_names = true;
+    options.always_print_fields_with_no_presence = true;
+    std::string text;
+    if (!google::protobuf::json::MessageToJsonString(message, &text, options).ok()) return {};
+    return json::parse(text, nullptr, false);
+}
+
+json parse(const Payload &payload) { return json::parse(payload.bytes, nullptr, false); }
+
+template <typename Message>
+json parse_status(const Payload &payload) {
+    return payload.encoding == "protobuf" ? proto_to_json<Message>(payload.bytes) : parse(payload);
+}
+
+json parse_telemetry(const Payload &payload) {
+    if (payload.encoding != "protobuf") return parse(payload);
+    const json message = proto_to_json<msg::RobotTelemetry>(payload.bytes);
+    if (!message.is_object()) return {};
+    json flat = message.value("robot", json::object());
+    for (const char *group : {"imu", "guard", "espnow"}) {
+        const auto it = flat.find(group);
+        if (it == flat.end()) continue;
+        const json fields = *it;
+        flat.erase(it);
+        flat.update(fields);
+    }
+    return flat;
+}
+
+json scalar(const msg::DiagnosticValue &value) {
+    switch (value.kind_case()) {
+        case msg::DiagnosticValue::kNumber:
+            return std::isfinite(value.number()) ? json(value.number()) : json(nullptr);
+        case msg::DiagnosticValue::kInteger:
+            return value.integer();
+        case msg::DiagnosticValue::kText:
+            return value.text();
+        case msg::DiagnosticValue::KIND_NOT_SET:
+            break;
+    }
+    return nullptr;
+}
+
+json parse_diagnostics(const Payload &payload) {
+    if (payload.encoding != "protobuf") return parse(payload);
+    msg::Diagnostics message;
+    if (!message.ParseFromArray(payload.bytes.data(), static_cast<int>(payload.bytes.size()))) {
+        return {};
+    }
+    json sections = json::object();
+    for (const auto &[name, section] : message.sections()) {
+        json values = json::object();
+        for (const auto &[key, value] : section.values()) values[key] = scalar(value);
+        sections[name] = {{"held", section.held()}, {"values", std::move(values)}};
+    }
+    return sections;
+}
 
 std::string lower(std::string text) {
     for (char &c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -100,7 +173,7 @@ class Replay {
         }
     }
 
-    void handle(std::string_view topic, double t, std::string_view payload) {
+    void handle(std::string_view topic, double t, const Payload &payload) {
         advance_to(t);
         if (topic == kFrameMeta || (topic == kVideo && !has_frame_meta_)) {
             monitor_.add_link_events(MonitorLink::CAMERA_FRAMES, t);
@@ -108,48 +181,52 @@ class Replay {
             if (!has_system_) initialized_ = true;
             monitor_.add_link_events(MonitorLink::PERCEPTION, t);
         } else if (topic == kSystem) {
-            handle_system(parse(payload));
+            handle_system(parse_status<msg::status::System>(payload));
         } else if (topic == kTracks) {
             monitor_.add_link_events(MonitorLink::FILTER, t);
-            handle_tracks(t, parse(payload));
+            handle_tracks(t, parse_status<msg::status::Tracks>(payload));
         } else if (topic == kTelemetry) {
-            handle_telemetry(t, parse(payload));
+            handle_telemetry(t, parse_telemetry(payload));
         } else if (topic == kEspNowDiagnostics) {
-            for_each_fresh_subsection(parse(payload), [&](const std::string &name, const json &s) {
-                if (name != "link") return;
-                if (const auto ack = number(s.value("values", json::object()), "ack_percent")) {
-                    ack_ = Sample{t, *ack};
-                }
-            });
-        } else if (topic == kOpenTxDiagnostics) {
-            for_each_fresh_subsection(parse(payload), [&](const std::string &name, const json &s) {
-                if (kCrsfSubsections.count(name) != 0) {
-                    monitor_.add_link_events(MonitorLink::CRSF_TELEMETRY, t);
-                } else if (name == "send") {
-                    monitor_.add_link_events(MonitorLink::TRANSMIT, t);
-                } else if (name == "switch_states") {
-                    const json values = s.value("values", json::object());
-                    if (const auto on = number(values, "autonomy_enabled")) {
-                        switch_on_ = *on != 0.0;
-                        saw_switch_ = true;
+            for_each_fresh_subsection(
+                parse_diagnostics(payload), [&](const std::string &name, const json &s) {
+                    if (name != "link") return;
+                    if (const auto ack = number(s.value("values", json::object()), "ack_percent")) {
+                        ack_ = Sample{t, *ack};
                     }
-                }
-            });
+                });
+        } else if (topic == kOpenTxDiagnostics) {
+            for_each_fresh_subsection(
+                parse_diagnostics(payload), [&](const std::string &name, const json &s) {
+                    if (kCrsfSubsections.count(name) != 0) {
+                        monitor_.add_link_events(MonitorLink::CRSF_TELEMETRY, t);
+                    } else if (name == "send") {
+                        monitor_.add_link_events(MonitorLink::TRANSMIT, t);
+                    } else if (name == "switch_states") {
+                        const json values = s.value("values", json::object());
+                        if (const auto on = number(values, "autonomy_enabled")) {
+                            switch_on_ = *on != 0.0;
+                            saw_switch_ = true;
+                        }
+                    }
+                });
         } else if (topic == kPolicyDiagnostics) {
-            for_each_fresh_subsection(parse(payload), [&](const std::string &name, const json &s) {
-                if (name != "policy") return;
-                if (const auto linear = number(s.value("values", json::object()), "linear")) {
-                    policy_linear_ = Sample{t, *linear};
-                    saw_policy_ = true;
-                }
-            });
+            for_each_fresh_subsection(
+                parse_diagnostics(payload), [&](const std::string &name, const json &s) {
+                    if (name != "policy") return;
+                    if (const auto linear = number(s.value("values", json::object()), "linear")) {
+                        policy_linear_ = Sample{t, *linear};
+                        saw_policy_ = true;
+                    }
+                });
         } else if (topic == kKalmanDiagnostics) {
-            for_each_fresh_subsection(parse(payload), [&](const std::string &name, const json &s) {
-                if (!name.starts_with(kOpponentPrefix)) return;
-                const auto sigma =
-                    number(s.value("values", json::object()), "position_sigma_major_axis_m");
-                if (sigma) sigma_by_track_[lower(name.substr(kOpponentPrefix.size()))] = *sigma;
-            });
+            for_each_fresh_subsection(
+                parse_diagnostics(payload), [&](const std::string &name, const json &s) {
+                    if (!name.starts_with(kOpponentPrefix)) return;
+                    const auto sigma =
+                        number(s.value("values", json::object()), "position_sigma_major_axis_m");
+                    if (sigma) sigma_by_track_[lower(name.substr(kOpponentPrefix.size()))] = *sigma;
+                });
         }
         set_expectations(t);
     }
@@ -201,10 +278,6 @@ class Replay {
     }
 
    private:
-    static json parse(std::string_view payload) {
-        return json::parse(payload.begin(), payload.end(), nullptr, false);
-    }
-
     template <typename F>
     static void for_each_fresh_subsection(const json &message, F &&f) {
         if (!message.is_object()) return;
@@ -357,15 +430,16 @@ class Replay {
     std::optional<Sample> ack_;
 };
 
-std::string_view payload_of(const mcap::MessageView &view) {
-    return {reinterpret_cast<const char *>(view.message.data), view.message.dataSize};
+Payload payload_of(const mcap::MessageView &view) {
+    return {view.channel->messageEncoding,
+            {reinterpret_cast<const char *>(view.message.data), view.message.dataSize}};
 }
 
 std::optional<std::string> transmitter_from_config(mcap::McapReader &reader) {
     mcap::ReadMessageOptions options;
     options.topicFilter = [](std::string_view topic) { return topic == kConfig; };
     for (const auto &view : reader.readMessages([](const mcap::Status &) {}, options)) {
-        const json message = json::parse(payload_of(view), nullptr, false);
+        const json message = parse_status<msg::status::ResolvedConfig>(payload_of(view));
         if (!message.is_object()) continue;
         for (const json &field : message.value("fields", json::array())) {
             if (field.value("section", "") == "transmitter" && field.value("key", "") == "type") {

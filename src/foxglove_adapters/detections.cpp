@@ -7,42 +7,29 @@
 namespace auto_battlebot {
 namespace foxglove_adapters {
 
-std::string to_detections_json(const DetectionsStamped &detections) {
-    std::string json;
-    json.reserve(64 + detections.detections.size() * 128);
-
-    char buffer[128];
-    std::snprintf(buffer, sizeof(buffer), "{\"stamp\":%.9f,\"w\":%d,\"h\":%d,\"dets\":[",
-                  detections.header.stamp, detections.image_width, detections.image_height);
-    json += buffer;
-
-    bool first = true;
+msg::Detections to_detections(const DetectionsStamped &detections) {
+    msg::Detections message;
+    message.set_stamp(detections.header.stamp);
+    message.set_w(detections.image_width);
+    message.set_h(detections.image_height);
+    message.mutable_dets()->Reserve(static_cast<int>(detections.detections.size()));
     for (const auto &det : detections.detections) {
-        if (!first) json += ',';
-        first = false;
-        std::snprintf(buffer, sizeof(buffer),
-                      "{\"x1\":%.1f,\"y1\":%.1f,\"x2\":%.1f,\"y2\":%.1f,\"conf\":%.4f,"
-                      "\"class_id\":%d,\"label\":\"",
-                      det.x1, det.y1, det.x2, det.y2, det.confidence, det.class_id);
-        json += buffer;
-        json += enum_to_string_lower(det.label);
-        json += '"';
-        if (!det.keypoints.empty()) {
-            json += ",\"kps\":[";
-            bool first_kp = true;
-            for (const auto &kp : det.keypoints) {
-                if (!first_kp) json += ',';
-                first_kp = false;
-                std::snprintf(buffer, sizeof(buffer), "[%.1f,%.1f,%.4f]", kp.x, kp.y,
-                              kp.confidence);
-                json += buffer;
-            }
-            json += ']';
+        msg::Detection *out = message.add_dets();
+        out->set_x1(det.x1);
+        out->set_y1(det.y1);
+        out->set_x2(det.x2);
+        out->set_y2(det.y2);
+        out->set_conf(det.confidence);
+        out->set_class_id(det.class_id);
+        out->set_label(enum_to_string_lower(det.label));
+        for (const auto &kp : det.keypoints) {
+            msg::Keypoint *keypoint = out->add_kps();
+            keypoint->set_x(kp.x);
+            keypoint->set_y(kp.y);
+            keypoint->set_confidence(kp.confidence);
         }
-        json += '}';
     }
-    json += "]}";
-    return json;
+    return message;
 }
 
 foxglove::schemas::ImageAnnotations to_image_annotations(const DetectionsStamped &detections) {

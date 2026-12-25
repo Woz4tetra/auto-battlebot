@@ -6,6 +6,7 @@
 #include <esp_now.h>
 #include <esp_wifi.h>
 #include <espnow_protocol.h>
+#include <link.pb.h>
 
 namespace espnow_link {
 
@@ -32,9 +33,9 @@ class EspNowLink {
     bool ota_in_progress() const { return ota_.active(); }
 
     bool fresh(uint32_t now_ms) const { return tracker_.fresh(now_ms); }
-    const espnow_protocol::CommandPayload &latest() const { return tracker_.latest(); }
+    const espnow_protocol::DriveCommand &latest() const { return tracker_.latest(); }
 
-    void send_telemetry(espnow_protocol::TelemetryPayload &telemetry, uint32_t now_ms);
+    void send_telemetry(auto_battlebot_msg_link_Telemetry &telemetry, uint32_t now_ms);
 
     void fill_status(espnow_status_t &out, uint32_t now_ms) const;
 

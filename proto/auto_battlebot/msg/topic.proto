@@ -1,0 +1,24 @@
+syntax = "proto3";
+
+package auto_battlebot.msg;
+
+import "google/protobuf/descriptor.proto";
+
+// The topic the app publishes a status message on.
+message StatusTopic {
+  string name = 1;
+  // The relay re-sends the last message to a new subscriber.
+  bool latch = 2;
+  // Highest publish rate, Hz; 0 publishes every message.
+  double rate_hz = 3;
+}
+
+// The topic a client publishes a command message on.
+message CommandTopic {
+  string name = 1;
+}
+
+extend google.protobuf.MessageOptions {
+  StatusTopic status_topic = 50001;
+  CommandTopic command_topic = 50002;
+}
