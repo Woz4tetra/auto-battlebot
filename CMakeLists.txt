@@ -24,19 +24,26 @@ if(NOT AUTO_BATTLEBOT_SANITIZER MATCHES "^(none|address|thread)$")
         "AUTO_BATTLEBOT_SANITIZER='${AUTO_BATTLEBOT_SANITIZER}' is invalid. Valid values: none, address, thread")
 endif()
 if(NOT AUTO_BATTLEBOT_SANITIZER STREQUAL "none")
-    message("Building with -fsanitize=${AUTO_BATTLEBOT_SANITIZER}")
+    set(SANITIZER_FLAGS "-fsanitize=${AUTO_BATTLEBOT_SANITIZER}")
+    if(AUTO_BATTLEBOT_SANITIZER STREQUAL "address")
+        list(APPEND SANITIZER_FLAGS "-fsanitize=undefined")
+    endif()
+    list(TRANSFORM SANITIZER_FLAGS PREPEND "-Xcompiler=" OUTPUT_VARIABLE CUDA_SANITIZER_FLAGS)
+    message("Building with ${SANITIZER_FLAGS}")
     add_compile_options(
-        "$<$<COMPILE_LANGUAGE:CXX>:-fsanitize=${AUTO_BATTLEBOT_SANITIZER}>"
+        "$<$<COMPILE_LANGUAGE:CXX>:${SANITIZER_FLAGS}>"
         "$<$<COMPILE_LANGUAGE:CXX>:-fno-omit-frame-pointer>"
         "$<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:GNU>>:-Wno-error=maybe-uninitialized>"
-        "$<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-fsanitize=${AUTO_BATTLEBOT_SANITIZER}>"
+        "$<$<COMPILE_LANGUAGE:CUDA>:${CUDA_SANITIZER_FLAGS}>"
         "$<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-fno-omit-frame-pointer>"
     )
     add_compile_definitions(AUTO_BATTLEBOT_SANITIZED)
     if(AUTO_BATTLEBOT_SANITIZER STREQUAL "thread")
         add_compile_definitions(AUTO_BATTLEBOT_THREAD_SANITIZED)
+    elseif(AUTO_BATTLEBOT_SANITIZER STREQUAL "address")
+        add_compile_definitions(PROTOBUF_MESSAGE_GLOBALS_TEMPORARY_OPTOUT)
     endif()
-    add_link_options(-fsanitize=${AUTO_BATTLEBOT_SANITIZER} -fno-omit-frame-pointer)
+    add_link_options(${SANITIZER_FLAGS} -fno-omit-frame-pointer)
 endif()
 
 
@@ -533,6 +540,11 @@ if(BUILD_TESTING)
     target_include_directories(auto_battlebot_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/tests
     )
+
+    if(AUTO_BATTLEBOT_SANITIZER STREQUAL "address")
+        set_source_files_properties(tests/msg/test_proto_schema.cpp PROPERTIES COMPILE_OPTIONS
+            "-fno-sanitize=null,nonnull-attribute,returns-nonnull-attribute")
+    endif()
 
     include(GoogleTest)
     if(NOT AUTO_BATTLEBOT_SANITIZER STREQUAL "none")

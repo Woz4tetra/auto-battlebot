@@ -15,6 +15,8 @@ class DiagnosticsLogger {
    public:
     static void initialize(std::vector<std::shared_ptr<DiagnosticsBackend>> backends);
 
+    static void shutdown();
+
     static bool is_initialized();
 
     static std::shared_ptr<DiagnosticsModuleLogger> get_logger(const std::string &name);
