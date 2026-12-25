@@ -1,75 +1,15 @@
-"""Binary protocol shared between the Genesis server and the C++ client."""
+"""Lockstep sim protocol: a version preamble, then length-prefixed sim.proto messages."""
 
 from __future__ import annotations
 
 import socket
 import struct
-from typing import NamedTuple
 
+from auto_battlebot.msg.sim import sim_pb2
 
-class Request(NamedTuple):
-    linear_x: float
-    linear_y: float
-    angular_z: float
-
-
-class ResponseHeader(NamedTuple):
-    width: int
-    height: int
-    tf_matrix: tuple[float, ...]
-    fx: float
-    fy: float
-    cx: float
-    cy: float
-    sim_time: float
-
-
-class MeasPose(NamedTuple):
-    measured: float
-    x: float
-    y: float
-    yaw: float
-
-
-REQUEST_FMT: str = "<ddd"
-REQUEST_SIZE: int = struct.calcsize(REQUEST_FMT)
-
-RESPONSE_HEADER_FMT: str = "<II16d4dd"
-RESPONSE_HEADER_SIZE: int = struct.calcsize(RESPONSE_HEADER_FMT)
-
-GT_POSE_FMT: str = "<ddd"
-GT_POSE_SIZE: int = struct.calcsize(GT_POSE_FMT)
-GT_COUNT_FMT: str = "<I"
-GT_COUNT_SIZE: int = struct.calcsize(GT_COUNT_FMT)
-
-MEAS_HEADER_FMT: str = "<dd"
-MEAS_HEADER_SIZE: int = struct.calcsize(MEAS_HEADER_FMT)
-MEAS_POSE_FMT: str = "<dddd"
-MEAS_POSE_SIZE: int = struct.calcsize(MEAS_POSE_FMT)
-
-
-def unpack_request(data: bytes) -> Request:
-    return Request._make(struct.unpack(REQUEST_FMT, data))
-
-
-def pack_response_header(header: ResponseHeader) -> bytes:
-    return struct.pack(
-        RESPONSE_HEADER_FMT,
-        header.width,
-        header.height,
-        *header.tf_matrix,
-        header.fx,
-        header.fy,
-        header.cx,
-        header.cy,
-        header.sim_time,
-    )
-
-
-def pack_meas_pose(pose: MeasPose) -> bytes:
-    return struct.pack(MEAS_POSE_FMT, *pose)
-
-
+PREAMBLE: bytes = b"auto-battlebot sim v2".ljust(24, b"\0")
+MAX_MESSAGE_BYTES: int = 64 * 1024 * 1024
+_LENGTH = struct.Struct("<I")
 _SOCK_BUF_SIZE: int = 4 * 1024 * 1024
 
 
@@ -90,5 +30,24 @@ def recv_all(sock: socket.socket, n: int) -> bytes:
     return bytes(buf)
 
 
-def send_all(sock: socket.socket, data: bytes | bytearray | memoryview) -> None:
-    sock.sendall(data)
+def accept_handshake(sock: socket.socket) -> None:
+    """Echo the client's version preamble, or raise when it speaks another protocol."""
+    if recv_all(sock, len(PREAMBLE)) != PREAMBLE:
+        raise ConnectionError(
+            "sim protocol mismatch: the C++ binary does not speak "
+            f"{PREAMBLE.rstrip(bytes(1)).decode()!r}. Rebuild it from this checkout."
+        )
+    sock.sendall(PREAMBLE)
+
+
+def recv_request(sock: socket.socket) -> sim_pb2.StepRequest:
+    (length,) = _LENGTH.unpack(recv_all(sock, _LENGTH.size))
+    if length > MAX_MESSAGE_BYTES:
+        raise ConnectionError(f"StepRequest length {length} is over {MAX_MESSAGE_BYTES} bytes")
+    return sim_pb2.StepRequest.FromString(recv_all(sock, length))
+
+
+def send_response(sock: socket.socket, response: sim_pb2.StepResponse) -> None:
+    payload = response.SerializeToString()
+    sock.sendall(_LENGTH.pack(len(payload)))
+    sock.sendall(payload)

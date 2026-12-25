@@ -11,6 +11,7 @@ proto/auto_battlebot/msg/
   calibration/      AprilTag capture messages, package auto_battlebot.msg.calibration
   telemetry.proto   RobotTelemetry (/robot/espnow_telemetry), wraps link.Telemetry
   link/link.proto   ESP-NOW payloads; link.options holds their nanopb sizes
+  sim/sim.proto     Lockstep sim TCP protocol, package auto_battlebot.msg.sim
   topic.proto       status_topic and command_topic message options
   common.proto      Enums and points shared by status and command
   camera.proto      CameraSettings and CameraSettingLimits
