@@ -69,6 +69,10 @@ The 2026-11-21 check changed these parts:
   `load_robot_telemetry`.
 - Line numbers, call-site counts, and test paths are refreshed.
 
+Phase 6 is on #147 and gate S1 passed (`docs/experiments/protobuf/2026-12-23_gate_s1.md`). A
+24-byte version preamble precedes the length-prefixed messages, because a neutral `StepRequest`
+encodes to 0 bytes and an older server would wait for the rest of its 24-byte request.
+
 ## Scope
 
 | Path | In scope | Reason |

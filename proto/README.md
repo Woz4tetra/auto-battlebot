@@ -8,6 +8,7 @@ C++, Python, TypeScript, and firmware code all use code generated from these fil
 ```
 proto/auto_battlebot/msg/
   recording.proto   FrameMeta (/camera/frame_meta)
+  sim/sim.proto     Lockstep sim TCP protocol, package auto_battlebot.msg.sim
   hello.proto       Gate T1 round trip; read only by the firmware hello tests
   hello.options     nanopb sizes for hello
 ```
