@@ -233,6 +233,7 @@ def asan_group(root: Path, selection: Selection) -> Group:
             "ASAN_OPTIONS": "protect_shadow_gap=0:replace_intrin=0:alloc_dealloc_mismatch=0"
             ":detect_container_overflow=0",
             "LSAN_OPTIONS": f"suppressions={root / 'lsan.supp'}",
+            "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1",
         },
     )
 

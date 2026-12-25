@@ -11,7 +11,8 @@ All arguments except --valgrind, --asan and --tsan are passed to the Google Test
 
 Options:
   --valgrind    Run tests under the Valgrind memory analyzer
-  --asan        Build in build-asan/ with AddressSanitizer and run the tests there
+  --asan        Build in build-asan/ with AddressSanitizer and
+                UndefinedBehaviorSanitizer and run the tests there
   --tsan        Build in build-tsan/ with ThreadSanitizer and run the tests there
   -h, --help    Show this help; use --gtest_help to show all GTest options
 
@@ -106,6 +107,7 @@ if [ "$USE_VALGRIND" = true ]; then
 elif [ "$SANITIZER" = address ]; then
     export ASAN_OPTIONS="protect_shadow_gap=0:replace_intrin=0:alloc_dealloc_mismatch=0:detect_container_overflow=0${ASAN_OPTIONS:+:$ASAN_OPTIONS}"
     export LSAN_OPTIONS="suppressions=${PROJECT_ROOT}/lsan.supp${LSAN_OPTIONS:+:$LSAN_OPTIONS}"
+    export UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1${UBSAN_OPTIONS:+:$UBSAN_OPTIONS}"
     TEST_CMD="$TEST_EXECUTABLE"
 elif [ "$SANITIZER" = thread ]; then
     export TSAN_OPTIONS="suppressions=${PROJECT_ROOT}/tsan.supp${TSAN_OPTIONS:+ $TSAN_OPTIONS}"
