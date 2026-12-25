@@ -19,6 +19,11 @@ same harness, with the receiver moving from the ESCs to the PCBA port.
 
 ## Why RP2350, not ESP32
 
+This choice is open until stage 2 layout starts. If software ELRS on an ESP32-S3 passes every gate in
+`docs/plans/mr_stabs_mk2_software_elrs_plan.md` by then, stage 2 uses the ESP32-S3 with no separate
+receiver. Otherwise the RP2350 plan below stands. That plan also covers the trainer timeout in my
+EdgeTX fork, which bears on risk 1 below.
+
 Mr Stabs Mk2 uses an ESP32-S3 mainly for WiFi: the SoftAP dashboard, live tunables, and OTA. WiFi is
 optional for Mk4, and USB upload is fine, which removes the ESP32's main advantage.
 

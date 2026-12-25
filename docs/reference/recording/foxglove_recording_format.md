@@ -722,7 +722,12 @@ venv/bin/python training/video_mcap_extract.py recording.mcap --frames out_dir/ 
 
 ## Simulation wire protocol
 
-`simulation/protocol.py` appends ground truth after the depth buffer: `uint32 num_robots`, then `num_robots * (x, y, yaw)` as float64 (24 bytes per robot). The first entry is our robot and the rest are opponents in config order. After the ground truth comes what perception delivered this tick from the sensing model (`auto_battlebot/perception/sensing_model.py`): one header (`delivered`, `capture_time` in sim seconds), then one pose per ground-truth slot in the same order. Flags travel as 0.0 or 1.0 so the block stays all float64.
+`auto_battlebot/kinematic_sim/protocol.py` and `src/simulation/sim_connection.cpp` exchange `proto/auto_battlebot/msg/sim/sim.proto` messages over TCP.
+
+1. On connect the client sends a 24-byte version preamble, `auto-battlebot sim v2` padded with NULs, and the server echoes it. A side that gets anything else logs a protocol mismatch and closes the connection. 24 bytes is the size of the packed request older builds send and wait for, so an old binary or server fails this step instead of hanging.
+2. Each tick the client sends one `StepRequest` and the server answers with one `StepResponse`. Each is prefixed by its length as a little-endian `u32`, at most 64 MiB.
+
+`ground_truth` has our robot first, then the opponents in config order. `measurement` is what perception delivered this tick from the sensing model (`auto_battlebot/perception/sensing_model.py`), with one pose per ground-truth slot in the same order.
 
 ## Python diagnostics loader (`diag_io`)
 
