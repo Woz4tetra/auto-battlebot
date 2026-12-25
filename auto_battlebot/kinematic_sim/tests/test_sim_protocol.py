@@ -1,49 +1,95 @@
-import re
+from __future__ import annotations
+
+import socket
 import struct
+import threading
+from collections.abc import Iterator
+
+import pytest
 
 from auto_battlebot.kinematic_sim import protocol
+from auto_battlebot.kinematic_sim.config.kinematic import KinematicSimConfig
+from auto_battlebot.kinematic_sim.kinematic_sim_server import KinematicServer
+from auto_battlebot.msg.sim import sim_pb2
 from auto_battlebot.paths import REPO_ROOT
 
 
-def test_request_round_trip() -> None:
-    request = protocol.unpack_request(struct.pack("<ddd", 0.5, 0.1, -0.25))
-    assert (request.linear_x, request.linear_y, request.angular_z) == (0.5, 0.1, -0.25)
+@pytest.fixture
+def pair() -> Iterator[tuple[socket.socket, socket.socket]]:
+    client, server = socket.socketpair()
+    client.settimeout(10)
+    server.settimeout(10)
+    with client, server:
+        yield client, server
 
 
-def test_response_header_matches_wire_size() -> None:
-    header = protocol.ResponseHeader(640, 480, tuple(float(i) for i in range(16)), 1, 2, 3, 4, 5.5)
-    packed = protocol.pack_response_header(header)
-    assert len(packed) == protocol.RESPONSE_HEADER_SIZE
-    assert struct.unpack(protocol.RESPONSE_HEADER_FMT, packed)[-1] == 5.5
+def _framed(message: sim_pb2.StepRequest) -> bytes:
+    payload = message.SerializeToString()
+    return struct.pack("<I", len(payload)) + payload
 
 
-def test_meas_pose_matches_wire_size() -> None:
-    packed = protocol.pack_meas_pose(protocol.MeasPose(1.0, 0.2, 0.3, 0.4))
-    assert len(packed) == protocol.MEAS_POSE_SIZE
+def test_preamble_is_as_long_as_the_packed_request_it_replaced() -> None:
+    assert len(protocol.PREAMBLE) == struct.calcsize("<ddd")
 
 
-def _cpp_struct_doubles(source: str, name: str) -> int:
-    body = re.search(rf"struct {name} \{{(.*?)\}};", source, re.S).group(1)
-    total = 0
-    for line in body.split(";"):
-        line = line.split("//")[0].strip()
-        match = re.match(r"(uint32_t|double)\s+(.*)", line)
-        if not match:
-            continue
-        for declarator in match.group(2).split(","):
-            count = re.search(r"\[(\d+)\]", declarator)
-            size = 4 if match.group(1) == "uint32_t" else 8
-            total += size * (int(count.group(1)) if count else 1)
-    return total
+def test_preamble_matches_the_cpp_client() -> None:
+    header = (REPO_ROOT / "include/simulation/sim_connection.hpp").read_text()
+    text = protocol.PREAMBLE.rstrip(b"\0").decode()
+    assert f'"{text}\\0\\0\\0", 24' in header
 
 
-def test_formats_match_cpp_header() -> None:
-    source = (REPO_ROOT / "src" / "simulation" / "sim_connection.cpp").read_text()
-    assert protocol.REQUEST_SIZE == _cpp_struct_doubles(source, "SimRequest")
-    assert protocol.RESPONSE_HEADER_SIZE == _cpp_struct_doubles(source, "SimResponseHeader")
-    assert protocol.GT_POSE_SIZE == 3 * 8
-    assert protocol.MEAS_HEADER_SIZE == 2 * 8
-    assert protocol.MEAS_POSE_SIZE == 4 * 8
-    assert "double x, y, yaw;" in source
-    assert "double delivered, capture_time;" in source
-    assert "double measured, x, y, yaw;" in source
+def test_handshake_echoes_the_preamble(pair: tuple[socket.socket, socket.socket]) -> None:
+    client, server = pair
+    client.sendall(protocol.PREAMBLE)
+    protocol.accept_handshake(server)
+    assert protocol.recv_all(client, len(protocol.PREAMBLE)) == protocol.PREAMBLE
+
+
+def test_packed_struct_client_is_refused(pair: tuple[socket.socket, socket.socket]) -> None:
+    client, server = pair
+    client.sendall(struct.pack("<ddd", 0.0, 0.0, 0.0))
+    with pytest.raises(ConnectionError, match="protocol mismatch.*Rebuild"):
+        protocol.accept_handshake(server)
+
+
+@pytest.mark.parametrize("command", [(0.5, 0.1, -0.25), (0.0, 0.0, 0.0)])
+def test_request_round_trip(
+    pair: tuple[socket.socket, socket.socket], command: tuple[float, float, float]
+) -> None:
+    client, server = pair
+    sent = sim_pb2.StepRequest(linear_x=command[0], linear_y=command[1], angular_z=command[2])
+    client.sendall(_framed(sent))
+    assert protocol.recv_request(server) == sent
+
+
+def test_oversized_length_is_refused(pair: tuple[socket.socket, socket.socket]) -> None:
+    client, server = pair
+    client.sendall(struct.pack("<I", protocol.MAX_MESSAGE_BYTES + 1))
+    with pytest.raises(ConnectionError, match="over"):
+        protocol.recv_request(server)
+
+
+def test_server_answers_each_request_with_a_complete_response(
+    pair: tuple[socket.socket, socket.socket],
+) -> None:
+    client, server = pair
+    cfg = KinematicSimConfig()
+    cfg.viewer.enable = False
+    cfg.sim.max_ticks = 2
+    sim = KinematicServer(cfg)
+    worker = threading.Thread(target=sim.handle_client, args=(server,), daemon=True)
+    worker.start()
+    for tick in range(2):
+        client.sendall(_framed(sim_pb2.StepRequest()))
+        (length,) = struct.unpack("<I", protocol.recv_all(client, 4))
+        response = sim_pb2.StepResponse.FromString(protocol.recv_all(client, length))
+        pixels = response.width * response.height
+        assert (response.width, response.height) == (cfg.camera.res_width, cfg.camera.res_height)
+        assert len(response.rgb) == pixels * 3
+        assert len(response.depth) == pixels * 4
+        assert len(response.tf_matrix) == 16
+        assert len(response.ground_truth) == 1 + len(cfg.opponents)
+        assert len(response.measurement.poses) == len(response.ground_truth)
+        assert response.sim_time == pytest.approx(tick * cfg.sim.dt)
+    worker.join(timeout=10)
+    assert not worker.is_alive()

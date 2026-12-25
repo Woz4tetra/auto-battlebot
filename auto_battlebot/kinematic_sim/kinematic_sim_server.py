@@ -6,7 +6,6 @@ import argparse
 import csv
 import math
 import socket
-import struct
 from collections import deque
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -36,20 +35,13 @@ from auto_battlebot.kinematic_sim.plants import PlantInterface, Pose, make_plant
 from auto_battlebot.kinematic_sim.plants.base import footprint_center
 from auto_battlebot.kinematic_sim.policy_opponent import PolicyOpponent, our_robot_box
 from auto_battlebot.kinematic_sim.protocol import (
-    GT_COUNT_FMT,
-    GT_POSE_FMT,
-    MEAS_HEADER_FMT,
-    REQUEST_SIZE,
-    MeasPose,
-    ResponseHeader,
+    accept_handshake,
     configure_socket,
-    pack_meas_pose,
-    pack_response_header,
-    recv_all,
-    send_all,
-    unpack_request,
+    recv_request,
+    send_response,
 )
 from auto_battlebot.kinematic_sim.viewer import Viewer
+from auto_battlebot.msg.sim import sim_pb2
 from auto_battlebot.perception.sensing_model import (
     Context,
     MeasurementModel,
@@ -322,21 +314,24 @@ class Perception:
         )
 
 
+def _pose_msg(pose: Pose) -> sim_pb2.Pose2D:
+    return sim_pb2.Pose2D(x=pose[0], y=pose[1], yaw=pose[2])
+
+
 class KinematicServer:
     def __init__(self, cfg: KinematicSimConfig) -> None:
         self._cfg = cfg
         cam = cfg.camera
         fx, fy, cx, cy = fov_to_intrinsics(cam.fov, cam.res_width, cam.res_height)
         tf_matrix = camera_view_matrix(cam.pos, cam.lookat)
-        self._header_const = ResponseHeader(
-            cam.res_width,
-            cam.res_height,
-            tuple(tf_matrix.flatten().tolist()),
-            fx,
-            fy,
-            cx,
-            cy,
-            0.0,
+        self._camera_fields = sim_pb2.StepResponse(
+            width=cam.res_width,
+            height=cam.res_height,
+            tf_matrix=tf_matrix.flatten().tolist(),
+            fx=fx,
+            fy=fy,
+            cx=cx,
+            cy=cy,
         )
         self._obstacles = load_hazards(cfg.obstacles_file) if cfg.obstacles_file else []
         if self._obstacles:
@@ -456,18 +451,22 @@ class KinematicServer:
 
     def _send_frame(self, conn: socket.socket, truth: list[Pose], frame: Frame) -> None:
         self._render_camera()
-        header = pack_response_header(self._header_const._replace(sim_time=self._sim_time))
-        gt = struct.pack(GT_COUNT_FMT, len(truth))
-        for pose in truth:
-            gt += struct.pack(GT_POSE_FMT, *pose)
-        meas = struct.pack(MEAS_HEADER_FMT, float(frame.delivered), frame.capture_time)
-        for measured, pose in zip(frame.measured, frame.poses):
-            meas += pack_meas_pose(MeasPose(float(measured), *pose))
-        send_all(conn, header)
-        send_all(conn, self._rgb.data)
-        send_all(conn, self._depth.data)
-        send_all(conn, gt)
-        send_all(conn, meas)
+        response = sim_pb2.StepResponse(
+            sim_time=self._sim_time,
+            rgb=self._rgb.tobytes(),
+            depth=self._depth.tobytes(),
+            ground_truth=[_pose_msg(pose) for pose in truth],
+            measurement=sim_pb2.Measurement(
+                delivered=frame.delivered,
+                capture_time=frame.capture_time,
+                poses=[
+                    sim_pb2.MeasuredPose(measured=measured, pose=_pose_msg(pose))
+                    for measured, pose in zip(frame.measured, frame.poses)
+                ],
+            ),
+        )
+        response.MergeFrom(self._camera_fields)
+        send_response(conn, response)
 
     def handle_client(self, conn: socket.socket) -> None:
         if not self._cfg.sim.trace_csv:
@@ -482,8 +481,7 @@ class KinematicServer:
         self._reset()
         cfg = self._cfg
         while cfg.sim.max_ticks == 0 or self._tick < cfg.sim.max_ticks:
-            data = recv_all(conn, REQUEST_SIZE)
-            request = unpack_request(data)
+            request = recv_request(conn)
 
             self._cmd_buf.append((request.linear_x, request.angular_z))
             applied = self._cmd_buf[0]
@@ -532,8 +530,8 @@ class KinematicServer:
         print(
             f"sim: [sim] max_ticks = {cfg.sim.max_ticks} reached after "
             f"{self._sim_time:.1f} s of sim time. Closing the connection, which is what makes the "
-            f"C++ side log 'failed to receive header' and exit. Set max_ticks = 0 to run without "
-            f"a limit.",
+            f"C++ side log 'failed to receive step response' and exit. Set max_ticks = 0 to run "
+            f"without a limit.",
             flush=True,
         )
 
@@ -560,6 +558,7 @@ class KinematicServer:
             configure_socket(conn)
             print(f"Client connected from {addr}")
             try:
+                accept_handshake(conn)
                 self.handle_client(conn)
             except (ConnectionError, BrokenPipeError, OSError) as e:
                 print(f"Client disconnected: {e}")
