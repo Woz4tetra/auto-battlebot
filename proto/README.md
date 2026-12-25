@@ -12,12 +12,12 @@ proto/auto_battlebot/msg/
   telemetry.proto   RobotTelemetry (/robot/espnow_telemetry), wraps link.Telemetry
   link/link.proto   ESP-NOW payloads; link.options holds their nanopb sizes
   diagnostics.proto Diagnostics (/diagnostics/<module>)
+  sim/sim.proto     Lockstep sim TCP protocol, package auto_battlebot.msg.sim
   topic.proto       status_topic and command_topic message options
   common.proto      Enums and points shared by status and command
   camera.proto      CameraSettings and CameraSettingLimits
   status/status.proto     /status/* messages
   command/command.proto   /command/* messages
-  sim/sim.proto     Lockstep sim TCP protocol, package auto_battlebot.msg.sim
   hello.proto       Gate T1 round trip; read only by the firmware hello tests
   hello.options     nanopb sizes for hello
 ```
