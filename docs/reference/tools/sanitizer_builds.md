@@ -40,3 +40,7 @@ NVIDIA's codec libraries start their own threads, and TSan's `calloc` intercepto
 | `Backends/H264BackendTest.*/ffmpeg_nvenc` | FFmpeg `h264_nvenc` |
 
 The libx264 and GStreamer cases of `H264BackendTest` still run under TSan. Nothing is skipped under ASan.
+
+## Condition variable waits under TSan
+
+`std::condition_variable::wait_for` calls `pthread_cond_clockwait`. GCC 11's libtsan intercepts `pthread_cond_timedwait` but not `pthread_cond_clockwait`, so TSan never sees the wait release its mutex and reports a double lock and false races. `tests/tsan_cond_clockwait.cpp` defines `pthread_cond_clockwait` in the TSan test binary as a call to `pthread_cond_timedwait`.
