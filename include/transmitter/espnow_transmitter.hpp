@@ -4,6 +4,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -13,7 +14,7 @@
 #include "diagnostics_logger/diagnostics_module_logger.hpp"
 #include "mcap_recorder/mcap_recorder.hpp"
 #include "publisher/output_channel.hpp"
-#include "serial/serial_port.hpp"
+#include "serial/background_serial_port.hpp"
 #include "transmitter/config.hpp"
 #include "transmitter/drive_processor_interface.hpp"
 #include "transmitter/transmitter_interface.hpp"
@@ -23,8 +24,13 @@ namespace auto_battlebot {
 
 class EspNowTransmitter : public TransmitterInterface {
    public:
+    using PortOpener = std::function<std::shared_ptr<SerialPort>(const std::string &path)>;
+
+    static std::shared_ptr<SerialPort> open_dongle(const std::string &path);
+
     EspNowTransmitter(const EspNowTransmitterConfiguration &config, std::shared_ptr<VizSink> sink,
-                      std::shared_ptr<McapRecorder> mcap_recorder);
+                      std::shared_ptr<McapRecorder> mcap_recorder,
+                      PortOpener open_port = open_dongle);
 
     bool initialize() override;
     CommandFeedback update() override;
@@ -42,7 +48,9 @@ class EspNowTransmitter : public TransmitterInterface {
     void handle_firmware_info(const espnow_protocol::FirmwareInfoPayload &info);
     void log_health();
     bool robot_ignored_commands_for(double seconds) const;
-    bool reconnect_if_needed();
+    void reconnect_if_needed();
+    void schedule_next_reconnect();
+    bool finish_opening(bool opened);
     bool write_command(const msg::link::Command &command);
     double limit_linear_acceleration(double linear_command);
 
@@ -51,7 +59,7 @@ class EspNowTransmitter : public TransmitterInterface {
     std::unique_ptr<DriveProcessorInterface> processor_;
     OutputChannel telemetry_channel_;
 
-    SerialPort dongle_;
+    BackgroundSerialPort dongle_;
     espnow_protocol::SerialFrameParser parser_;
     uint32_t seq_ = 0;
     bool enabled_ = false;

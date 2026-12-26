@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <memory>
@@ -109,6 +110,16 @@ class OpenTxTransmitterTest : public ::testing::Test {
         transmitter_->update();
     }
 
+    bool update_until_connected() {
+        const auto start = std::chrono::steady_clock::now();
+        while (std::chrono::steady_clock::now() - start < std::chrono::seconds(5)) {
+            transmitter_->update();
+            if (transmitter_->get_status().connected) return true;
+            usleep(1000);
+        }
+        return false;
+    }
+
     std::string read_master() {
         std::string text;
         char buffer[512];
@@ -182,10 +193,60 @@ TEST_F(OpenTxTransmitterTest, EveryOpenWritesThePrimingCommands) {
 
     std::this_thread::sleep_for(std::chrono::milliseconds(1100));
     transmitter_->update();
+    ASSERT_TRUE(update_until_connected());
     const std::string reopened = read_master();
     EXPECT_NE(reopened.find("telemetry on\r\n"), std::string::npos)
         << "a reopened port was not primed";
     EXPECT_NE(reopened.find("channels on\r\n"), std::string::npos);
+}
+
+TEST_F(OpenTxTransmitterTest, SlowReopenDoesNotBlockTheControlThread) {
+    constexpr auto kSlowOpen = std::chrono::milliseconds(500);
+    std::atomic<int> opens{0};
+    transmitter_ = std::make_unique<OpenTxTransmitter>(
+        button_config(), clock_, [&]() -> std::optional<std::string> {
+            if (opens++ > 0) std::this_thread::sleep_for(kSlowOpen);
+            return path_;
+        });
+    ASSERT_TRUE(transmitter_->initialize());
+    transmitter_->enable();
+
+    bool was_disconnected = false;
+    std::chrono::steady_clock::duration longest{};
+    const auto start = std::chrono::steady_clock::now();
+    while (std::chrono::steady_clock::now() - start < std::chrono::seconds(5)) {
+        const auto before = std::chrono::steady_clock::now();
+        transmitter_->update();
+        transmitter_->send({0.5, 0.0, 0.0});
+        longest = std::max(longest, std::chrono::steady_clock::now() - before);
+        const bool connected = transmitter_->get_status().connected;
+        if (!connected) was_disconnected = true;
+        if (was_disconnected && connected) break;
+        read_master();
+    }
+    EXPECT_TRUE(was_disconnected);
+    EXPECT_TRUE(transmitter_->get_status().connected);
+    EXPECT_LT(longest, kSlowOpen / 5);
+}
+
+TEST_F(OpenTxTransmitterTest, ReconnectsToANewPortAfterTheOldOneHangsUp) {
+    build(button_config());
+    ASSERT_TRUE(transmitter_->initialize());
+    transmitter_->enable();
+
+    close(master_);
+    close(slave_);
+    char name[256];
+    ASSERT_EQ(openpty(&master_, &slave_, name, nullptr, nullptr), 0);
+    fcntl(master_, F_SETFL, fcntl(master_, F_GETFL) | O_NONBLOCK);
+    path_ = name;
+    transmitter_->send({0.5, 0.0, 0.0});
+    EXPECT_FALSE(transmitter_->get_status().connected);
+    ASSERT_TRUE(update_until_connected());
+    transmitter_->send({0.5, 0.0, 0.0});
+    const std::string text = read_master();
+    EXPECT_NE(text.find("channels on"), std::string::npos);
+    EXPECT_NE(text.find("trainer 0 "), std::string::npos);
 }
 
 TEST_F(OpenTxTransmitterTest, FreshOpenGetsAGraceWindowBeforeReadingAsStalled) {
