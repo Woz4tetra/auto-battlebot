@@ -13,6 +13,7 @@
 #include <limits>
 #include <memory>
 #include <numbers>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -425,6 +426,57 @@ TEST_F(EspNowTransmitterPtyTest, LinkReportCountsTelemetryImuAndSentCommands) {
     EXPECT_EQ(report.guard_state, 4);
     EXPECT_EQ(report.host_protocol_version, espnow_protocol::PROTOCOL_VERSION);
     EXPECT_FALSE(report.firmware) << "no firmware info frame yet";
+}
+
+bool warned_commands_unheard() {
+    for (const auto &snapshot :
+         DiagnosticsLogger::get_logger("espnow_transmitter")->get_snapshots()) {
+        if (snapshot.message == "robot sends telemetry but receives no commands") return true;
+    }
+    return false;
+}
+
+class EspNowUnheardCommandsTest : public EspNowTransmitterPtyTest {
+   protected:
+    bool warns(std::optional<uint32_t> espnow_age_ms, bool send_commands) {
+        EspNowTransmitterConfiguration config;
+        config.dongle_serial_path = path_;
+        EspNowTransmitter transmitter(config, nullptr, nullptr);
+        EXPECT_TRUE(transmitter.initialize());
+        transmitter.enable();
+        DiagnosticsLogger::get_logger("espnow_transmitter")->clear();
+
+        msg::link::LinkStats stats;
+        stats.set_robot_known(true);
+        const std::string stats_payload = stats.SerializeAsString();
+        msg::link::Telemetry telemetry;
+        if (espnow_age_ms) telemetry.mutable_espnow()->set_espnow_age_ms(*espnow_age_ms);
+        const auto start = std::chrono::steady_clock::now();
+        while (std::chrono::steady_clock::now() - start < std::chrono::milliseconds(2300)) {
+            write_frame_to(master_, espnow_protocol::MSG_LINK_STATS, stats_payload.data(),
+                           static_cast<uint8_t>(stats_payload.size()));
+            write_telemetry(master_, telemetry);
+            usleep(20000);
+            transmitter.update();
+            if (send_commands) transmitter.send({0.0, 0.0, 0.0});
+            read_master();
+        }
+        return warned_commands_unheard();
+    }
+};
+
+TEST_F(EspNowUnheardCommandsTest, WarnsWhenTelemetryFlowsButTheLastCommandIsOld) {
+    EXPECT_TRUE(warns(180000, true));
+}
+
+TEST_F(EspNowUnheardCommandsTest, WarnsWhenTheRobotNeverHeardACommand) {
+    EXPECT_TRUE(warns(std::nullopt, true));
+}
+
+TEST_F(EspNowUnheardCommandsTest, QuietWhileCommandsArrive) { EXPECT_FALSE(warns(12, true)); }
+
+TEST_F(EspNowUnheardCommandsTest, QuietWhenTheAppSendsNothing) {
+    EXPECT_FALSE(warns(180000, false));
 }
 
 TEST_F(EspNowTransmitterPtyTest, FirmwareInfoFrameReachesTheLinkReport) {
