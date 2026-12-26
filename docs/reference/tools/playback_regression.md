@@ -106,7 +106,8 @@ Two lockstep runs of the same code on one machine class agree when:
   transmitter commands, rounded to 6 decimals.
 
 The machine class is `<arch>_sm<compute capability>_trt<major.minor>_zed<major.minor>`, for
-example `x86_64_sm89_trt10.14_zed5.5`. TensorRT engines and ZED depth are both tied to it.
+example `x86_64_sm89_trt10.14_zed5.5`. TensorRT engines and ZED depth are both tied to it. `trt` is
+the TensorRT the app loads: the first `libnvinfer.so.10` in `ldconfig -p`.
 
 ### Remaining source of difference
 
