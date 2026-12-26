@@ -208,7 +208,11 @@ Both runners keep the same layout under `~ci/ci-data/`. megamind holds no ccache
   each file into `/home/ci/ci-data/` as `ci`.
 - `ci/build_engines.sh` (`auto_battlebot.verify.ci_engines build`) builds each engine for this
   box's platform tag (`aarch64_sm87` on the Jetson, `x86_64_sm86` on megamind) that the clip profiles name on a cache miss and symlinks the name the config expects to the
-  cached engine. Engines are never copied between boxes. `ci_engines list --tag aarch64_sm87`
+  cached engine, with the `.toml` beside it. When the app loads a different TensorRT than the venv's
+  wheel (megamind: the ZED SDK installs 10.13.2 into `/usr/local/cuda`), it builds with a matching
+  wheel in `engines/builder_trt<version>/`, installed from PyPI on the first miss. The app must keep
+  the ZED SDK's copy: `sl::Camera::open` returns `CORRUPTED SDK INSTALLATION` with 10.14.1 loaded.
+  Engines are never copied between boxes. `ci_engines list --tag aarch64_sm87`
   prints the mapping.
 - The real-time A/A bounds live in `auto_battlebot/verify/playback/baselines.json`, one entry per
   machine class (`python -m auto_battlebot.verify.playback machine`). Record them on the box that
