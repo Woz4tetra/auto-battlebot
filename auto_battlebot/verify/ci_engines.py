@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.metadata
 import os
 import platform
+import shutil
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -15,12 +17,19 @@ from pathlib import Path
 from auto_battlebot.config_profile import load_profile_toml
 from auto_battlebot.json_types import TomlTable, as_str
 from auto_battlebot.paths import REPO_ROOT
-from auto_battlebot.verify.playback.clips import TIERS, gpu_tag, load_clips, tensorrt_tag
+from auto_battlebot.verify.playback.clips import (
+    TIERS,
+    gpu_tag,
+    load_clips,
+    loaded_tensorrt_version,
+    tensorrt_tag,
+)
 
 DEFAULT_CACHE = Path.home() / "ci-data" / "engines"
 YOLO_CLI = "training/yolo/convert_to_tensorrt.py"
 DEEPLAB_CLI = "training/deeplab/convert_to_tensorrt.py"
 HASH_CHUNK = 1 << 20
+TENSORRT_WHEELS = ("tensorrt_cu13", "tensorrt_cu13_bindings", "tensorrt_cu13_libs")
 
 
 @dataclass(frozen=True)
@@ -114,6 +123,40 @@ def build_command(target: EngineTarget, out_dir: Path, root: Path, timing: Path)
     ]
 
 
+def installed_tensorrt_version() -> str | None:
+    try:
+        return importlib.metadata.version("tensorrt")
+    except importlib.metadata.PackageNotFoundError:
+        return None
+
+
+def matching_builder(cache: Path) -> Path | None:
+    """A TensorRT of the version the app loads, or None when the venv already has that one."""
+    loaded, installed = loaded_tensorrt_version(), installed_tensorrt_version()
+    if loaded is None or installed is None or f"{installed}.".startswith(f"{loaded}."):
+        return None
+    builder = cache / f"builder_trt{loaded}"
+    if builder.exists():
+        return builder
+    print(f"app loads TensorRT {loaded}, venv has {installed}: installing {builder}", flush=True)
+    staged = cache / f"{builder.name}.partial"
+    shutil.rmtree(staged, ignore_errors=True)
+    pip = [sys.executable, "-m", "pip", "--isolated", "install", "-q", "--no-deps"]
+    wheels = [f"{name}=={loaded}.*" for name in TENSORRT_WHEELS]
+    subprocess.run([*pip, "--target", str(staged), *wheels], check=True)
+    staged.rename(builder)
+    return builder
+
+
+def build_environment(cache: Path) -> dict[str, str]:
+    env = dict(os.environ)
+    builder = matching_builder(cache)
+    if builder is not None:
+        paths = [str(builder), env.get("PYTHONPATH", "")]
+        env["PYTHONPATH"] = os.pathsep.join(path for path in paths if path)
+    return env
+
+
 def link(engine: Path, cached: Path) -> None:
     """Point the name the config expects at the cached engine, replacing what was there."""
     if engine.is_symlink() or engine.exists():
@@ -137,11 +180,14 @@ def build(cache: Path, root: Path = REPO_ROOT) -> int:
             print(f"miss {target.engine.name}: building with {trt}", flush=True)
             out_dir.mkdir(parents=True, exist_ok=True)
             command = build_command(target, out_dir, root, timing_cache(cache, trt))
-            code = subprocess.run(command, cwd=root).returncode
+            code = subprocess.run(command, cwd=root, env=build_environment(cache)).returncode
             if code != 0 or not cached.exists():
                 print(f"build failed for {target.engine.name}", flush=True)
                 return 1
         link(target.engine, cached)
+        metadata = cached.with_suffix(".toml")
+        if metadata.exists():
+            link(target.engine.with_suffix(".toml"), metadata)
     return 1 if missing else 0
 
 
