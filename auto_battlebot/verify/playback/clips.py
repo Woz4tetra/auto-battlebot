@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
+import os
 import platform
 import re
 import shutil
@@ -96,14 +98,41 @@ def gpu_tag() -> str:
     return "smunknown"
 
 
+SYSTEM_LIB_DIRS = (Path("/usr/lib/x86_64-linux-gnu"), Path("/usr/lib/aarch64-linux-gnu"))
+
+
+def wheel_tensorrt_dir() -> Path | None:
+    """The library directory of the pip TensorRT that builds the engines, None on a Jetson."""
+    spec = importlib.util.find_spec("tensorrt_libs")
+    if spec is None or spec.origin is None:
+        return None
+    lib_dir = Path(spec.origin).parent
+    return lib_dir if (lib_dir / "libnvinfer.so.10").exists() else None
+
+
 def tensorrt_tag() -> str:
-    for lib_dir in (Path("/usr/lib/x86_64-linux-gnu"), Path("/usr/lib/aarch64-linux-gnu")):
-        link = lib_dir / "libnvinfer.so.10"
-        if link.exists():
-            match = re.search(r"\.so\.(\d+)\.(\d+)", link.resolve().name)
-            if match:
-                return f"trt{match.group(1)}.{match.group(2)}"
+    """Version of the TensorRT that builds the engines and that run_clip loads."""
+    wheel_dir = wheel_tensorrt_dir()
+    if wheel_dir is not None:
+        names = [path.name for path in wheel_dir.glob("libnvinfer_builder_resource_*.so.*")]
+    else:
+        links = [lib_dir / "libnvinfer.so.10" for lib_dir in SYSTEM_LIB_DIRS]
+        names = [link.resolve().name for link in links if link.exists()]
+    for name in names:
+        match = re.search(r"\.so\.(\d+)\.(\d+)", name)
+        if match:
+            return f"trt{match.group(1)}.{match.group(2)}"
     return "trtunknown"
+
+
+def app_environment() -> dict[str, str]:
+    """This environment, with the engine builder's TensorRT first on the library path."""
+    env = dict(os.environ)
+    wheel_dir = wheel_tensorrt_dir()
+    if wheel_dir is not None:
+        paths = [str(wheel_dir), env.get("LD_LIBRARY_PATH", "")]
+        env["LD_LIBRARY_PATH"] = os.pathsep.join(path for path in paths if path)
+    return env
 
 
 def zed_tag() -> str:
@@ -145,6 +174,7 @@ def run_clip(clip: Clip, tier: str, out_dir: Path, app_root: Path = REPO_ROOT) -
         code = subprocess.run(
             [str(app_root / BINARY.relative_to(REPO_ROOT)), "-c", str(profile)],
             cwd=app_root,
+            env=app_environment(),
             stdout=log,
             stderr=subprocess.STDOUT,
             timeout=CLIP_TIMEOUT_S,
