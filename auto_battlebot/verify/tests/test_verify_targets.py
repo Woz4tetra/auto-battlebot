@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -35,6 +37,50 @@ def test_pytest_markers_split_by_target_and_tier(
     fast: bool, target: str | None, nightly: bool, gpu_ok: bool, expected: list[str]
 ) -> None:
     assert suites.pytest_markers(fast, target, nightly, gpu_ok) == expected
+
+
+def nightly_steps(
+    monkeypatch: pytest.MonkeyPatch, root: Path, target: str, gpu: int | None
+) -> dict[str, suites.Step]:
+    ran: dict[str, suites.Step] = {}
+
+    def record(step: suites.Step, log_dir: Path, stream: bool = False) -> suites.StepResult:
+        ran[step.name] = step
+        return suites.StepResult(step.name, True, 0.0, log_dir, step.command)
+
+    monkeypatch.setattr(cli, "free_gpu", lambda: gpu)
+    monkeypatch.setattr(suites, "run_step", record)
+    cli.verify(root, None, fast=False, playback=("lockstep",), target=target, nightly=True)
+    return ran
+
+
+def test_x86_nightly_pins_test_and_playback_steps_to_the_free_gpu(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ran = nightly_steps(monkeypatch, tmp_path, "x86", 1)
+    for name in ("pytest", "gtest run", "gtest asan run", "gtest tsan run", "playback lockstep"):
+        assert ran[name].env["CUDA_VISIBLE_DEVICES"] == "1"
+        assert ran[name].env["CUDA_DEVICE_ORDER"] == "PCI_BUS_ID"
+    assert "TSAN_OPTIONS" in ran["gtest tsan run"].env
+    assert "not gpu" not in ran["pytest"].command
+    assert "using GPU 1" in capsys.readouterr().out
+
+
+def test_x86_nightly_defers_gpu_tests_when_no_gpu_is_free(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ran = nightly_steps(monkeypatch, tmp_path, "x86", None)
+    assert "not gpu" in ran["pytest"].command
+    assert all("CUDA_VISIBLE_DEVICES" not in step.env for step in ran.values())
+    assert "gpu tests deferred: no free GPU" in capsys.readouterr().out
+
+
+def test_jetson_nightly_does_not_pick_a_gpu(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran = nightly_steps(monkeypatch, tmp_path, "jetson", 1)
+    assert "playback realtime" in ran
+    assert all("CUDA_VISIBLE_DEVICES" not in step.env for step in ran.values())
 
 
 def test_jetson_plan_ends_gtest_with_its_run(tmp_path: Path) -> None:
@@ -280,6 +326,46 @@ def test_both_nightly_boxes_replay_lockstep_and_only_the_jetson_real_time() -> N
         assert inputs["playback-data"] == "true"
     assert cli.nightly_tiers("x86", nightly=True) == ()
     assert cli.nightly_tiers("jetson", nightly=True) == ("realtime",)
+
+
+def test_only_a_nightly_that_passed_on_both_boxes_records_its_sha() -> None:
+    jobs = as_dict(workflow_yaml("nightly.yml")["jobs"], "jobs")
+    record = as_dict(jobs["record"], "record")
+    assert set(as_list(record["needs"], "needs")) == {"changed", "jetson", "x86"}
+    assert "success()" in str(record["if"])
+    assert record["runs-on"] == as_dict(jobs["changed"], "changed")["runs-on"]
+    verify = (REPO_ROOT / ".forgejo" / "workflows" / "verify.yml").read_text()
+    assert "nightly_last_sha" not in verify
+
+
+@pytest.mark.parametrize(
+    ("event", "recorded", "expected"),
+    [
+        ("schedule", "abc", "run=false"),
+        ("schedule", "older", "run=true"),
+        ("schedule", None, "run=true"),
+        ("workflow_dispatch", "abc", "run=true"),
+    ],
+)
+def test_nightly_skips_only_a_recorded_sha(
+    tmp_path: Path, event: str, recorded: str | None, expected: str
+) -> None:
+    jobs = as_dict(workflow_yaml("nightly.yml")["jobs"], "jobs")
+    steps = as_list(as_dict(jobs["changed"], "changed")["steps"], "steps")
+    script = str(as_dict(steps[0], "check")["run"])
+    (tmp_path / "ci-data").mkdir()
+    if recorded is not None:
+        (tmp_path / "ci-data" / "nightly_last_sha").write_text(f"{recorded}\n")
+    output = tmp_path / "output"
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(tmp_path),
+        "GITHUB_OUTPUT": str(output),
+        "SHA": "abc",
+        "EVENT": event,
+    }
+    subprocess.run(["bash", "-e", "-c", script], env=env, check=True)
+    assert output.read_text().strip() == expected
 
 
 def test_playback_data_gates_the_clip_check_and_engine_build() -> None:
