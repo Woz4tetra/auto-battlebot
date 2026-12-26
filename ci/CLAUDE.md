@@ -157,7 +157,7 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
 | Suite | push, `jetson` | push, `x86` | nightly, `jetson` | nightly, `x86` |
 | --- | --- | --- | --- | --- |
 | gtest, debug build in `build-test/` | yes | | yes | yes |
-| pytest | `-m "jetson and not slow and not gpu"` | `-m "not slow and not gpu"` | `-m jetson` | all, or `-m "not gpu"` while the GPU is busy |
+| pytest | `-m "jetson and not slow and not gpu"` | `-m "not slow and not gpu"` | `-m jetson` | all, or `-m "not gpu"` when no GPU is free |
 | pytest `training/synthetic` (Python 3.11) | | yes | | yes |
 | firmware native (`pio test -e native`) | | yes | | yes |
 | web check and vitest | | yes | | yes |
@@ -175,8 +175,9 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
   `TARGET_SUITES` with `--nightly`. The Jetson runs its groups one after another (16 GB);
   megamind runs them in parallel.
 - `jetson` marker: also run on the Jetson; megamind runs those tests too. `gpu` marker: needs a
-  CUDA device beyond a smoke check, push skips it. The GPU check is
-  `gpu_queue.gpu_busy_processes`, so a training run defers gpu tests to a later nightly.
+  CUDA device beyond a smoke check, push skips it. The x86 nightly takes the first GPU with no
+  process holding 1 GiB (`gpu_queue.free_gpu`), and every test and playback step sees only that
+  one. With none free, gpu tests wait for a later nightly and playback uses the default GPU.
 - `--nightly` without `--target` exits 2. `--strict` fails a step on a missing lint tool.
 - `--playback` configures `build/` as a release build when `build/Makefile` is missing.
 - With `--nightly`, the lockstep group runs `playback check --tier lockstep --nightly`: each clip

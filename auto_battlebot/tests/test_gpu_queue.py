@@ -153,6 +153,30 @@ class TestGpuBusy:
 
         monkeypatch.setattr(queue, "nvidia_smi_rows", unreadable)
         assert queue.gpu_busy_processes(set()) != []
+        assert queue.free_gpu() is None
+
+    @pytest.mark.parametrize(
+        ("holders", "expected"),
+        [
+            ({}, 0),
+            ({"uuid-c": 41552}, 0),
+            ({"uuid-a": 9000, "uuid-c": 41552}, 1),
+            ({"uuid-a": 262}, 0),
+            ({"uuid-a": 9000, "uuid-b": 9000, "uuid-c": 9000}, None),
+        ],
+    )
+    def test_free_gpu_is_the_first_without_a_busy_process(
+        self, monkeypatch: pytest.MonkeyPatch, holders: dict[str, int], expected: int | None
+    ) -> None:
+        gpus = [["0", "uuid-a"], ["1", "uuid-b"], ["2", "uuid-c"]]
+
+        def rows(query: str) -> list[list[str]]:
+            if query.startswith("--query-compute-apps"):
+                return [["77", uuid, str(mib)] for uuid, mib in holders.items()]
+            return [row[: query.count(",") + 1] for row in gpus]
+
+        monkeypatch.setattr(queue, "nvidia_smi_rows", rows)
+        assert queue.free_gpu() == expected
 
 
 class TestLogProgress:
