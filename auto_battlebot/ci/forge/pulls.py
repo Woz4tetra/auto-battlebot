@@ -1,4 +1,4 @@
-"""Pull requests and numbered branches: create, view, reply, start a branch, and field branches."""
+"""Pull requests (create, view, edit, reply, close), numbered branches, and field branches."""
 
 from __future__ import annotations
 
@@ -108,7 +108,21 @@ def cmd_pr_edit(client: Client, args: argparse.Namespace, now: datetime) -> int:
     number = args.number
     if number is None:
         number = pr_for_branch(client, current_branch(args.root)).number
-    print(client.edit_pull(number, args.title, body).html_url)
+    print(client.edit_pull(number, args.title, body, None).html_url)
+    return 0
+
+
+def cmd_pr_close(client: Client, args: argparse.Namespace, now: datetime) -> int:
+    if args.number is None:
+        pr = pr_for_branch(client, current_branch(args.root))
+    else:
+        pr = client.pull(args.number)
+    if pr.shown_state != "open":
+        raise ForgeError(f"PR #{pr.number} is {pr.shown_state}, not open")
+    if args.comment:
+        client.create_issue_comment(pr.number, reply_body(args.comment))
+    closed = client.edit_pull(pr.number, None, None, "closed")
+    print(f"#{closed.number} {closed.state} {closed.html_url}")
     return 0
 
 

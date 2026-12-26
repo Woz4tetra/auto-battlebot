@@ -25,6 +25,7 @@ from auto_battlebot.ci.forge.pulls import (
     cmd_branch_new,
     cmd_branch_promote,
     cmd_branch_push_github,
+    cmd_pr_close,
     cmd_pr_create,
     cmd_pr_edit,
     cmd_pr_list,
@@ -91,6 +92,13 @@ def parser() -> argparse.ArgumentParser:
     body.add_argument("-F", "--body-file", type=Path, help="Read the body from this file")
     edit.add_argument("--root", type=Path, default=Path.cwd(), help=argparse.SUPPRESS)
     edit.set_defaults(handler=cmd_pr_edit)
+
+    close = pr.add_parser("close", help="Close a PR without merging it")
+    close.add_argument("number", nargs="?", type=int, help="Default: current branch's open PR")
+    close.add_argument("-c", "--comment", help="Comment first, prefixed with 'Claude: '")
+    close.add_argument("--root", type=Path, default=Path.cwd(), help=argparse.SUPPRESS)
+    close.set_defaults(handler=cmd_pr_close)
+
     reply = pr.add_parser("reply", help="Reply to a review comment, prefixed with 'Claude: '")
     reply.add_argument("comment", type=int, help="Review comment ID from pr view --comments")
     reply.add_argument("body")
