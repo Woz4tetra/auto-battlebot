@@ -261,6 +261,15 @@ def gpu_busy_processes(
     return busy
 
 
+def free_gpu() -> int | None:
+    """The lowest-numbered GPU no process holds real memory on, or None."""
+    try:
+        gpus = sorted(int(row[0]) for row in nvidia_smi_rows("--query-gpu=index"))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return next((gpu for gpu in gpus if not gpu_busy_processes(set(), devices=[gpu])), None)
+
+
 def worker_alive() -> bool:
     """True if some process holds the worker lock."""
     QUEUE_DIR.mkdir(parents=True, exist_ok=True)

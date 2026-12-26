@@ -39,6 +39,50 @@ def test_pytest_markers_split_by_target_and_tier(
     assert suites.pytest_markers(fast, target, nightly, gpu_ok) == expected
 
 
+def nightly_steps(
+    monkeypatch: pytest.MonkeyPatch, root: Path, target: str, gpu: int | None
+) -> dict[str, suites.Step]:
+    ran: dict[str, suites.Step] = {}
+
+    def record(step: suites.Step, log_dir: Path, stream: bool = False) -> suites.StepResult:
+        ran[step.name] = step
+        return suites.StepResult(step.name, True, 0.0, log_dir, step.command)
+
+    monkeypatch.setattr(cli, "free_gpu", lambda: gpu)
+    monkeypatch.setattr(suites, "run_step", record)
+    cli.verify(root, None, fast=False, playback=("lockstep",), target=target, nightly=True)
+    return ran
+
+
+def test_x86_nightly_pins_test_and_playback_steps_to_the_free_gpu(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ran = nightly_steps(monkeypatch, tmp_path, "x86", 1)
+    for name in ("pytest", "gtest run", "gtest asan run", "gtest tsan run", "playback lockstep"):
+        assert ran[name].env["CUDA_VISIBLE_DEVICES"] == "1"
+        assert ran[name].env["CUDA_DEVICE_ORDER"] == "PCI_BUS_ID"
+    assert "TSAN_OPTIONS" in ran["gtest tsan run"].env
+    assert "not gpu" not in ran["pytest"].command
+    assert "using GPU 1" in capsys.readouterr().out
+
+
+def test_x86_nightly_defers_gpu_tests_when_no_gpu_is_free(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ran = nightly_steps(monkeypatch, tmp_path, "x86", None)
+    assert "not gpu" in ran["pytest"].command
+    assert all("CUDA_VISIBLE_DEVICES" not in step.env for step in ran.values())
+    assert "gpu tests deferred: no free GPU" in capsys.readouterr().out
+
+
+def test_jetson_nightly_does_not_pick_a_gpu(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran = nightly_steps(monkeypatch, tmp_path, "jetson", 1)
+    assert "playback realtime" in ran
+    assert all("CUDA_VISIBLE_DEVICES" not in step.env for step in ran.values())
+
+
 def test_jetson_plan_runs_gtest_then_lints_protocol_on_its_build(tmp_path: Path) -> None:
     groups = suites.plan(tmp_path, everything(), fast=True, target="jetson")
     gtest = groups[0]
