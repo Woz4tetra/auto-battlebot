@@ -89,10 +89,7 @@ bool EspNowLink::begin(wifi_interface_t ifidx, uint8_t pinned_channel, TuningSto
 
     hex_to_md5(ESP.getSketchMD5(), running_md5_);
 
-    if (esp_now_init() != ESP_OK) return false;
-    esp_now_register_recv_cb(on_recv);
-    esp_now_register_send_cb(on_sent);
-    begin_ok_ = true;
+    if (!start_espnow()) return false;
 
     Preferences prefs;
     prefs.begin("espnow", true);
@@ -109,6 +106,12 @@ bool EspNowLink::begin(wifi_interface_t ifidx, uint8_t pinned_channel, TuningSto
         sweep_dwell_start_ms_ = millis();
     }
     return true;
+}
+
+bool EspNowLink::start_espnow() {
+    begin_ok_ = esp_now_init() == ESP_OK && esp_now_register_recv_cb(on_recv) == ESP_OK &&
+                esp_now_register_send_cb(on_sent) == ESP_OK;
+    return begin_ok_;
 }
 
 void EspNowLink::set_channel(uint8_t channel) {
@@ -157,6 +160,7 @@ void EspNowLink::update(uint32_t now_ms, bool armed) {
         ota_abort(OTA_ERR_ABORTED);
     }
 
+    recover_reception(now_ms, armed);
     service_sweep(now_ms);
     service_validation(now_ms);
 }
@@ -164,11 +168,37 @@ void EspNowLink::update(uint32_t now_ms, bool armed) {
 static_assert(auto_battlebot_msg_link_Telemetry_size <= AIR_MAX_PAYLOAD,
               "telemetry must fit one air frame");
 
+void EspNowLink::recover_reception(uint32_t now_ms, bool armed) {
+    const RxRecovery action =
+        rx_watchdog_.poll(now_ms, tx_ok.load(std::memory_order_relaxed), armed);
+    switch (action) {
+        case RxRecovery::NONE:
+            return;
+        case RxRecovery::RESTART_ESPNOW:
+            Serial.println("espnow: dongle acks us but no frame arrives, restarting ESP-NOW");
+            esp_now_deinit();
+            break;
+        case RxRecovery::RESTART_WIFI:
+            Serial.println("espnow: still no frames, restarting Wi-Fi");
+            esp_now_deinit();
+            esp_wifi_stop();
+            esp_wifi_start();
+            break;
+        case RxRecovery::REBOOT:
+            Serial.println("espnow: still no frames, rebooting");
+            delay(50);
+            ESP.restart();
+    }
+    if (!start_espnow()) Serial.println("espnow: esp_now_init failed");
+    set_channel(channel_);
+}
+
 void EspNowLink::handle_frame(const uint8_t *mac, uint8_t type, const uint8_t *payload,
                               size_t length, uint32_t now_ms, bool armed) {
     memcpy(reply_mac_, mac, 6);
     heard_dongle_ = true;
     last_valid_frame_ms_ = now_ms;
+    rx_watchdog_.on_frame(now_ms);
     rx_frames_++;
 
     switch (type) {
@@ -495,6 +525,7 @@ void EspNowLink::fill_status(espnow_status_t &out, uint32_t now_ms) const {
     out.rx_unpaired_mac = rx_rejected.load(std::memory_order_relaxed);
     memcpy(out.rejected_mac, rejected_mac, 6);
     out.rx_queue_full_drops = rx_queue_full.load(std::memory_order_relaxed);
+    out.rx_recoveries = rx_watchdog_.recoveries();
     out.tx_telemetry = tx_telemetry_;
     out.tx_acked = tx_ok.load(std::memory_order_relaxed);
     out.tx_no_ack = tx_fail.load(std::memory_order_relaxed);
