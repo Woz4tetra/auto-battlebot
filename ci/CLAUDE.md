@@ -117,9 +117,10 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
   `/forgejo/` sub-path and gets "repository not found".
 - `verify.yml` names its job `verify ${{ inputs.runs-on }}`; Forgejo otherwise names a repeated
   expanded job `verify-1` in arbitrary order. The caller jobs `jetson` and `x86` are placeholders.
-- Nightly runs only when `main` moved: the `changed` job compares `github.sha` with
-  `~ci/ci-data/nightly_last_sha`, and the Jetson job's last step, `record nightly sha`, writes
-  it pass or fail. A separate job would queue behind push jobs on the one-slot Jetson runner.
+- Nightly skips a commit that already passed: the `changed` job compares `github.sha` with
+  `~ci/ci-data/nightly_last_sha`. The `record` job writes that file on the Jetson, only when both
+  verify jobs succeed, so a failed or cancelled commit runs again the next night. `record` can
+  wait behind a push job on the one-slot Jetson runner.
   `workflow_dispatch` always runs. Forgejo runs `schedule` only from the default branch, so a
   nightly change takes effect after it merges.
 - A failed nightly opens a Forgejo issue. The `report` job (`needs` both verify callers, `if:

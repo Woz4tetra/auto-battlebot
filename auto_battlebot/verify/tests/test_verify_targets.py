@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -286,6 +288,46 @@ def test_both_nightly_boxes_replay_lockstep_and_only_the_jetson_real_time() -> N
         assert inputs["playback-data"] == "true"
     assert cli.nightly_tiers("x86", nightly=True) == ()
     assert cli.nightly_tiers("jetson", nightly=True) == ("realtime",)
+
+
+def test_only_a_nightly_that_passed_on_both_boxes_records_its_sha() -> None:
+    jobs = as_dict(workflow_yaml("nightly.yml")["jobs"], "jobs")
+    record = as_dict(jobs["record"], "record")
+    assert set(as_list(record["needs"], "needs")) == {"changed", "jetson", "x86"}
+    assert "success()" in str(record["if"])
+    assert record["runs-on"] == as_dict(jobs["changed"], "changed")["runs-on"]
+    verify = (REPO_ROOT / ".forgejo" / "workflows" / "verify.yml").read_text()
+    assert "nightly_last_sha" not in verify
+
+
+@pytest.mark.parametrize(
+    ("event", "recorded", "expected"),
+    [
+        ("schedule", "abc", "run=false"),
+        ("schedule", "older", "run=true"),
+        ("schedule", None, "run=true"),
+        ("workflow_dispatch", "abc", "run=true"),
+    ],
+)
+def test_nightly_skips_only_a_recorded_sha(
+    tmp_path: Path, event: str, recorded: str | None, expected: str
+) -> None:
+    jobs = as_dict(workflow_yaml("nightly.yml")["jobs"], "jobs")
+    steps = as_list(as_dict(jobs["changed"], "changed")["steps"], "steps")
+    script = str(as_dict(steps[0], "check")["run"])
+    (tmp_path / "ci-data").mkdir()
+    if recorded is not None:
+        (tmp_path / "ci-data" / "nightly_last_sha").write_text(f"{recorded}\n")
+    output = tmp_path / "output"
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(tmp_path),
+        "GITHUB_OUTPUT": str(output),
+        "SHA": "abc",
+        "EVENT": event,
+    }
+    subprocess.run(["bash", "-e", "-c", script], env=env, check=True)
+    assert output.read_text().strip() == expected
 
 
 def test_playback_data_gates_the_clip_check_and_engine_build() -> None:

@@ -18,7 +18,7 @@ jobs:
           if [ "$EVENT" = workflow_dispatch ] || [ "$SHA" != "$last" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
-            echo "main unchanged since the nightly of $last; skipping"
+            echo "main unchanged since $last passed the nightly; skipping"
             echo "run=false" >> "$GITHUB_OUTPUT"
           fi
   jetson:
@@ -37,6 +37,15 @@ jobs:
       runs-on: x86
       args: --nightly --playback --target x86
       playback-data: true
+  record:
+    needs: [changed, jetson, x86]
+    if: ${{ success() && needs.changed.outputs.run == 'true' }}
+    runs-on: jetson
+    steps:
+      - name: record nightly sha
+        env:
+          SHA: ${{ github.sha }}
+        run: echo "$SHA" > ~/ci-data/nightly_last_sha
   report:
     needs: [changed, jetson, x86]
     if: ${{ failure() && needs.changed.outputs.run == 'true' }}
