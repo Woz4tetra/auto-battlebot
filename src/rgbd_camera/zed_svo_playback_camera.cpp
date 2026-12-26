@@ -91,7 +91,7 @@ bool ZedSvoPlaybackCamera::initialize() {
         if (n_frames > 0) {
             spdlog::info("SVO starting at frame {} of {}", svo_start_frame_, n_frames);
             if (svo_decode_to_start_) {
-                if (!decode_to_start()) return false;
+                if (!grab_up_to_start_frame(&ZedDevice::grab_without_depth)) return false;
             } else {
                 device_->set_svo_position(std::max(0, svo_start_frame_ - svo_seek_lead_in_frames_));
                 lead_in_pending_ = true;
@@ -99,7 +99,7 @@ bool ZedSvoPlaybackCamera::initialize() {
         }
     }
 
-    if (!lead_in_pending_ && !device_->enable_tracking()) return false;
+    if (!device_->enable_tracking()) return false;
 
     const std::optional<CameraInfo> camera_info = device_->read_camera_info();
     if (!camera_info) return false;
@@ -117,7 +117,10 @@ bool ZedSvoPlaybackCamera::get(CameraData &data) {
         return false;
     }
 
-    if (lead_in_pending_ && !run_lead_in()) return false;
+    if (lead_in_pending_) {
+        lead_in_pending_ = false;
+        if (!grab_up_to_start_frame(&ZedDevice::grab)) return false;
+    }
 
     const ZedDevice::GrabStatus status = device_->grab();
     if (status == ZedDevice::GrabStatus::EndOfFile) {
@@ -160,17 +163,10 @@ bool ZedSvoPlaybackCamera::get(CameraData &data) {
     return true;
 }
 
-bool ZedSvoPlaybackCamera::run_lead_in() {
-    lead_in_pending_ = false;
-    if (decode_to_start() && device_->enable_tracking()) return true;
-    should_close_ = true;
-    return false;
-}
-
-bool ZedSvoPlaybackCamera::decode_to_start() {
+bool ZedSvoPlaybackCamera::grab_up_to_start_frame(ZedDevice::GrabStatus (ZedDevice::*grab)()) {
     while (device_->svo_position() < svo_start_frame_) {
         if (cancel_open_) return false;
-        if (device_->grab_without_depth() != ZedDevice::GrabStatus::Ok) {
+        if (((*device_).*grab)() != ZedDevice::GrabStatus::Ok) {
             spdlog::error("SVO ended at frame {} while decoding to start frame {}",
                           device_->svo_position(), svo_start_frame_);
             should_close_ = true;

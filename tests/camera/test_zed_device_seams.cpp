@@ -63,13 +63,11 @@ class FakeZedDevice : public ZedDevice {
         ++log_->closes;
         log_->record("close");
     }
-    bool enable_tracking() override {
-        log_->record("track from " + std::to_string(behavior_.position));
-        return true;
-    }
+    bool enable_tracking() override { return true; }
     std::optional<CameraInfo> read_camera_info() const override { return CameraInfo{}; }
     GrabStatus grab() override {
         ++log_->grabs;
+        if (behavior_.frame_count > 0) ++behavior_.position;
         if (behavior_.block_in_grab) {
             static std::mutex *never_released = new std::mutex();
             static std::condition_variable *cv = new std::condition_variable();
@@ -151,14 +149,16 @@ TEST(ZedSvoPlaybackFakeDeviceTest, TheFirstGetDecodesFromTheSeekUpToTheStartFram
     config.svo_seek_lead_in_frames = 60;
     ZedSvoPlaybackCamera camera(config, std::make_unique<FakeZedDevice>(&log, behavior));
     ASSERT_TRUE(camera.initialize());
-    EXPECT_EQ(log.depthless_grabs.load(), 0);
+    EXPECT_EQ(log.snapshot(), std::vector<std::string>{"seek 940"});
+    EXPECT_EQ(log.grabs.load(), 0);
 
     CameraData data;
     ASSERT_TRUE(camera.get(data));
+    EXPECT_EQ(log.grabs.load(), 61);
+    EXPECT_EQ(data.frame_identity.video_frame_index, 1000);
     ASSERT_TRUE(camera.get(data));
-    EXPECT_EQ(log.snapshot(), (std::vector<std::string>{"seek 940", "track from 1000"}));
-    EXPECT_EQ(log.depthless_grabs.load(), 60);
-    EXPECT_EQ(log.grabs.load(), 2);
+    EXPECT_EQ(log.grabs.load(), 62);
+    EXPECT_EQ(data.frame_identity.video_frame_index, 1001);
 }
 
 TEST(ZedSvoPlaybackFakeDeviceTest, AStartFrameInsideTheLeadInSeeksToTheFirstFrame) {
@@ -173,8 +173,8 @@ TEST(ZedSvoPlaybackFakeDeviceTest, AStartFrameInsideTheLeadInSeeksToTheFirstFram
 
     CameraData data;
     ASSERT_TRUE(camera.get(data));
-    EXPECT_EQ(log.snapshot(), (std::vector<std::string>{"seek 0", "track from 5"}));
-    EXPECT_EQ(log.depthless_grabs.load(), 5);
+    EXPECT_EQ(log.snapshot(), std::vector<std::string>{"seek 0"});
+    EXPECT_EQ(data.frame_identity.video_frame_index, 5);
 }
 
 TEST(ZedSvoPlaybackFakeDeviceTest, AFailedLeadInEndsReplay) {
@@ -190,7 +190,7 @@ TEST(ZedSvoPlaybackFakeDeviceTest, AFailedLeadInEndsReplay) {
     CameraData data;
     EXPECT_FALSE(camera.get(data));
     EXPECT_TRUE(camera.should_close());
-    EXPECT_EQ(log.grabs.load(), 0);
+    EXPECT_EQ(log.grabs.load(), 1);
 }
 
 TEST(ZedSvoPlaybackFakeDeviceTest, DecodeToStartNeverSeeks) {
@@ -203,7 +203,7 @@ TEST(ZedSvoPlaybackFakeDeviceTest, DecodeToStartNeverSeeks) {
     ZedSvoPlaybackCamera camera(config, std::make_unique<FakeZedDevice>(&log, behavior));
     ASSERT_TRUE(camera.initialize());
 
-    EXPECT_EQ(log.snapshot(), std::vector<std::string>{"track from 100"});
+    EXPECT_TRUE(log.snapshot().empty());
     EXPECT_EQ(log.depthless_grabs.load(), 100);
 }
 

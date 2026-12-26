@@ -26,8 +26,7 @@ class ZedSvoPlaybackCamera : public RgbdCameraInterface {
     bool is_recording_enabled() const override { return false; }
 
    private:
-    bool decode_to_start();
-    bool run_lead_in();
+    bool grab_up_to_start_frame(ZedDevice::GrabStatus (ZedDevice::*grab)());
 
     std::unique_ptr<ZedDevice> device_;
     CameraData latest_data_;
