@@ -90,8 +90,7 @@ bool ZedSvoPlaybackCamera::initialize() {
         if (n_frames > 0) {
             spdlog::info("SVO starting at frame {} of {}", svo_start_frame_, n_frames);
             if (!svo_decode_to_start_) {
-                device_->set_svo_position(
-                    std::max(0, svo_start_frame_ - svo_seek_lead_in_frames_));
+                device_->set_svo_position(std::max(0, svo_start_frame_ - svo_seek_lead_in_frames_));
             }
             if (!decode_to_start()) return false;
         }
