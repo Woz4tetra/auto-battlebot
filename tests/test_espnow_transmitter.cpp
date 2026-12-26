@@ -463,6 +463,55 @@ TEST_F(EspNowTransmitterPtyTest, LinkReportCountsTelemetryImuAndSentCommands) {
     EXPECT_FALSE(report.firmware) << "no firmware info frame yet";
 }
 
+bool warned_commands_unheard() {
+    for (const auto &snapshot :
+         DiagnosticsLogger::get_logger("espnow_transmitter")->get_snapshots()) {
+        if (snapshot.message == "robot sends telemetry but receives no commands") return true;
+    }
+    return false;
+}
+
+class EspNowUnheardCommandsTest : public EspNowTransmitterPtyTest {
+   protected:
+    bool warns(uint32_t espnow_age_ms, bool send_commands) {
+        EspNowTransmitterConfiguration config;
+        config.dongle_serial_path = path_;
+        EspNowTransmitter transmitter(config, nullptr, nullptr);
+        EXPECT_TRUE(transmitter.initialize());
+        transmitter.enable();
+        DiagnosticsLogger::get_logger("espnow_transmitter")->clear();
+
+        espnow_protocol::LinkStatsPayload stats = {};
+        stats.robot_known = 1;
+        espnow_protocol::TelemetryPayload telemetry = {};
+        telemetry.espnow_age_ms = espnow_age_ms;
+        const auto start = std::chrono::steady_clock::now();
+        while (std::chrono::steady_clock::now() - start < std::chrono::milliseconds(2300)) {
+            write_frame_to(master_, espnow_protocol::MSG_LINK_STATS, &stats, sizeof(stats));
+            write_telemetry(master_, telemetry);
+            usleep(20000);
+            transmitter.update();
+            if (send_commands) transmitter.send({0.0, 0.0, 0.0});
+            read_master();
+        }
+        return warned_commands_unheard();
+    }
+};
+
+TEST_F(EspNowUnheardCommandsTest, WarnsWhenTelemetryFlowsButTheLastCommandIsOld) {
+    EXPECT_TRUE(warns(180000, true));
+}
+
+TEST_F(EspNowUnheardCommandsTest, WarnsWhenTheRobotNeverHeardACommand) {
+    EXPECT_TRUE(warns(UINT32_MAX, true));
+}
+
+TEST_F(EspNowUnheardCommandsTest, QuietWhileCommandsArrive) { EXPECT_FALSE(warns(12, true)); }
+
+TEST_F(EspNowUnheardCommandsTest, QuietWhenTheAppSendsNothing) {
+    EXPECT_FALSE(warns(180000, false));
+}
+
 TEST_F(EspNowTransmitterPtyTest, FirmwareInfoFrameReachesTheLinkReport) {
     EspNowTransmitterConfiguration config;
     config.dongle_serial_path = path_;

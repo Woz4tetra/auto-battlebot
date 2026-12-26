@@ -39,6 +39,7 @@ class EspNowTransmitter : public TransmitterInterface {
     void handle_telemetry(const espnow_protocol::TelemetryPayload &telemetry);
     void handle_firmware_info(const espnow_protocol::FirmwareInfoPayload &info);
     void log_health();
+    bool robot_ignored_commands_for(double seconds) const;
     bool reconnect_if_needed();
     bool write_frame(uint8_t type, const void *payload, uint8_t length);
     double limit_linear_acceleration(double linear_command);
@@ -68,6 +69,8 @@ class EspNowTransmitter : public TransmitterInterface {
     std::optional<StickCommand> last_sent_;
     std::optional<FirmwareInfo> firmware_;
     uint64_t telemetry_frames_at_last_log_ = 0;
+    uint64_t commands_sent_at_last_log_ = 0;
+    bool sent_in_last_health_period_ = false;
     std::optional<int64_t> min_round_trip_us_since_health_log_;
     std::chrono::steady_clock::time_point last_health_log_{};
 
