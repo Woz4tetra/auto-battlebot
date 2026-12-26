@@ -391,12 +391,13 @@ class Client:
         fields: JsonValue = {"base": base, "head": head, "title": title, "body": body}
         return PullRequest.from_api(self.json(CREATE_PULL, body=fields))
 
-    def edit_pull(self, number: int, title: str | None, body: str | None) -> PullRequest:
+    def edit_pull(
+        self, number: int, title: str | None, body: str | None, state: str | None
+    ) -> PullRequest:
         fields: dict[str, JsonValue] = {}
-        if title is not None:
-            fields["title"] = title
-        if body is not None:
-            fields["body"] = body
+        for key, value in (("title", title), ("body", body), ("state", state)):
+            if value is not None:
+                fields[key] = value
         return PullRequest.from_api(self.json(EDIT_PULL, body=fields, index=number))
 
     def create_issue(self, title: str, body: str) -> tuple[int, str]:

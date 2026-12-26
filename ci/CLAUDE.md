@@ -47,6 +47,7 @@ scripts/forge branch prune [--yes]  # list, or remove, local branches and worktr
 scripts/forge pr create [-t <title>] [-b <body>]  # PR from the current branch into main, Closes #<issue>; no -F, use -b "$(cat <file>)"
 scripts/forge pr view --comments # current branch's PR, with review comments
 scripts/forge pr edit [N] -t <title> -b <body> | -F <file>  # change a PR's title or body, default: current branch's PR
+scripts/forge pr close [N] [-c <comment>]  # close without merging, default: current branch's PR; its issue stays open
 scripts/forge pr list
 scripts/forge issue list [-s open|closed|all] [-l <label>] [-S <words>]  # issues only, no PRs
 scripts/forge issue view N --comments
