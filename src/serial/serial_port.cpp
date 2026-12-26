@@ -18,7 +18,7 @@ SerialPort::~SerialPort() { close(); }
 bool SerialPort::open(const std::string& path, int baud_rate) {
     close();
 
-    fd_ = ::open(path.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK);
+    fd_ = ::open(path.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
     if (fd_ < 0) return false;
 
     struct termios tty {};
