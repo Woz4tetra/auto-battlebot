@@ -2,6 +2,7 @@
 
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <string>
@@ -16,6 +17,7 @@ ZedSvoPlaybackCamera::ZedSvoPlaybackCamera(const ZedSvoPlaybackCameraConfigurati
       svo_start_frame_(config.svo_start_frame),
       svo_max_frames_(config.svo_max_frames),
       svo_decode_to_start_(config.svo_decode_to_start),
+      svo_seek_lead_in_frames_(config.svo_seek_lead_in_frames),
       rebase_stamps_(config.rebase_stamps),
       diagnostics_logger_(DiagnosticsLogger::get_logger("zed_svo_playback_camera")) {
     device_->set_tracking_enabled(config.position_tracking);
@@ -87,11 +89,11 @@ bool ZedSvoPlaybackCamera::initialize() {
         }
         if (n_frames > 0) {
             spdlog::info("SVO starting at frame {} of {}", svo_start_frame_, n_frames);
-            if (svo_decode_to_start_) {
-                if (!decode_to_start()) return false;
-            } else {
-                device_->set_svo_position(svo_start_frame_);
+            if (!svo_decode_to_start_) {
+                device_->set_svo_position(
+                    std::max(0, svo_start_frame_ - svo_seek_lead_in_frames_));
             }
+            if (!decode_to_start()) return false;
         }
     }
 

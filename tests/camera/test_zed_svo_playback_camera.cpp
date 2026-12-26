@@ -209,6 +209,18 @@ TEST_F(ZedSvoPlaybackCameraTest, DecodeToStartLandsOnTheStartFrame) {
     EXPECT_EQ(data.frame_identity.video_frame_index, 6);
 }
 
+TEST_F(ZedSvoPlaybackCameraTest, SeekLandsOnTheStartFrame) {
+    ASSERT_NE(camera_, nullptr) << "ZED camera failed to open the test SVO";
+
+    ZedSvoPlaybackCameraConfiguration config = config_;
+    config.svo_start_frame = 5;
+    ZedSvoPlaybackCamera camera(config);
+    ASSERT_TRUE(camera.initialize());
+    CameraData data;
+    ASSERT_TRUE(camera.get(data));
+    EXPECT_EQ(data.frame_identity.video_frame_index, 5);
+}
+
 TEST_F(ZedSvoPlaybackCameraTest, ShouldCloseBeforeInitialize) {
     ZedSvoPlaybackCameraConfiguration config;
     config.svo_file_path = svo_file_path;

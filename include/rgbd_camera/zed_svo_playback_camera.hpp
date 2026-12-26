@@ -34,6 +34,7 @@ class ZedSvoPlaybackCamera : public RgbdCameraInterface {
     int svo_start_frame_ = 0;
     int svo_max_frames_ = 0;
     bool svo_decode_to_start_ = false;
+    int svo_seek_lead_in_frames_ = 0;
     int frames_delivered_ = 0;
 
     std::atomic<bool> cancel_open_{false};
