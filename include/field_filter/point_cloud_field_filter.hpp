@@ -35,6 +35,7 @@ class PointCloudFieldFilter : public FieldFilterInterface {
     double depth_units_per_meter_;
     int ransac_max_iterations_;
     double ransac_probability_;
+    double min_field_side_m_;
     std::shared_ptr<DiagnosticsModuleLogger> diagnostics_logger_;
     TransformStamped tf_visodom_from_cameraworld_;
 

@@ -561,7 +561,7 @@ void Runner::finish_field_init(const FieldInitResult &result) {
                                        result.camera_data.camera_info);
     }
     if (!result.locked()) {
-        spdlog::error("Failed to find a plane.");
+        spdlog::error("Field initialization attempt found no usable field.");
         if (field_init_attempts_remaining_ == 0 && !initialized_) {
             spdlog::error("Field initialization gave up after {} attempts.", kFieldInitAttempts);
         }

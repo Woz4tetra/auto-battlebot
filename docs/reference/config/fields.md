@@ -124,6 +124,12 @@ Requires a `[navigation.policy]` table naming the model bundle. Refuses to start
 | --- | --- |
 | `size_x`, `size_y` | Arena extent (m) along field x and field y |
 
+### `PointCloudFieldFilter`
+
+| Field | Meaning |
+| --- | --- |
+| `min_field_side_m` | Shortest side (m) a fitted field may have. A smaller fit is logged and rejected, and the runner tries the next frame. Default 1.2. 0 accepts any surface. Measurements: `docs/experiments/perception/2026-12-26_field_fit_size.md` |
+
 ### `HomographyFieldFilter`
 
 | Field | Meaning |

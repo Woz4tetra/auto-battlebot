@@ -13,6 +13,7 @@ PointCloudFieldFilter::PointCloudFieldFilter(const PointCloudFieldFilterConfigur
       depth_units_per_meter_(config.depth_units_per_meter),
       ransac_max_iterations_(config.ransac_max_iterations),
       ransac_probability_(config.ransac_probability),
+      min_field_side_m_(config.min_field_side_m),
       diagnostics_logger_(DiagnosticsLogger::get_logger("point_cloud_field_filter")) {}
 
 void PointCloudFieldFilter::reset(TransformStamped tf_visodom_from_camera) {
@@ -124,6 +125,12 @@ std::shared_ptr<FieldDescriptionWithInlierPoints> PointCloudFieldFilter::compute
             .rectangle_angle = rectangle_angle,
             .scoped_to_the_call_that_built_it = {},
         });
+    }
+
+    if (rectangle_extents.minCoeff() < min_field_side_m_) {
+        spdlog::warn("Rejected a {:.2f} x {:.2f} m field: a side is under min_field_side_m = {:.2f}",
+                     field_size.x, field_size.y, min_field_side_m_);
+        return std::make_shared<FieldDescriptionWithInlierPoints>();
     }
 
     spdlog::info("compute_field complete");

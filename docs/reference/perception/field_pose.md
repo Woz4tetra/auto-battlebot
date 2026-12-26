@@ -58,5 +58,6 @@ That is six constraints for six degrees of freedom, with the missing corners fal
 - A paced runner (`max_loop_rate_hz > 0`) hands each attempt to `FieldInitWorker`, a single background thread, with a copy of the frame. The runner keeps ticking and starts the next attempt on the latest frame once the previous result is taken. The field locks one to two attempts after the board comes into view. Attempt costs: `docs/experiments/perception/2026-12-05_fiducial_field_init_cost.md`.
 - An unpaced runner (`max_loop_rate_hz = 0`: lockstep replay, kinematic sim) runs the attempt inline, so the field locks on the same frame in every run.
 - The runner calls `reset` with the attempt frame's `tf_visodom_from_camera` only when the attempt locks. A failed reinit keeps tracking the previous field.
+- `PointCloudFieldFilter::compute_field` returns an empty description, which counts as a failed attempt, when it finds no plane or when either fitted side is under `min_field_side_m`.
 - A reinit request while an attempt is in flight drops that attempt's result.
 - `compute_field` runs on the worker while `track_field` runs on the runner thread. A filter's `compute_field` must not touch state `track_field` reads.
