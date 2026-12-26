@@ -7,7 +7,7 @@ of the 233 commits then on the branch. Behaviour changes inside commits titled "
 lock-down batches changed comments, names and docs only and added no rows.
 
 Each row has a fixed number in the `#` column. A deleted row's number is not reused, and a new row
-takes the next number after the highest one (83 next).
+takes the next number after the highest one (84 next).
 
 ## Jetson and camera
 
@@ -21,6 +21,7 @@ takes the next number after the highest one (83 next).
 | 75 | GStreamer bus sync handler, non-blocking appsrc and BGRA caps tests (#74, #75, #76) | `0ed214b6` (#93) | ZED Box Mini, nvv4l2h264enc: remove `gst_bus_set_sync_handler`, then the `block=TRUE` wait loop, then the BGRA caps conversion, each in a scratch copy; the bus test, the stall test and `GstH264BackendTest/0` each fail within 10 s |
 | 77 | A fitted field with a side under `min_field_side_m` (1.2 m) is rejected and the runner tries the next frame | `8d3c94a3` (#190) | ZED Box Mini facing the arena: init the field; it locks on a fit over 1.2 m on both sides. Then init on a small flat surface; the log gives the rejected size, the app stays uninitialized after 60 frames, and the init button starts another 60 |
 | 78 | `/command/system_action` in protobuf | `fd7aea5c` (#158) | Reboot worked 2026-12-26 through the `sudo` fallback. ZED Box Mini: listen on the relay while the dashboard sends Reboot; the ack arrives before the box goes down. Send Power off; the box shuts down |
+| 83 | `HealthLogger` samples `tegrastats`, power and disk off the runner thread | (#191) | ZED Box Mini: record 5 minutes with the field initialized. After the first 20 s, `/diagnostics/runner` tick periods over 20 ms show no 0.5 s spacing, and `/diagnostics/health` still has `tegrastats` values |
 
 ## Robot firmware and radio link
 

@@ -250,8 +250,11 @@ The lockstep sim's keypoint model. Design: `docs/reference/perception/robot_filt
 
 ## `[health]`
 
+`HealthSampler` collects on its own thread. `HealthLogger::maybe_log` logs the newest finished sample from the runner thread and never waits for one.
+
 | Field | Meaning |
 | --- | --- |
+| `sample_period_ms` | Pause between the end of one sample and the start of the next |
 | `disk_used_warn_percent` | Log a disk warning at or above this used percentage. MCAP and SVO recording both stop opening new files once the disk is full, so the default 90 warns well before that |
 
 ## `[mcap]`
