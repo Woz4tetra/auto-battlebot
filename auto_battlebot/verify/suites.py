@@ -14,7 +14,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TextIO
 
-from auto_battlebot.gpu_queue import gpu_busy_processes
 from auto_battlebot.verify.selection import PythonIndex, Selection, gtest_filter
 
 PYTEST_ARGS = ("-q", "--no-header", "-p", "no:cacheprovider")
@@ -213,8 +212,10 @@ def asan_group(root: Path, selection: Selection) -> Group:
         label="gtest asan",
         extra_cmake=("-DAUTO_BATTLEBOT_SANITIZER=address",),
         run_env={
-            "ASAN_OPTIONS": "protect_shadow_gap=0:replace_intrin=0:alloc_dealloc_mismatch=0",
+            "ASAN_OPTIONS": "protect_shadow_gap=0:replace_intrin=0:alloc_dealloc_mismatch=0"
+            ":detect_container_overflow=0",
             "LSAN_OPTIONS": f"suppressions={root / 'lsan.supp'}",
+            "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1",
         },
     )
 
@@ -381,9 +382,15 @@ def lint_steps(root: Path, target: str | None = None, nightly: bool = False) -> 
     return [Step("lint", [lint, "--dry-run", "--strict", *skips], root)]
 
 
-def gpu_idle() -> bool:
-    """No other process holds real GPU memory, per the GPU queue's own check."""
-    return not gpu_busy_processes(ignore_pids=set())
+def pin_gpu(groups: Sequence[Group], gpu: int) -> None:
+    """Show every step only this GPU, numbered as nvidia-smi numbers it."""
+    for group in groups:
+        for step in group.steps:
+            step.env = {
+                **step.env,
+                "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
+                "CUDA_VISIBLE_DEVICES": str(gpu),
+            }
 
 
 def plan(

@@ -60,7 +60,13 @@ from auto_battlebot.paths import REPO_ROOT
 EXPORT = mass_properties.ASSET_DIR / "onshape_export"
 DT = 1e-3
 HALF_PACK_V = 8.0
-GPU_REPRODUCIBLE_RESISTANCES_OHM = (0.2, 0.3, 0.5, 0.8)
+ROLLOUT_RESISTANCES_OHM = (0.2, 0.3, 0.5, 0.8)
+ROLLOUT_COPIES = 64
+ROLLOUT_STEPS = 600
+ROLLOUT_BRAKE_STEP = 400
+ROLLOUT_RECORD_EVERY = 5
+DRIVE_TOLERANCE_M = 0.001
+STOP_TOLERANCE_M = 0.005
 NOISE_SIGMA_XY = 0.002
 TOP_TAG_ID = 76
 BOTTOM_TAG_ID = 41
@@ -323,30 +329,86 @@ def _has_cuda() -> bool:
     return bool(wp.get_cuda_device_count())
 
 
-@pytest.mark.gpu
-@pytest.mark.skipif(not _has_cuda(), reason="needs mujoco_warp and a CUDA device")
-def test_warp_rollout_matches_cpu_on_a_straight_drive(
-    mp: mass_properties.MassProperties, collision: CollisionSet
-) -> None:
-    from auto_battlebot.mujoco_sim.rollout import WarpRollout, pose_from_qpos
+needs_warp = pytest.mark.skipif(not _has_cuda(), reason="needs mujoco_warp and a CUDA device")
 
-    steps = 600
-    rollout = WarpRollout(mp, collision, 4, steps)
-    params = [PlantParams(resistance_ohm=r) for r in GPU_REPRODUCIBLE_RESISTANCES_OHM]
-    rollout.set_params(params)
-    volts = np.zeros((4, steps, 2))
-    volts[:, :400] = 4.0
-    zero = (volts == 0.0).astype(float)
-    rollout.set_tapes(volts, zero)
-    z = np.zeros(4)
-    state = InitialState(z, z, z, z, z, z, np.full(4, 0.19), z, z)
-    gpu = pose_from_qpos(rollout.run(state))
-    for w in range(4):
-        one = InitialState(*(np.asarray(v)[w : w + 1] for v in vars(state).values()))
-        cpu = pose_from_qpos(
-            cpu_rollout(mp, collision, params[w], one, volts[w], zero[w], DT, 5, rollout.height)
-        )
-        assert gpu["x"][w, -1] == pytest.approx(cpu["x"][-1], abs=0.01)
+
+def _straight_drive_tapes(worlds: int) -> tuple[np.ndarray, np.ndarray]:
+    volts = np.zeros((worlds, ROLLOUT_STEPS, 2))
+    volts[:, :ROLLOUT_BRAKE_STEP] = 4.0
+    return volts, (volts == 0.0).astype(float)
+
+
+def _straight_drive_start(worlds: int) -> InitialState:
+    z = np.zeros(worlds)
+    return InitialState(z, z, z, z, z, z, np.full(worlds, 0.19), z, z)
+
+
+def _cpu_straight_drive_x(
+    mp: mass_properties.MassProperties, collision: CollisionSet, resistance_ohm: float
+) -> np.ndarray:
+    volts, zero = _straight_drive_tapes(1)
+    qpos = cpu_rollout(
+        mp,
+        collision,
+        PlantParams(resistance_ohm=resistance_ohm),
+        _straight_drive_start(1),
+        volts[0],
+        zero[0],
+        DT,
+        ROLLOUT_RECORD_EVERY,
+        rest_height(mp, collision, DT),
+    )
+    return qpos[:, 0]
+
+
+@pytest.fixture(scope="module")
+def warp_median_x(
+    mp: mass_properties.MassProperties, collision: CollisionSet
+) -> dict[float, np.ndarray]:
+    """Median x over identical GPU worlds, per resistance."""
+    from auto_battlebot.mujoco_sim.rollout import WarpRollout
+
+    resistances = np.repeat(ROLLOUT_RESISTANCES_OHM, ROLLOUT_COPIES)
+    worlds = len(resistances)
+    rollout = WarpRollout(
+        mp, collision, worlds, ROLLOUT_STEPS, timestep=DT, record_every=ROLLOUT_RECORD_EVERY
+    )
+    rollout.set_params([PlantParams(resistance_ohm=float(r)) for r in resistances])
+    rollout.set_tapes(*_straight_drive_tapes(worlds))
+    x = rollout.run(_straight_drive_start(worlds))[..., 0]
+    return {r: np.median(x[resistances == r], axis=0) for r in ROLLOUT_RESISTANCES_OHM}
+
+
+def _same_straight_drive(gpu_x: np.ndarray, cpu_x: np.ndarray) -> bool:
+    gap = np.abs(gpu_x - cpu_x)
+    driving = slice(0, ROLLOUT_BRAKE_STEP // ROLLOUT_RECORD_EVERY + 1)
+    return bool(gap[driving].max() < DRIVE_TOLERANCE_M and gap[-1] < STOP_TOLERANCE_M)
+
+
+@pytest.mark.gpu
+@needs_warp
+@pytest.mark.parametrize("resistance_ohm", ROLLOUT_RESISTANCES_OHM)
+def test_warp_rollout_matches_cpu_on_a_straight_drive(
+    mp: mass_properties.MassProperties,
+    collision: CollisionSet,
+    warp_median_x: dict[float, np.ndarray],
+    resistance_ohm: float,
+) -> None:
+    cpu_x = _cpu_straight_drive_x(mp, collision, resistance_ohm)
+    assert _same_straight_drive(warp_median_x[resistance_ohm], cpu_x)
+
+
+@pytest.mark.gpu
+@needs_warp
+@pytest.mark.parametrize("resistance_ohm", ROLLOUT_RESISTANCES_OHM)
+def test_warp_rollout_differs_from_cpu_at_another_resistance(
+    mp: mass_properties.MassProperties,
+    collision: CollisionSet,
+    warp_median_x: dict[float, np.ndarray],
+    resistance_ohm: float,
+) -> None:
+    cpu_x = _cpu_straight_drive_x(mp, collision, 0.75 * resistance_ohm)
+    assert not _same_straight_drive(warp_median_x[resistance_ohm], cpu_x)
 
 
 def _drive(sim: ClosedLoopSim, linear: float, angular: float, seconds: float) -> None:

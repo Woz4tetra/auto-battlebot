@@ -328,7 +328,7 @@ TransmitterLinkReport EspNowTransmitter::link_report() const {
             report.command_age_ms = static_cast<double>(latest_telemetry_->espnow_age_ms);
         }
         if (std::isfinite(latest_telemetry_->guard_scale)) {
-            report.guard_scale = latest_telemetry_->guard_scale;
+            report.guard_scale = static_cast<double>(latest_telemetry_->guard_scale);
         }
         report.guard_state = latest_telemetry_->guard_state;
         report.imu_yaw_rate_ccw_radps = espnow_yaw_rate_ccw_radps(*latest_telemetry_);
@@ -352,6 +352,12 @@ void EspNowTransmitter::handle_telemetry(const espnow_protocol::TelemetryPayload
     telemetry_channel_.log(to_espnow_telemetry_json(telemetry, now_ns, round_trip_us), now_ns);
 }
 
+bool EspNowTransmitter::robot_ignored_commands_for(double seconds) const {
+    if (std::chrono::steady_clock::now() - latest_telemetry_time_ > kTelemetryStale) return false;
+    const std::optional<double> command_age_ms = link_report().command_age_ms;
+    return !command_age_ms || *command_age_ms > seconds * 1000.0;
+}
+
 void EspNowTransmitter::log_health() {
     const auto now = std::chrono::steady_clock::now();
     if (now - last_health_log_ < kHealthPeriod) return;
@@ -368,6 +374,10 @@ void EspNowTransmitter::log_health() {
             ? static_cast<double>(telemetry_frames_ - telemetry_frames_at_last_log_) / elapsed_s
             : 0.0;
     telemetry_frames_at_last_log_ = telemetry_frames_;
+    const bool sent_in_period = commands_sent_ > commands_sent_at_last_log_;
+    commands_sent_at_last_log_ = commands_sent_;
+    const bool sent_for_a_whole_period = sent_in_period && sent_in_last_health_period_;
+    sent_in_last_health_period_ = sent_in_period;
     if (min_round_trip_us_since_health_log_)
         data["min_round_trip_us"] = static_cast<int>(*min_round_trip_us_since_health_log_);
     min_round_trip_us_since_health_log_.reset();
@@ -391,6 +401,8 @@ void EspNowTransmitter::log_health() {
         logger_->warning("link", data, "dongle not open at " + config_.dongle_serial_path);
     } else if (!link_stats_ || link_stats_->robot_known == 0) {
         logger_->warning("link", data, "dongle has not heard the robot");
+    } else if (sent_for_a_whole_period && robot_ignored_commands_for(elapsed_s)) {
+        logger_->warning("link", data, "robot sends telemetry but receives no commands");
     } else {
         logger_->info("link", data);
     }

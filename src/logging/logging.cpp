@@ -12,6 +12,7 @@
 #include <mutex>
 #include <vector>
 
+#include "diagnostics_logger/diagnostics_logger.hpp"
 #include "mcap_recorder/mcap_recorder.hpp"
 #include "publisher/output_channel.hpp"
 #include "viz/viz_sink.hpp"
@@ -44,9 +45,13 @@ class McapLogSink : public spdlog::sinks::base_sink<std::mutex> {
     McapLogSink() = default;
 
     void set_recorder(std::shared_ptr<McapRecorder> recorder) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        recorder_ = std::move(recorder);
-        rebuild_channel(viz_sink_);
+        std::unique_ptr<OutputChannel> released_after_unlock;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            recorder_.swap(recorder);
+            released_after_unlock = std::move(channel_);
+            rebuild_channel(viz_sink_);
+        }
     }
 
     void set_viz_sink(std::shared_ptr<VizSink> sink) {
@@ -167,6 +172,9 @@ void attach_log_recorder(std::shared_ptr<McapRecorder> recorder) {
 
 void shutdown_logging() {
     spdlog::default_logger()->flush();
+    flush_logging();
+    DiagnosticsLogger::shutdown();
+    attach_log_recorder(nullptr);
     {
         std::lock_guard<std::mutex> lock(g_mcap_log_sink_mutex);
         g_mcap_log_sink.reset();

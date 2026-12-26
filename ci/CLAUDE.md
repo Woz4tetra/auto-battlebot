@@ -117,9 +117,10 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
   `/forgejo/` sub-path and gets "repository not found".
 - `verify.yml` names its job `verify ${{ inputs.runs-on }}`; Forgejo otherwise names a repeated
   expanded job `verify-1` in arbitrary order. The caller jobs `jetson` and `x86` are placeholders.
-- Nightly runs only when `main` moved: the `changed` job compares `github.sha` with
-  `~ci/ci-data/nightly_last_sha`, and the Jetson job's last step, `record nightly sha`, writes
-  it pass or fail. A separate job would queue behind push jobs on the one-slot Jetson runner.
+- Nightly skips a commit that already passed: the `changed` job compares `github.sha` with
+  `~ci/ci-data/nightly_last_sha`. The `record` job writes that file on the Jetson, only when both
+  verify jobs succeed, so a failed or cancelled commit runs again the next night. `record` can
+  wait behind a push job on the one-slot Jetson runner.
   `workflow_dispatch` always runs. Forgejo runs `schedule` only from the default branch, so a
   nightly change takes effect after it merges.
 - A failed nightly opens a Forgejo issue. The `report` job (`needs` both verify callers, `if:
@@ -157,7 +158,7 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
 | Suite | push, `jetson` | push, `x86` | nightly, `jetson` | nightly, `x86` |
 | --- | --- | --- | --- | --- |
 | gtest, debug build in `build-test/` | yes | | yes | yes |
-| pytest | `-m "jetson and not slow and not gpu"` | `-m "not slow and not gpu"` | `-m jetson` | all, or `-m "not gpu"` while the GPU is busy |
+| pytest | `-m "jetson and not slow and not gpu"` | `-m "not slow and not gpu"` | `-m jetson` | all, or `-m "not gpu"` when no GPU is free |
 | pytest `training/synthetic` (Python 3.11) | | yes | | yes |
 | firmware native (`pio test -e native`) | | yes | | yes |
 | web check and vitest | | yes | | yes |
@@ -167,7 +168,7 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
 | playback real time | | | yes | |
 | metrics report and post | | | yes | |
 | release build of every target in `build/` | | | yes | |
-| gtest under ASan in `build-asan/` | | | yes | yes |
+| gtest under ASan and UBSan in `build-asan/` | | | yes | yes |
 | gtest under TSan in `build-tsan/` | | | | yes |
 | `pio run` of every firmware env but `native` | | | | yes |
 
@@ -175,8 +176,9 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
   `TARGET_SUITES` with `--nightly`. The Jetson runs its groups one after another (16 GB);
   megamind runs them in parallel.
 - `jetson` marker: also run on the Jetson; megamind runs those tests too. `gpu` marker: needs a
-  CUDA device beyond a smoke check, push skips it. The GPU check is
-  `gpu_queue.gpu_busy_processes`, so a training run defers gpu tests to a later nightly.
+  CUDA device beyond a smoke check, push skips it. The x86 nightly takes the first GPU with no
+  process holding 1 GiB (`gpu_queue.free_gpu`), and every test and playback step sees only that
+  one. With none free, gpu tests wait for a later nightly and playback uses the default GPU.
 - `--nightly` without `--target` exits 2. `--strict` fails a step on a missing lint tool.
 - `--playback` configures `build/` as a release build when `build/Makefile` is missing.
 - With `--nightly`, the lockstep group runs `playback check --tier lockstep --nightly`: each clip
@@ -208,7 +210,11 @@ Both runners keep the same layout under `~ci/ci-data/`. megamind holds no ccache
   each file into `/home/ci/ci-data/` as `ci`.
 - `ci/build_engines.sh` (`auto_battlebot.verify.ci_engines build`) builds each engine for this
   box's platform tag (`aarch64_sm87` on the Jetson, `x86_64_sm86` on megamind) that the clip profiles name on a cache miss and symlinks the name the config expects to the
-  cached engine. Engines are never copied between boxes. `ci_engines list --tag aarch64_sm87`
+  cached engine, with the `.toml` beside it. When the app loads a different TensorRT than the venv's
+  wheel (megamind: the ZED SDK installs 10.13.2 into `/usr/local/cuda`), it builds with a matching
+  wheel in `engines/builder_trt<version>/`, installed from PyPI on the first miss. The app must keep
+  the ZED SDK's copy: `sl::Camera::open` returns `CORRUPTED SDK INSTALLATION` with 10.14.1 loaded.
+  Engines are never copied between boxes. `ci_engines list --tag aarch64_sm87`
   prints the mapping.
 - The real-time A/A bounds live in `auto_battlebot/verify/playback/baselines.json`, one entry per
   machine class (`python -m auto_battlebot.verify.playback machine`). Record them on the box that
