@@ -70,6 +70,7 @@ bool ZedSvoPlaybackCamera::initialize() {
     should_close_ = false;
     stamp_offset_initialized_ = false;
     frames_delivered_ = 0;
+    lead_in_pending_ = false;
     device_->reset_runtime_state();
 
     const ZedDevice::OpenResult open_result = device_->open(cancel_open_);
@@ -89,14 +90,16 @@ bool ZedSvoPlaybackCamera::initialize() {
         }
         if (n_frames > 0) {
             spdlog::info("SVO starting at frame {} of {}", svo_start_frame_, n_frames);
-            if (!svo_decode_to_start_) {
+            if (svo_decode_to_start_) {
+                if (!decode_to_start()) return false;
+            } else {
                 device_->set_svo_position(std::max(0, svo_start_frame_ - svo_seek_lead_in_frames_));
+                lead_in_pending_ = true;
             }
-            if (!decode_to_start()) return false;
         }
     }
 
-    if (!device_->enable_tracking()) return false;
+    if (!lead_in_pending_ && !device_->enable_tracking()) return false;
 
     const std::optional<CameraInfo> camera_info = device_->read_camera_info();
     if (!camera_info) return false;
@@ -113,6 +116,8 @@ bool ZedSvoPlaybackCamera::get(CameraData &data) {
         should_close_ = true;
         return false;
     }
+
+    if (lead_in_pending_ && !run_lead_in()) return false;
 
     const ZedDevice::GrabStatus status = device_->grab();
     if (status == ZedDevice::GrabStatus::EndOfFile) {
@@ -153,6 +158,13 @@ bool ZedSvoPlaybackCamera::get(CameraData &data) {
     data = latest_data_;
     ++frames_delivered_;
     return true;
+}
+
+bool ZedSvoPlaybackCamera::run_lead_in() {
+    lead_in_pending_ = false;
+    if (decode_to_start() && device_->enable_tracking()) return true;
+    should_close_ = true;
+    return false;
 }
 
 bool ZedSvoPlaybackCamera::decode_to_start() {

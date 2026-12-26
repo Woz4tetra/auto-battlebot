@@ -27,6 +27,7 @@ class ZedSvoPlaybackCamera : public RgbdCameraInterface {
 
    private:
     bool decode_to_start();
+    bool run_lead_in();
 
     std::unique_ptr<ZedDevice> device_;
     CameraData latest_data_;
@@ -36,6 +37,7 @@ class ZedSvoPlaybackCamera : public RgbdCameraInterface {
     bool svo_decode_to_start_ = false;
     int svo_seek_lead_in_frames_ = 0;
     int frames_delivered_ = 0;
+    bool lead_in_pending_ = false;
 
     std::atomic<bool> cancel_open_{false};
     std::atomic<bool> is_initialized_{false};

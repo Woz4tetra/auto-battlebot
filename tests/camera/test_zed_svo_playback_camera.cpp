@@ -216,6 +216,7 @@ TEST_F(ZedSvoPlaybackCameraTest, SeekLandsOnTheStartFrame) {
     config.svo_start_frame = 5;
     ZedSvoPlaybackCamera camera(config);
     ASSERT_TRUE(camera.initialize());
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
     CameraData data;
     ASSERT_TRUE(camera.get(data));
     EXPECT_EQ(data.frame_identity.video_frame_index, 5);
