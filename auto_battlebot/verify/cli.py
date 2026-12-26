@@ -9,6 +9,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+from auto_battlebot.gpu_queue import free_gpu
 from auto_battlebot.verify import suites
 from auto_battlebot.verify.selection import SUITES, Selection, everything, select
 
@@ -121,11 +122,12 @@ def verify(
     if not suites_too:
         selection = restrict(selection, [])
     before = suites.lint_steps(root, target, nightly) if fast or nightly else []
-    gpu_ok = True
-    if nightly and target == "x86":
-        gpu_ok = suites.gpu_idle()
-        if not gpu_ok:
-            print("gpu tests deferred: the GPU is busy", flush=True)
+    picks_gpu = nightly and target == "x86"
+    gpu = free_gpu() if picks_gpu else None
+    gpu_ok = not picks_gpu or gpu is not None
+    if picks_gpu:
+        chosen = "gpu tests deferred: no free GPU" if gpu is None else f"using GPU {gpu}"
+        print(chosen, flush=True)
 
     def report(result: suites.StepResult) -> None:
         if echo:
@@ -136,6 +138,8 @@ def verify(
     groups = suites.plan(root, selection, fast, target, nightly, gpu_ok) + [
         suites.playback_group(root, tier, nightly) for tier in tiers
     ]
+    if gpu is not None:
+        suites.pin_gpu(groups, gpu)
     if group is not None:
         before, groups = suites.only_group(before, groups, group)
         if not before and not groups:

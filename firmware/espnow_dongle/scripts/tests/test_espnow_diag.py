@@ -47,6 +47,7 @@ def test_diag_constants_match_header(diag: ModuleType) -> None:
         "MSG_TUNABLE_SET",
         "MSG_LINK_STATS",
         "MSG_PING",
+        "MSG_FIRMWARE_INFO",
         "MSG_OTA_BEGIN",
         "MSG_OTA_CHUNK",
         "MSG_OTA_END",
@@ -110,8 +111,8 @@ def test_guard_labels_follow_motor_guard_enum_order(js_name: str, cpp_name: str)
 
 def test_expected_robot_percents_match_firmware_substitution() -> None:
     source = ROBOT_MAIN.read_text()
-    assert "radio_data->a_percent = -100.0f * cmd.ch0_value;" in source
-    assert "radio_data->b_percent = 100.0f * cmd.ch1_value;" in source
+    assert "radio_data->a_percent = -100.0f * cmd.channel_a;" in source
+    assert "radio_data->b_percent = 100.0f * cmd.channel_b;" in source
     assert "-100 * channelA * (upsideDown ? -1 : 1), 100 * channelB" in DIAG_WEB_APP.read_text()
 
 
@@ -146,3 +147,33 @@ def test_frame_parser_resyncs_after_lone_magic_byte(diag: ModuleType) -> None:
     parser = diag.FrameParser()
     frames, _ = parser.feed(diag.SERIAL_MAGIC[:1] + frame)
     assert frames == [(diag.MSG_PING, b"")]
+
+
+@pytest.mark.parametrize("name", ["command", "telemetry", "tunable_set", "stats"])
+def test_link_payloads_decode_from_the_golden_frames(diag: ModuleType, name: str) -> None:
+    golden = REPO_ROOT / "tests" / "fixtures" / "msg" / f"link_{name}.hex"
+    msg_type = getattr(diag, "MSG_LINK_STATS" if name == "stats" else f"MSG_{name.upper()}")
+    payload = bytes.fromhex(golden.read_text().strip())
+    decoded = diag.decode(msg_type, payload)
+    assert decoded is not None
+    leaf = {
+        "command": ("seq", 0x01020304),
+        "telemetry": ("telemetry_seq", diag.link_pb2.Telemetry.FromString(payload).telemetry_seq),
+        "tunable_set": ("id", "TUNABLE_ID_RIGHT_ESC_DEADZONE"),
+        "stats": ("last_rtt_us", 850),
+    }[name]
+    assert decoded[leaf[0]] == leaf[1]
+
+
+def test_truncated_link_payload_is_not_decoded(diag: ModuleType) -> None:
+    payload = diag.link_pb2.Command(seq=1, channel_a=0.5).SerializeToString()
+    assert diag.decode(diag.MSG_COMMAND, payload[:-1]) is None
+
+
+def test_absent_telemetry_fields_decode_as_none(diag: ModuleType) -> None:
+    message = diag.link_pb2.Telemetry(timestamp_ms=5)
+    decoded = diag.decode(diag.MSG_TELEMETRY, message.SerializeToString())
+    assert decoded["timestamp_ms"] == 5
+    assert decoded["vbat"] is None
+    assert decoded["espnow_age_ms"] is None
+    assert decoded["armed"] is False

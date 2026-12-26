@@ -1,30 +1,31 @@
 # Hardware checks
 
-Changes to hardware-facing code from the comment purge (commits in `main..benw/nav-v2-phase0`)
-that so far are verified only by unit tests, x86 builds, native firmware tests, pty fakes or replay.
+Changes to hardware-facing code that so far are verified only by unit tests, x86 builds, native firmware tests, pty fakes or replay.
 Add a row when such a change lands; delete it once the check passes. Built 2026-11-19 from a sweep
 of the 233 commits then on the branch. Behaviour changes inside commits titled "Test ..." or
 "Type ..." were found by per-path diffs, so a small one could still be missing. The 2026-11-20
 lock-down batches changed comments, names and docs only and added no rows.
 
 Each row has a fixed number in the `#` column. A deleted row's number is not reused, and a new row
-takes the next number after the highest one (77 next).
+takes the next number after the highest one (83 next).
 
 ## Jetson and camera
 
 | # | Change | Commit | Check (device, steps, pass) |
 | --- | --- | --- | --- |
-| 1 | Camera cancel flag survives `initialize()`; runner retry no longer drains commands before the open | `2a1bd029` | Boot open passed on the ZED Box Mini 2026-12-06 after PR #60: 5 of 5 reboots opened the ZED X One on the first try 18.2 to 19.4 s after boot, 0 `CAMERA STREAM FAILED`, 0 restarts, 0 SEGV. Cancel failed 2026-12-01: Reboot waited out the open (#56). PR #109 (open) escapes a hung open; PR #92 closed #53 (row 72). ZED X and ZED X One: hold the open failing, post Reboot during the retry sleep; the open is cut short and the host reboots |
 | 4 | Track existence is the only lost signal: tracks erased past `max_position_sigma_m` (1.0 m), zero velocity after `max_coast_s` (0.2 s), shared opponent coast | `0b75bb84` | Live ZED session with both robots: occlude each robot for 0.5 s and 2 s; it drops off the dashboard top-down after the sigma limit and reappears on the next detection, and the RL policy does not drive at a frozen spinning ghost |
 | 5 | `PerformanceMonitor` in the control loop: per-link liveness, rolling checks, `/diagnostics/performance_monitor` | `a2ee8582` | ZED Box Mini 2026-12-06, `auto_battlebot_mr_stabs_mk2_fid_zed_box_2026-12-06_01-12-50.mcap`: every link read OK in the diagnostics tab. Dongle unplug passed: `espnow_link`, `imu_link` and `transmit_link` went red 0.41 s after the last packet and cleared on replug 27.2 s later, and `verify_mcap` puts the outage at the same 58.8 to 85.8 s. `phantom_track` ran with no warning. Failed: a 0.1 s RED on camera, perception and filter at 21.5 s (a `/command/reinit_field`, 575.71 ms runner tick) never reached the dashboard (#87), and `verify_mcap` grades that re-init RED instead of a note (#88). `viz-relay` stop passed (`..._2026-12-06_01-30-26.mcap`): stopped at 01:30:31.2 for 10 s, `relay_publish_link` went red at 01:30:32.3 (`max_age_s` 1) and cleared at 01:30:42.2. PR #108 fixed #87 and PR #98 fixed #88 (both merged 2026-12-06), and PR #90 split the monitor into one class per check. PR #98's `..._2026-12-06_03-39-34.mcap` grades three re-inits OK with no runner stall. Remaining: a new live recording on compute-2 with a camera stall under 0.5 s; the dashboard shows the RED and `verify_mcap` puts it at the same time (#108 criterion 3). Compare the 250 Hz loop's rate and latency with the previous build |
 | 72 | `TrtEngine::load` checks CUDA init before `createInferRuntime`, so a dead GPU fails the load | `79af0305` (#92) | ZED Box Mini: start the app with CUDA init failing (`CUDA_VISIBLE_DEVICES=""` on the service, or a boot that hits error 801 before `wait_for_cuda`); the journal shows the TensorRT/CUDA error and no `status=11/SEGV` for `auto-battlebot.service` |
 | 73 | Field init attempts run off the runner thread | `bd342921` (#98) | ZED Box Mini: request a re-init with the board out of view; back-to-back retries run and runner ticks hold about 60/s. Bring the board into view mid-retry; the next attempt locks |
-| 74 | ZED X One H.264 recording moved into `CameraVideoRecorder` | `865bdcf6` (#107) | ZED Box Mini: record a session, toggle recording on and off; the MCAP has one `/camera/video` frame per captured frame and `video_frame_index` matches |
+| 74 | ZED X One H.264 recording moved into `CameraVideoRecorder` | `865bdcf6` (#107) | ZED Box Mini: toggling passed 2026-12-24 at `f367d812`: 9 MCAPs from slow and quick toggles, all `verify_mcap` OK (#145). Remaining: the MCAP has one `/camera/video` frame per captured frame and `video_frame_index` matches |
 | 75 | GStreamer bus sync handler, non-blocking appsrc and BGRA caps tests (#74, #75, #76) | `0ed214b6` (#93) | ZED Box Mini, nvv4l2h264enc: remove `gst_bus_set_sync_handler`, then the `block=TRUE` wait loop, then the BGRA caps conversion, each in a scratch copy; the bus test, the stall test and `GstH264BackendTest/0` each fail within 10 s |
+| 77 | A fitted field with a side under `min_field_side_m` (1.2 m) is rejected and the runner tries the next frame | `8d3c94a3` (#190) | ZED Box Mini facing the arena: init the field; it locks on a fit over 1.2 m on both sides. Then init on a small flat surface; the log gives the rejected size, the app stays uninitialized after 60 frames, and the init button starts another 60 |
+| 78 | `/command/system_action` in protobuf | `fd7aea5c` (#158) | Reboot worked 2026-12-26 through the `sudo` fallback. ZED Box Mini: listen on the relay while the dashboard sends Reboot; the ack arrives before the box goes down. Send Power off; the box shuts down |
 
 ## Robot firmware and radio link
 
-None of these were flashed. Verified by native PlatformIO tests or compile only.
+The Mk2 was flashed with `fd7aea5c` on 2026-12-26 and the dongle has run `3ea0fb39` since
+2026-12-24. Both speak protocol 2. Each row lists what is still unchecked on the bench.
 
 | # | Change | Commit | Check (device, steps, pass) |
 | --- | --- | --- | --- |
@@ -40,12 +41,15 @@ None of these were flashed. Verified by native PlatformIO tests or compile only.
 | --- | --- | --- | --- |
 | 20 | ESP32 USB ports opened through `open_esp32_serial()` (DTR and RTS high before open); `usb_dashboard.py` moved from DTR high, RTS low to both high | `08c92764` | USB half passed 2026-12-06: two connects read 109 s then 267 s uptime, reset reason still `POWERON`. Robot on USB: `usb_dashboard.py` connects without resetting the chip; `espnow_diag.py` and `espnow_ota.py` as before |
 | 22 | `espnow_diag.py`, `otx_tool.py`, `espnow_ota.py` typed and renamed | `b75e5994`, `e96d4512` | OTA passed 2026-12-05: `scripts/ota` (PR #78) flashed `1a62adee` from the laptop through compute-2's dongle. Remaining: a dongle capture with `espnow_diag.py` completes |
+| 79 | `pb_encode` time of a full Telemetry on the Mk2 (gate F2) | `fd7aea5c` (#158) | Time 10,000 frames with `esp_timer` on the ESP32-S3: under 100 us each. No firmware measures it yet |
+| 80 | App names an out-of-date ESP-NOW peer | `fd7aea5c` (#158) | New app with the old robot firmware, then with the old dongle firmware: `/diagnostics/espnow_transmitter` `link` turns ERROR within 1 s and names that side; the robot does not drive |
+| 81 | Mk2 restarts its own radio when it stops hearing the dongle (`RxWatchdog`); the app warns that the robot receives no commands | `9ad48476` (#175) | Flashed 2026-12-26 in `fd7aea5c`; telemetry and commands get through. Remaining, disarmed: stall an OTA transfer until the robot goes deaf; "Receive restarts" goes up and commands return without a power cycle. Wheels off the ground: arm, SA on; the wheels follow ESP-NOW commands and stop after SA off |
 
 ## Needs a real run, no hardware
 
 | # | Change | Commit | Check |
 | --- | --- | --- | --- |
-| 76 | `verify_mcap` says it does not judge `relay_publish` | `1b70436f` (#103) | Run `scripts/verify_mcap` from a current build on any recording; the relay note prints the new text |
+| 82 | SVO playback decodes up to the start frame after a seek; the sphinx clip now fits a 2.32 x 2.08 m field | `93d15b71` (#189) | compute-1, about 75 min: `playback baseline` re-records the real-time bounds in `baselines.json`, which still hold the 1.10 x 0.76 m sphinx field |
 
 ## Ledger rows that need a device
 
@@ -53,13 +57,11 @@ Workarounds from `docs/plans/workaround_ledger.md` whose last check needs hardwa
 
 | # | Change | Commit | Check (device, steps, pass) |
 | --- | --- | --- | --- |
-| 26 | Pending-open cancel in `rgbd_camera_interface` | existing | ZED X One failed 2026-12-01: cancel waits out the open (#56). PR #109 (open) abandons a hung open within 50 ms; its device check needs #55's fault injector (PR #63, not for merge). ZED 2i or ZED X One: cancel during open returns cleanly and the next open succeeds |
 | 27 | ZED X One lens model left as pinhole (`zed_one_rgb_camera.hpp:24`) | existing | ZED X One: once `CameraCalibration` supports the rational plus thin-prism model, record raw frames and compare |
 | 29 | Dongle upload options (`use_1200bps_touch=no`, `wait_for_upload_port=no`, `before_reset=usb_reset`) | existing | QT Py S3 dongle: upload with default options stalls; with the pinned options it flashes and boots |
 | 30 | Dongle USB TX FIFO reset decision `usb_tx_action` | `c9f36551` | Dongle + host: stop reading the port for 5 s, resume; then replug USB. Telemetry resumes within 1 s both times, no dongle reboot |
 | 31 | Dongle diag web page Space keydown/keyup and visibilitychange stop | existing | Dongle diag page in a browser: holding Space drives, releasing stops; switching tabs while held stops the robot |
-| 33 | Mk2 firmware refactors: `armed_guard`, `ina238_id::begin_sequence`, `erpm_decode::decode_capture`, `wifi_types`, `SendGate` | `c9f36551` | Passed 2026-12-05: while armed, WiFi config, dongle pair, crash-dump erase return 409 and a tuning change applies in RAM with the flash write deferred to disarm; VBAT reads 15.57 V; eRPM decodes on both ESCs (`guard_sensors` FUSED); pairing persists. Remaining: ESP-NOW link drives |
-| 34 | **Mk2 `main.cpp` loop gating moved into `lib/drive_gate`** (loop mode, trip clear, OTA and erase gating, ESP-NOW arm input, SA substitution, flip and tail-first signs, guarded mix) | `32312698` | **Bench, wheels off the ground, before any drive.** Disarmed: no output. Armed, flip MIDDLE: forward stick drives forward, steer turns the right way. Flip UP: inverted drive. Flip DOWN: auto-steer follows the sensed side. Radio off while armed: outputs stop. SA with fresh ESP-NOW: substitution drives |
+| 34 | **Mk2 `main.cpp` loop gating moved into `lib/drive_gate`** (loop mode, trip clear, OTA and erase gating, ESP-NOW arm input, SA substitution, flip and tail-first signs, guarded mix) | `32312698` | **Bench, wheels off the ground, before any drive.** Disarmed: no output. Armed, flip MIDDLE: forward stick drives forward, steer turns the right way. Flip UP: inverted drive. Flip DOWN: auto-steer follows the sensed side. Radio off while armed: outputs stop. SA with fresh ESP-NOW passed 2026-12-26 on `3ea0fb39`: the wheels followed ESP-NOW commands with SA on and stopped after SA off |
 | 36 | `scripts/coredump` reads offset and size from `partitions.csv` | `32312698` | Read half passed 2026-12-06: the script read 0x310000/0x10000 from `partitions.csv` (65,536 bytes); the decode refused the stored `tiT` dump, ELF `98a3444070e44739`, which no build on the laptop matches. Mk2 after a crash: `scripts/coredump /dev/mr_stabs` reads 0x310000/0x10000 and prints a backtrace; after PR #86, the panic output over USB arrives whole |
 | 38 | ESP-NOW channel-change peer re-add and 6M rate; `is_dongle` during pair rewrite | existing | 2026-12-05: 17 pair and unpair ops while streaming (about 700 dongle frames each) rejected none, but `rx_rejected` reached 3 from the dongle's MAC over the session; a later session showed 1 from that MAC after 25 min uptime, and 0 in 4 min after a fresh power-on. `publish_allowed()` zeroes `allowed_count` before the rewrite. Mk2 + dongle: change channel, packets keep flowing at rate; find what rejected those frames |
 | 39 | `disableLoopWDT()` during OTA, `delay(10)` at ESC wake | existing | Mk2: ArduinoOTA upload completes without a watchdog reset; power on, no ESC glitch at startup |

@@ -116,10 +116,16 @@ def test_engine_candidates_are_found_in_any_section() -> None:
     assert list(ci_engines.engine_candidates(profile)) == ["x", "y"]
 
 
+def patch_versions(monkeypatch: pytest.MonkeyPatch, loaded: str, installed: str | None) -> None:
+    monkeypatch.setattr(ci_engines, "loaded_tensorrt_version", lambda: loaded)
+    monkeypatch.setattr(ci_engines, "installed_tensorrt_version", lambda: installed)
+
+
 def patch_box(monkeypatch: pytest.MonkeyPatch, target: ci_engines.EngineTarget) -> None:
     monkeypatch.setattr(ci_engines, "required_engines", lambda tag, root: ([target], []))
     monkeypatch.setattr(ci_engines, "platform_tag", lambda: "aarch64_sm87")
     monkeypatch.setattr(ci_engines, "tensorrt_tag", lambda: "trt10.3")
+    patch_versions(monkeypatch, "10.3.0", "10.3.0")
 
 
 def test_cache_hit_links_without_building(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -145,10 +151,13 @@ def test_cache_miss_builds_into_the_cache_then_links(
     engine.engine.write_bytes(b"stale engine from another TensorRT")
     commands = []
 
-    def fake_build(command: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+    def fake_build(
+        command: list[str], cwd: Path, env: dict[str, str]
+    ) -> subprocess.CompletedProcess[str]:
         commands.append(command)
         out = Path(command[command.index("-o") + 1])
         out.with_name(f"{out.stem}_aarch64_sm87.engine").write_bytes(b"engine")
+        out.with_name(f"{out.stem}_aarch64_sm87.toml").write_text("[model]")
         return subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setattr(ci_engines.subprocess, "run", fake_build)
@@ -158,6 +167,47 @@ def test_cache_miss_builds_into_the_cache_then_links(
     assert timing == str(tmp_path / "cache" / "timing_trt10.3.cache")
     assert engine.engine.is_symlink()
     assert engine.engine.resolve().parent.name.endswith("_trt10.3")
+    assert engine.engine.with_suffix(".toml").read_text() == "[model]"
+
+
+@pytest.mark.parametrize("installed", ["10.13.2", "10.13.2.6", None])
+def test_no_second_tensorrt_when_the_venv_matches_the_app(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, installed: str | None
+) -> None:
+    patch_versions(monkeypatch, "10.13.2", installed)
+    assert ci_engines.matching_builder(tmp_path) is None
+
+
+def test_a_mismatched_venv_builds_with_the_apps_tensorrt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    patch_versions(monkeypatch, "10.13.2", "10.14.1.48.post1")
+    monkeypatch.setenv("PYTHONPATH", "/existing")
+    installs: list[list[str]] = []
+
+    def fake_install(command: list[str], check: bool) -> None:
+        installs.append(command)
+        Path(command[command.index("--target") + 1]).mkdir()
+
+    monkeypatch.setattr(ci_engines.subprocess, "run", fake_install)
+    builder = tmp_path / "builder_trt10.13.2"
+    for _ in range(2):
+        env = ci_engines.build_environment(tmp_path)
+        assert env["PYTHONPATH"] == f"{builder}{os.pathsep}/existing"
+    assert len(installs) == 1 and "tensorrt_cu13_libs==10.13.2.*" in installs[0]
+
+
+def test_a_failed_install_is_not_reused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    patch_versions(monkeypatch, "10.13.2", "10.14.1.48.post1")
+
+    def failed_install(command: list[str], check: bool) -> None:
+        Path(command[command.index("--target") + 1]).mkdir()
+        raise subprocess.CalledProcessError(1, command)
+
+    monkeypatch.setattr(ci_engines.subprocess, "run", failed_install)
+    for _ in range(2):
+        with pytest.raises(subprocess.CalledProcessError):
+            ci_engines.matching_builder(tmp_path)
 
 
 def test_a_changed_source_gets_a_new_cache_entry(tmp_path: Path) -> None:

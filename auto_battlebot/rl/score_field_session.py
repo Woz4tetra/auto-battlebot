@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import csv
-import json
 import math
 import subprocess
 from dataclasses import dataclass
@@ -19,10 +18,14 @@ from mcap.reader import make_reader
 from auto_battlebot.json_types import to_float
 from auto_battlebot.paths import REPO_ROOT
 from auto_battlebot.recording.diag_io import iter_diagnostic_statuses
-from auto_battlebot.recording.mcap_io import iter_messages, iter_video_frames
+from auto_battlebot.recording.mcap_io import (
+    TRACKS_TOPIC,
+    decode_tracks,
+    iter_messages,
+    iter_video_frames,
+)
 
 REPO = REPO_ROOT
-TRACKS_TOPIC = "/status/tracks"
 OPPONENT_LABELS = ("mrs_buff_mk3", "opponent")
 ARC_HALF_RAD = math.radians(60.0)
 DANGER_MARGIN_M = 0.10
@@ -106,18 +109,17 @@ def load_tracks(path: Path) -> np.ndarray:
     """Rows indexed by TrackColumn; poses are NaN when either robot is untracked."""
     rows = []
     for _, log_time_ns, data in iter_messages(path, [TRACKS_TOPIC]):
-        tracks = json.loads(bytes(data))
-        live = [r for r in tracks["robots"] if not r.get("stale", False)]
-        ours = [r for r in live if r["ours"]]
-        theirs = [r for r in live if not r["ours"] and r["label"] in OPPONENT_LABELS]
+        live = [r for r in decode_tracks(data).robots if not r.stale]
+        ours = [r for r in live if r.ours]
+        theirs = [r for r in live if not r.ours and r.label in OPPONENT_LABELS]
         pose: tuple[float, ...] = (math.nan,) * 6
         if ours and theirs:
             o, p = ours[0], theirs[0]
-            pose = (o["x"], o["y"], o["yaw"], p["x"], p["y"], p["yaw"])
+            pose = (o.x, o.y, o.yaw, p.x, p.y, p.yaw)
         pixels: list[float] = []
         for robots in (ours, theirs):
-            image = robots[0].get("image") if robots else None
-            pixels += [image["u"], image["v"]] if image else [math.nan, math.nan]
+            image = robots[0].image if robots else None
+            pixels += [*image] if image else [math.nan, math.nan]
         rows.append((log_time_ns / 1e9, *pose, *pixels))
     return np.array(rows)
 

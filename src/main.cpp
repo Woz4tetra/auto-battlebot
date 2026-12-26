@@ -120,22 +120,26 @@ int run_application(const auto_battlebot::ClassConfiguration& class_config,
     remote.camera_profiles =
         std::make_shared<CameraProfileStore>(expand_home(CameraProfileStore::kDefaultPath));
     remote.camera_profiles->load();
-    remote.app_info.available_profiles = available_profiles;
-    remote.app_info.current_profile = active_profile;
-    remote.app_info.max_loop_rate_hz = class_config.runner.max_loop_rate_hz;
-    remote.app_info.version = read_build_version();
-    remote.resolved_config.profile = active_profile;
+    remote.app_info.mutable_available_profiles()->Assign(available_profiles.begin(),
+                                                         available_profiles.end());
+    remote.app_info.set_current_profile(active_profile);
+    remote.app_info.set_max_loop_rate_hz(class_config.runner.max_loop_rate_hz);
+    remote.app_info.set_version(read_build_version());
+    remote.resolved_config.set_profile(active_profile);
     for (const auto& field : resolved_config.fields) {
-        remote.resolved_config.fields.push_back({.section = field.section,
-                                                 .key = field.key,
-                                                 .value = field.value,
-                                                 .source = field.source});
+        msg::status::ResolvedConfigField* out = remote.resolved_config.add_fields();
+        out->set_section(field.section);
+        out->set_key(field.key);
+        out->set_value(field.value);
+        out->set_source(field.source);
     }
     if (class_config.ui) {
-        remote.app_info.rate_fail_threshold = class_config.ui->rate_fail_threshold;
-        remote.app_info.rate_fail_duration_sec = class_config.ui->rate_fail_duration_sec;
+        remote.app_info.set_rate_fail_threshold(class_config.ui->rate_fail_threshold);
+        remote.app_info.set_rate_fail_duration_sec(class_config.ui->rate_fail_duration_sec);
         for (const auto& [label, color] : class_config.ui->label_colors) {
-            remote.app_info.label_colors.push_back({.label = label, .color = color});
+            msg::status::LabelColor* out = remote.app_info.add_label_colors();
+            out->set_label(label);
+            out->set_color(color);
         }
     }
     auto command_queue = remote.commands;
@@ -150,12 +154,13 @@ int run_application(const auto_battlebot::ClassConfiguration& class_config,
         mcap_recorder, clock, std::move(remote));
 
     if (viz_sink) {
-        viz_sink->set_client_message_handler(
-            [command_queue](const std::string& topic, const std::byte* data, size_t len) {
-                if (auto command = remote::decode_command(topic, data, len)) {
-                    command_queue->post(std::move(*command));
-                }
-            });
+        viz_sink->set_client_message_handler([command_queue](const std::string& topic,
+                                                             const std::string& encoding,
+                                                             const std::byte* data, size_t len) {
+            if (auto command = remote::decode_command(topic, encoding, data, len)) {
+                command_queue->post(std::move(*command));
+            }
+        });
     }
 
     runner.initialize();

@@ -11,11 +11,16 @@ from pathlib import Path
 import numpy as np
 import tomli_w
 
-from auto_battlebot.json_types import ParsedTable, ParsedValue, as_dict, as_float, as_list, as_str
+from auto_battlebot.json_types import ParsedTable, ParsedValue, as_dict, as_float, as_list
 from auto_battlebot.paths import REPO_ROOT
 from auto_battlebot.perception.sensing_model import SPEC_VERSION, SensingModelFile
 from auto_battlebot.perception.sysid_sessions import OUT as OPPONENT_OUT
-from auto_battlebot.recording.mcap_io import decode_json, iter_messages
+from auto_battlebot.recording.mcap_io import (
+    TRACKS_TOPIC,
+    decode_diagnostics,
+    decode_tracks,
+    iter_messages,
+)
 
 OUTPUT = REPO_ROOT / "simulation/sensing_models/provisional.toml"
 REPORT = REPO_ROOT / "data/sim_assets/fit_report.json"
@@ -206,20 +211,17 @@ def load_replay(mcap: Path) -> tuple[list[Track], Scene]:
     opp: dict[str, list[tuple[float, ...]]] = {}
     ours: list[tuple[float, ...]] = []
     for _topic, log_ns, data in iter_messages(mcap, ["/diagnostics/kalman_motion_estimator"]):
-        msg = decode_json(data)
-        heading = msg.get("our_heading")
-        if heading and not as_dict(heading, "our_heading")["held"]:
-            values = as_dict(as_dict(heading, "our_heading")["values"], "values")
+        sections = decode_diagnostics(data)
+        heading = sections.get("our_heading")
+        if heading and not heading.held:
+            values = heading.values
             stamp = log_ns / 1e9 - as_float(values["stamp_age_s"], "stamp_age_s")
             yaw = math.radians(as_float(values["measured_yaw_deg"], "measured_yaw_deg"))
             ours.append((stamp, yaw, math.nan, math.nan))
-        for key, raw in msg.items():
-            if not key.startswith("opponent_measurement_THEIR_ROBOT"):
+        for key, section in sections.items():
+            if not key.startswith("opponent_measurement_THEIR_ROBOT") or section.held:
                 continue
-            entry = as_dict(raw, key)
-            if entry["held"]:
-                continue
-            values = as_dict(entry["values"], "values")
+            values = section.values
             if int(as_float(values["keypoint"], "keypoint")) != 1:
                 continue
             opp.setdefault(key[len("opponent_measurement_") :], []).append(
@@ -231,23 +233,11 @@ def load_replay(mcap: Path) -> tuple[list[Track], Scene]:
     stamps: list[float] = []
     frames: list[dict[str, tuple[float, float, str]]] = []
     half: list[tuple[float, float]] = []
-    for _topic, log_ns, data in iter_messages(mcap, ["/status/tracks"]):
-        msg = decode_json(data)
+    for _topic, log_ns, data in iter_messages(mcap, [TRACKS_TOPIC]):
+        status = decode_tracks(data)
         stamps.append(log_ns / 1e9)
-        robots = [as_dict(r, "robot") for r in as_list(msg["robots"], "robots")]
-        frames.append(
-            {
-                as_str(r["id"], "id"): (
-                    as_float(r["x"], "x"),
-                    as_float(r["y"], "y"),
-                    as_str(r.get("label", ""), "label"),
-                )
-                for r in robots
-            }
-        )
-        half.append(
-            (0.5 * as_float(msg["field_x"], "field_x"), 0.5 * as_float(msg["field_y"], "field_y"))
-        )
+        frames.append({r.id: (r.x, r.y, r.label) for r in status.robots})
+        half.append((0.5 * status.field_x, 0.5 * status.field_y))
     ids = sorted({i for f in frames for i in f})
     xy = np.full((len(frames), len(ids), 2), np.nan)
     labels: dict[str, str] = {}

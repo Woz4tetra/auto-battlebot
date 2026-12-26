@@ -22,6 +22,7 @@ struct DeviceLog {
     std::mutex mutex;
     std::vector<std::string> events;
     std::atomic<int> grabs{0};
+    std::atomic<int> depthless_grabs{0};
     std::atomic<int> opens{0};
     std::atomic<int> closes{0};
 
@@ -42,6 +43,7 @@ struct FakeBehavior {
     bool await_returns = true;
     bool block_in_grab = false;
     int position = 0;
+    int frame_count = -1;
 };
 
 class FakeZedDevice : public ZedDevice {
@@ -65,6 +67,7 @@ class FakeZedDevice : public ZedDevice {
     std::optional<CameraInfo> read_camera_info() const override { return CameraInfo{}; }
     GrabStatus grab() override {
         ++log_->grabs;
+        if (behavior_.frame_count > 0) ++behavior_.position;
         if (behavior_.block_in_grab) {
             static std::mutex *never_released = new std::mutex();
             static std::condition_variable *cv = new std::condition_variable();
@@ -74,7 +77,17 @@ class FakeZedDevice : public ZedDevice {
         return behavior_.grab_status;
     }
     bool retrieve(CameraData &) override { return true; }
+    GrabStatus grab_without_depth() override {
+        ++log_->depthless_grabs;
+        ++behavior_.position;
+        return behavior_.grab_status;
+    }
     int svo_position() override { return behavior_.position; }
+    int svo_frame_count() override { return behavior_.frame_count; }
+    void set_svo_position(int frame) override {
+        log_->record("seek " + std::to_string(frame));
+        behavior_.position = frame;
+    }
 
    private:
     DeviceLog *log_;
@@ -125,6 +138,73 @@ TEST(ZedSvoPlaybackFakeDeviceTest, FrameIdentityIsThePositionAfterTheGrabMinusOn
     CameraData data;
     ASSERT_TRUE(camera.get(data));
     EXPECT_EQ(data.frame_identity.video_frame_index, 4);
+}
+
+TEST(ZedSvoPlaybackFakeDeviceTest, TheFirstGetDecodesFromTheSeekUpToTheStartFrame) {
+    DeviceLog log;
+    FakeBehavior behavior;
+    behavior.frame_count = 2000;
+    ZedSvoPlaybackCameraConfiguration config = playback_config();
+    config.svo_start_frame = 1000;
+    config.svo_seek_lead_in_frames = 60;
+    ZedSvoPlaybackCamera camera(config, std::make_unique<FakeZedDevice>(&log, behavior));
+    ASSERT_TRUE(camera.initialize());
+    EXPECT_EQ(log.snapshot(), std::vector<std::string>{"seek 940"});
+    EXPECT_EQ(log.grabs.load(), 0);
+
+    CameraData data;
+    ASSERT_TRUE(camera.get(data));
+    EXPECT_EQ(log.grabs.load(), 61);
+    EXPECT_EQ(data.frame_identity.video_frame_index, 1000);
+    ASSERT_TRUE(camera.get(data));
+    EXPECT_EQ(log.grabs.load(), 62);
+    EXPECT_EQ(data.frame_identity.video_frame_index, 1001);
+}
+
+TEST(ZedSvoPlaybackFakeDeviceTest, AStartFrameInsideTheLeadInSeeksToTheFirstFrame) {
+    DeviceLog log;
+    FakeBehavior behavior;
+    behavior.frame_count = 2000;
+    ZedSvoPlaybackCameraConfiguration config = playback_config();
+    config.svo_start_frame = 5;
+    config.svo_seek_lead_in_frames = 60;
+    ZedSvoPlaybackCamera camera(config, std::make_unique<FakeZedDevice>(&log, behavior));
+    ASSERT_TRUE(camera.initialize());
+
+    CameraData data;
+    ASSERT_TRUE(camera.get(data));
+    EXPECT_EQ(log.snapshot(), std::vector<std::string>{"seek 0"});
+    EXPECT_EQ(data.frame_identity.video_frame_index, 5);
+}
+
+TEST(ZedSvoPlaybackFakeDeviceTest, AFailedLeadInEndsReplay) {
+    DeviceLog log;
+    FakeBehavior behavior;
+    behavior.frame_count = 2000;
+    behavior.grab_status = ZedDevice::GrabStatus::Fatal;
+    ZedSvoPlaybackCameraConfiguration config = playback_config();
+    config.svo_start_frame = 1000;
+    ZedSvoPlaybackCamera camera(config, std::make_unique<FakeZedDevice>(&log, behavior));
+    ASSERT_TRUE(camera.initialize());
+
+    CameraData data;
+    EXPECT_FALSE(camera.get(data));
+    EXPECT_TRUE(camera.should_close());
+    EXPECT_EQ(log.grabs.load(), 1);
+}
+
+TEST(ZedSvoPlaybackFakeDeviceTest, DecodeToStartNeverSeeks) {
+    DeviceLog log;
+    FakeBehavior behavior;
+    behavior.frame_count = 2000;
+    ZedSvoPlaybackCameraConfiguration config = playback_config();
+    config.svo_start_frame = 100;
+    config.svo_decode_to_start = true;
+    ZedSvoPlaybackCamera camera(config, std::make_unique<FakeZedDevice>(&log, behavior));
+    ASSERT_TRUE(camera.initialize());
+
+    EXPECT_TRUE(log.snapshot().empty());
+    EXPECT_EQ(log.depthless_grabs.load(), 100);
 }
 
 TEST(ZedSvoPlaybackFakeDeviceTest, ALeakedOpenFailsInitializeAndClosesNothing) {

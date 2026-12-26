@@ -1,19 +1,20 @@
 <script lang="ts">
   // Wide layout only: the Wi-Fi access toggle, addresses, and a QR code for the phone.
   import qrcode from "qrcode-generator";
+  import { SetWifiAccessSchema } from "../generated/msg/auto_battlebot/msg/command/command_pb";
   import { status } from "../lib/status.svelte";
   import Toggle from "./Toggle.svelte";
 
   const net = $derived(status.network);
-  const open = $derived(net?.wifi_access ?? false);
-  const url = $derived(net?.wifi_address ? `http://${net.wifi_address}` : null);
+  const open = $derived(net?.wifiAccess ?? false);
+  const url = $derived(net?.wifiAddress ? `http://${net.wifiAddress}` : null);
 
   let busy = $state(false);
   async function set(enabled: boolean) {
     if (busy) return;
     busy = true;
     try {
-      await status.command("/command/set_wifi_access", { enabled });
+      await status.command(SetWifiAccessSchema, { enabled });
     } finally {
       busy = false;
     }
@@ -34,8 +35,8 @@
 
   const wifiRow = $derived.by(() => {
     if (!net) return "--";
-    if (!net.wifi_address) return `no address · ${net.wifi_interface || "no Wi-Fi"}`;
-    return open ? `${net.wifi_address} · ${net.wifi_interface}` : "closed";
+    if (!net.wifiAddress) return `no address · ${net.wifiInterface || "no Wi-Fi"}`;
+    return open ? `${net.wifiAddress} · ${net.wifiInterface}` : "closed";
   });
 </script>
 

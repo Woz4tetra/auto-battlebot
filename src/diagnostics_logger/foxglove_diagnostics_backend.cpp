@@ -1,27 +1,69 @@
 #include "diagnostics_logger/foxglove_diagnostics_backend.hpp"
 
-#include <map>
-#include <vector>
+#include <type_traits>
+#include <variant>
 
-#include "foxglove_adapters/common.hpp"
-#include "foxglove_adapters/json_schemas.hpp"
+#include "msg/proto_schema.hpp"
 
 namespace auto_battlebot {
 
+namespace {
+
+constexpr size_t kArenaBlockBytes = 256 * 1024;
+
+google::protobuf::ArenaOptions arena_options(std::vector<char> &block) {
+    google::protobuf::ArenaOptions options;
+    options.initial_block = block.data();
+    options.initial_block_size = block.size();
+    return options;
+}
+
+msg::DiagnosticLevel to_msg(DiagnosticLevel level) {
+    switch (level) {
+        case DiagnosticLevel::OK:
+            return msg::DIAGNOSTIC_LEVEL_OK;
+        case DiagnosticLevel::WARN:
+            return msg::DIAGNOSTIC_LEVEL_WARN;
+        case DiagnosticLevel::ERROR:
+            return msg::DIAGNOSTIC_LEVEL_ERROR;
+        case DiagnosticLevel::STALE:
+            return msg::DIAGNOSTIC_LEVEL_STALE;
+    }
+    return msg::DIAGNOSTIC_LEVEL_UNSPECIFIED;
+}
+
+void set_value(const DiagnosticScalar &scalar, msg::DiagnosticValue &value) {
+    std::visit(
+        [&value](const auto &arg) {
+            using T = std::decay_t<decltype(arg)>;
+            if constexpr (std::is_same_v<T, std::string>) {
+                value.set_text(arg);
+            } else if constexpr (std::is_same_v<T, double>) {
+                value.set_number(arg);
+            } else {
+                value.set_integer(arg);
+            }
+        },
+        scalar);
+}
+
+}  // namespace
+
 FoxgloveDiagnosticsBackend::FoxgloveDiagnosticsBackend(std::shared_ptr<VizSink> sink,
                                                        std::shared_ptr<McapRecorder> mcap_recorder)
-    : sink_(std::move(sink)), mcap_recorder_(std::move(mcap_recorder)) {}
+    : sink_(std::move(sink)),
+      mcap_recorder_(std::move(mcap_recorder)),
+      arena_block_(kArenaBlockBytes),
+      arena_(arena_options(arena_block_)) {}
 
 OutputChannel &FoxgloveDiagnosticsBackend::channel_for(const std::string &module) {
     auto it = channels_.find(module);
     if (it == channels_.end()) {
         it = channels_
                  .emplace(module,
-                          std::make_unique<OutputChannel>(
-                              "/diagnostics/" + module, "json",
-                              VizSchema::jsonschema(foxglove_adapters::kDiagnosticsSchemaName,
-                                                    foxglove_adapters::kDiagnosticsSchema),
-                              false, sink_, mcap_recorder_))
+                          std::make_unique<OutputChannel>("/diagnostics/" + module, "protobuf",
+                                                          proto_schema<msg::Diagnostics>(), false,
+                                                          sink_, mcap_recorder_))
                  .first;
     }
     return *it->second;
@@ -34,48 +76,26 @@ void FoxgloveDiagnosticsBackend::receive(const std::vector<DiagnosticStatusSnaps
 
     const uint64_t log_time = mcap_log_time_ns();
     for (const auto &[module, module_snapshots] : by_module) {
-        channel_for(module).log(diagnostics_module_json(module, module_snapshots), log_time);
+        auto *message = google::protobuf::Arena::Create<msg::Diagnostics>(&arena_);
+        to_diagnostics_msg(module, module_snapshots, *message);
+        channel_for(module).log_proto(*message, log_time);
+        arena_.Reset();
     }
 }
 
-std::string diagnostics_module_json(
-    const std::string &module, const std::vector<const DiagnosticStatusSnapshot *> &snapshots) {
-    using foxglove_adapters::json_escape;
-    using foxglove_adapters::json_number;
-    std::string json = "{";
-    bool first_section = true;
+void to_diagnostics_msg(const std::string &module,
+                        const std::vector<const DiagnosticStatusSnapshot *> &snapshots,
+                        msg::Diagnostics &message) {
+    auto &sections = *message.mutable_sections();
     for (const auto *snap : snapshots) {
-        if (!first_section) json += ',';
-        first_section = false;
-        const std::string &section = snap->subsection.empty() ? module : snap->subsection;
-        json += '"' + json_escape(section) +
-                "\":{\"level\":" + std::to_string(static_cast<int>(snap->level)) +
-                ",\"message\":\"" + json_escape(snap->message) +
-                "\",\"age_ms\":" + json_number(snap->ms_since_last_logged) +
-                ",\"held\":" + (snap->is_repeat_of_earlier_message ? "true" : "false") +
-                ",\"values\":{";
-        bool first_value = true;
-        for (const auto &[key, value] : snap->values) {
-            if (!first_value) json += ',';
-            first_value = false;
-            json += '"' + json_escape(key) + "\":";
-            std::visit(
-                [&](auto &&arg) {
-                    using T = std::decay_t<decltype(arg)>;
-                    if constexpr (std::is_same_v<T, std::string>) {
-                        json += '"' + json_escape(arg) + '"';
-                    } else if constexpr (std::is_same_v<T, double>) {
-                        json += json_number(arg);
-                    } else {
-                        json += std::to_string(arg);
-                    }
-                },
-                value);
-        }
-        json += "}}";
+        auto &section = sections[snap->subsection.empty() ? module : snap->subsection];
+        section.set_level(to_msg(snap->level));
+        section.set_message(snap->message);
+        section.set_age_ms(snap->ms_since_last_logged);
+        section.set_held(snap->is_repeat_of_earlier_message);
+        auto &values = *section.mutable_values();
+        for (const auto &[key, scalar] : snap->values) set_value(scalar, values[key]);
     }
-    json += '}';
-    return json;
 }
 
 }  // namespace auto_battlebot

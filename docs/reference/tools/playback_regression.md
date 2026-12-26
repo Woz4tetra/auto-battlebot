@@ -64,7 +64,7 @@ found so far:
 | Setting | Why |
 | --- | --- |
 | `svo_real_time_mode = false` | the SDK hands over every frame instead of skipping when the pipeline is slow |
-| `svo_decode_to_start = true` | grabs with depth off up to the start frame; a seek lands on a non-keyframe and the next frames decode with garbage depth |
+| `svo_decode_to_start = true` | grabs with depth off from frame 0 up to the start frame, so no seek is involved. The real-time tier seeks 60 frames short instead (`svo_seek_lead_in_frames`) |
 | `position_tracking = false` | ZED positional tracking drifts apart between runs (first difference at frame 108 of `clyde`); with it on, depth differs too |
 | `rebase_stamps = false` | stamps stay on the recording clock instead of a wall-clock offset |
 | `[clock] type = "SteppedClock"` | the clock follows frame stamps until the control loop steps it |
@@ -106,7 +106,8 @@ Two lockstep runs of the same code on one machine class agree when:
   transmitter commands, rounded to 6 decimals.
 
 The machine class is `<arch>_sm<compute capability>_trt<major.minor>_zed<major.minor>`, for
-example `x86_64_sm89_trt10.14_zed5.5`. TensorRT engines and ZED depth are both tied to it.
+example `x86_64_sm89_trt10.14_zed5.5`. TensorRT engines and ZED depth are both tied to it. `trt` is
+the TensorRT the app loads: the first `libnvinfer.so.10` in `ldconfig -p`.
 
 ### Remaining source of difference
 

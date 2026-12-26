@@ -316,18 +316,17 @@ fails on any that no entry claims. A reach point that is deliberately not a feat
 
 | Source | Count (2026-11-21) | Read from |
 | --- | --- | --- |
-| Dashboard commands and status topics | 13 + 9 | `remote_protocol_dump` JSON |
+| Dashboard commands and status topics | 13 + 9 | topic options in `proto/auto_battlebot/msg/` |
 | Factory types | 34 | `REGISTER_CONFIG` |
 | CLIs | 45 `python -m` modules, 12 `scripts/` entry points | modules with `main()`, `scripts/` listing |
 | Transmitter controls | 8 | `firmware/config/CHANNEL_CONVENTION.md` |
-| Dashboard readouts | 27 components | `web/src` subscriptions to `protocol.ts` status topics |
+| Dashboard readouts | 27 components | `web/src` subscriptions by status schema |
 | Deployable profiles | 6 | top-level `config/*.toml`, `config/profiles.toml` |
 | systemd units | 3 | `service/*.service` |
 | Foxglove topics | about 17 | new topic registry dump |
 
-Foxglove topics are bare string literals at each call site today. They move into one table shaped
-like `include/remote/protocol.hpp` (topic, schema, expected rate), dumped by a sibling of
-`remote_protocol_dump`. Phase 2 liveness takes each topic's rate from the same row. A topic's
+Foxglove topics are bare string literals at each call site today. They move into one table with
+topic, schema, and expected rate, dumped by a small binary. Phase 2 liveness takes each topic's rate from the same row. A topic's
 proof is `mcap:topic_rate:<topic>` on a playback clip.
 
 Firmware web pages, firmware HTTP routes, and the other boards (`espnow_dongle`,
@@ -377,7 +376,7 @@ the phase 6 checklist orders stale steps first.
 the run store, coverage, the config schema, and git. Lint calls it to check; the UI server calls
 it on every change. No generated map is committed.
 
-**Config schema.** A `config_schema_dump` binary, a sibling of `remote_protocol_dump`, prints each
+**Config schema.** A `config_schema_dump` binary prints each
 `REGISTER_CONFIG` type's fields and defaults. The profiles that select a variant come from
 resolving the `config/` extends chain for each top-level profile.
 

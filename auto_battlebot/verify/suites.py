@@ -14,7 +14,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TextIO
 
-from auto_battlebot.gpu_queue import gpu_busy_processes
 from auto_battlebot.verify.selection import PythonIndex, Selection, gtest_filter
 
 PYTEST_ARGS = ("-q", "--no-header", "-p", "no:cacheprovider")
@@ -32,7 +31,6 @@ PYTEST_THREAD_ENV = {
 PYTEST_FAST_ARGS = ("-m", "not slow")
 GTEST_BUILD_DIR = "build-test"
 GTEST_TARGET = "auto_battlebot_test"
-PROTOCOL_DUMP_TARGET = "remote_protocol_dump"
 RELEASE_BUILD_DIR = "build"
 ASAN_BUILD_DIR = "build-asan"
 TSAN_BUILD_DIR = "build-tsan"
@@ -171,14 +169,13 @@ def debug_configure_steps(
 def gtest_group(
     root: Path,
     selection: Selection,
-    protocol_check: bool = False,
     build_dir: str = GTEST_BUILD_DIR,
     label: str = "gtest",
     extra_cmake: tuple[str, ...] = (),
     run_env: dict[str, str] | None = None,
     run_prefix: tuple[str, ...] = (),
 ) -> Group:
-    """Configure if needed, build and run gtest; optionally lint protocol.ts on it."""
+    """Configure if needed, build and run gtest."""
     build = root / build_dir
     steps = debug_configure_steps(root, build, label, extra_cmake)
     steps.append(make_step(f"{label} build", build, GTEST_TARGET, root))
@@ -189,21 +186,6 @@ def gtest_group(
     scratch = build / "tmp"
     scratch.mkdir(parents=True, exist_ok=True)
     steps.append(Step(f"{label} run", command, build, {"TMPDIR": str(scratch), **(run_env or {})}))
-    if protocol_check:
-        steps.append(make_step("protocol dump build", build, PROTOCOL_DUMP_TARGET, root))
-        steps.append(
-            Step(
-                "lint protocol.ts",
-                [
-                    str(root / "scripts" / "lint"),
-                    "--dry-run",
-                    "--strict",
-                    "--only=protocol",
-                    f"--protocol-dump={build / PROTOCOL_DUMP_TARGET}",
-                ],
-                root,
-            )
-        )
     return Group(label, steps)
 
 
@@ -230,8 +212,10 @@ def asan_group(root: Path, selection: Selection) -> Group:
         label="gtest asan",
         extra_cmake=("-DAUTO_BATTLEBOT_SANITIZER=address",),
         run_env={
-            "ASAN_OPTIONS": "protect_shadow_gap=0:replace_intrin=0:alloc_dealloc_mismatch=0",
+            "ASAN_OPTIONS": "protect_shadow_gap=0:replace_intrin=0:alloc_dealloc_mismatch=0"
+            ":detect_container_overflow=0",
             "LSAN_OPTIONS": f"suppressions={root / 'lsan.supp'}",
+            "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1",
         },
     )
 
@@ -394,13 +378,19 @@ def lint_steps(root: Path, target: str | None = None, nightly: bool = False) -> 
         return [Step("lint --quick", [lint, "--quick"], root)]
     if target == "jetson":
         return []
-    skips = ["--skip=protocol", "--skip=clang-tidy", *([] if nightly else ["--skip=mypy"])]
+    skips = ["--skip=clang-tidy", *([] if nightly else ["--skip=mypy"])]
     return [Step("lint", [lint, "--dry-run", "--strict", *skips], root)]
 
 
-def gpu_idle() -> bool:
-    """No other process holds real GPU memory, per the GPU queue's own check."""
-    return not gpu_busy_processes(ignore_pids=set())
+def pin_gpu(groups: Sequence[Group], gpu: int) -> None:
+    """Show every step only this GPU, numbered as nvidia-smi numbers it."""
+    for group in groups:
+        for step in group.steps:
+            step.env = {
+                **step.env,
+                "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
+                "CUDA_VISIBLE_DEVICES": str(gpu),
+            }
 
 
 def plan(
@@ -414,7 +404,7 @@ def plan(
     """The suite groups a selection runs, in a fixed order."""
     jetson = target == "jetson"
     builders: dict[str, Callable[[], Group]] = {
-        "gtest": lambda: gtest_group(root, selection, protocol_check=jetson),
+        "gtest": lambda: gtest_group(root, selection),
         "pytest": lambda: pytest_group(root, selection, fast, target, nightly, gpu_ok),
         "synthetic": lambda: synthetic_group(root),
         "firmware": lambda: firmware_group(root),

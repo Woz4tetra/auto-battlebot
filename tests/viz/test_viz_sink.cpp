@@ -217,10 +217,13 @@ TEST(VizSinkTest, DeliversClientMessagesToHandler) {
     VizSink sink(path);
     std::atomic<int> calls{0};
     std::string topic;
-    sink.set_client_message_handler([&](const std::string& t, const std::byte*, size_t) {
-        topic = t;
-        calls.fetch_add(1);
-    });
+    std::string encoding;
+    sink.set_client_message_handler(
+        [&](const std::string& t, const std::string& e, const std::byte*, size_t) {
+            topic = t;
+            encoding = e;
+            calls.fetch_add(1);
+        });
     ASSERT_TRUE(relay.accept_client(std::chrono::seconds(3)));
     for (int i = 0; i < 100 && !sink.connected(); ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -228,14 +231,16 @@ TEST(VizSinkTest, DeliversClientMessagesToHandler) {
     ASSERT_TRUE(sink.connected());
 
     const std::string payload = "{}";
-    relay.send_frame(viz::encode_client_message(
-        "/reinit_field", reinterpret_cast<const std::byte*>(payload.data()), payload.size()));
+    relay.send_frame(viz::encode_client_message("/reinit_field", "json",
+                                                reinterpret_cast<const std::byte*>(payload.data()),
+                                                payload.size()));
     for (int i = 0; i < 100 && calls.load() == 0; ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     sink.set_client_message_handler(nullptr);
     EXPECT_EQ(calls.load(), 1);
     EXPECT_EQ(topic, "/reinit_field");
+    EXPECT_EQ(encoding, "json");
 }
 
 TEST(VizSinkTest, StalledRelayStillDeliversCommandsAndLetsGo) {
@@ -245,8 +250,8 @@ TEST(VizSinkTest, StalledRelayStillDeliversCommandsAndLetsGo) {
     timing.send_stall_timeout = std::chrono::milliseconds(500);
     auto sink = std::make_unique<VizSink>(path, timing);
     std::atomic<int> commands{0};
-    sink->set_client_message_handler(
-        [&](const std::string&, const std::byte*, size_t) { commands.fetch_add(1); });
+    sink->set_client_message_handler([&](const std::string&, const std::string&, const std::byte*,
+                                         size_t) { commands.fetch_add(1); });
     const uint32_t images = sink->advertise("/camera/image", "protobuf", kImageSchema, false);
     ASSERT_TRUE(relay.accept_client(std::chrono::seconds(3)));
     ASSERT_TRUE(wait_until([&] { return sink->connected(); }, std::chrono::seconds(1)));
@@ -257,7 +262,7 @@ TEST(VizSinkTest, StalledRelayStillDeliversCommandsAndLetsGo) {
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
 
     const std::string payload = "{}";
-    relay.send_frame(viz::encode_client_message("/command/system_action",
+    relay.send_frame(viz::encode_client_message("/command/system_action", "json",
                                                 reinterpret_cast<const std::byte*>(payload.data()),
                                                 payload.size()));
     EXPECT_TRUE(wait_until([&] { return commands.load() == 1; }, std::chrono::milliseconds(300)))
@@ -332,16 +337,18 @@ TEST(VizSinkTest, ClearingHandlerWaitsForInFlightCall) {
     VizSink sink(path);
     std::atomic<bool> entered{false};
     std::atomic<bool> finished{false};
-    sink.set_client_message_handler([&](const std::string&, const std::byte*, size_t) {
-        entered.store(true);
-        std::this_thread::sleep_for(std::chrono::milliseconds(300));
-        finished.store(true);
-    });
+    sink.set_client_message_handler(
+        [&](const std::string&, const std::string&, const std::byte*, size_t) {
+            entered.store(true);
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            finished.store(true);
+        });
     ASSERT_TRUE(relay.accept_client(std::chrono::seconds(3)));
     ASSERT_TRUE(wait_until([&] { return sink.connected(); }, std::chrono::seconds(1)));
     const std::string payload = "{}";
-    relay.send_frame(viz::encode_client_message(
-        "/reinit_field", reinterpret_cast<const std::byte*>(payload.data()), payload.size()));
+    relay.send_frame(viz::encode_client_message("/reinit_field", "json",
+                                                reinterpret_cast<const std::byte*>(payload.data()),
+                                                payload.size()));
     ASSERT_TRUE(wait_until([&] { return entered.load(); }, std::chrono::seconds(2)));
 
     sink.set_client_message_handler(nullptr);

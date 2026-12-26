@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
 export const file_auto_battlebot_msg_recording: GenFile =
   /*@__PURE__*/
   fileDesc(
-    "CiJhdXRvX2JhdHRsZWJvdC9tc2cvcmVjb3JkaW5nLnByb3RvEhJhdXRvX2JhdHRsZWJvdC5tc2ciPgoJRnJhbWVNZXRhEhYKDmltYWdlX3N0YW1wX25zGAEgASgEEhkKEXZpZGVvX2ZyYW1lX2luZGV4GAIgASgSYgZwcm90bzM",
+    "CiJhdXRvX2JhdHRsZWJvdC9tc2cvcmVjb3JkaW5nLnByb3RvEhJhdXRvX2JhdHRsZWJvdC5tc2ciPgoJRnJhbWVNZXRhEhYKDmltYWdlX3N0YW1wX25zGAEgASgEEhkKEXZpZGVvX2ZyYW1lX2luZGV4GAIgASgSIjQKCEtleXBvaW50EgkKAXgYASABKAESCQoBeRgCIAEoARISCgpjb25maWRlbmNlGAMgASgBIpUBCglEZXRlY3Rpb24SCgoCeDEYASABKAESCgoCeTEYAiABKAESCgoCeDIYAyABKAESCgoCeTIYBCABKAESDAoEY29uZhgFIAEoARIQCghjbGFzc19pZBgGIAEoBRINCgVsYWJlbBgHIAEoCRIpCgNrcHMYCCADKAsyHC5hdXRvX2JhdHRsZWJvdC5tc2cuS2V5cG9pbnQiXgoKRGV0ZWN0aW9ucxINCgVzdGFtcBgBIAEoARIJCgF3GAIgASgFEgkKAWgYAyABKAUSKwoEZGV0cxgEIAMoCzIdLmF1dG9fYmF0dGxlYm90Lm1zZy5EZXRlY3Rpb24iYQoQQ2FtZXJhSW50cmluc2ljcxIKCgJmeBgBIAEoARIKCgJmeRgCIAEoARIKCgJjeBgDIAEoARIKCgJjeRgEIAEoARINCgV3aWR0aBgFIAEoBRIOCgZoZWlnaHQYBiABKAUiNgoIUGl4ZWxSb2kSCQoBeBgBIAEoBRIJCgF5GAIgASgFEgkKAXcYAyABKAUSCQoBaBgEIAEoBSIiCgpQaXhlbFBvaW50EgkKAXUYASABKAESCQoBdhgCIAEoASJICgtQbnBTb2x1dGlvbhIMCgRydmVjGAEgAygBEgwKBHR2ZWMYAiADKAESHQoVcmVwcm9qZWN0aW9uX2Vycm9yX3B4GAMgASgBIrEBCgxUYWdEZXRlY3Rpb24SCgoCaWQYASABKAUSLwoHY29ybmVycxgCIAMoCzIeLmF1dG9fYmF0dGxlYm90Lm1zZy5QaXhlbFBvaW50EhwKD2RlY2lzaW9uX21hcmdpbhgDIAEoAUgAiAEBEjIKCXNvbHV0aW9ucxgEIAMoCzIfLmF1dG9fYmF0dGxlYm90Lm1zZy5QbnBTb2x1dGlvbkISChBfZGVjaXNpb25fbWFyZ2luIugBChFBcHJpbFRhZ1JvYm90VGFncxIWCg5pbWFnZV9zdGFtcF9ucxgBIAEoBBIQCghmcmFtZV9pZBgCIAEoCRI0CgZjYW1lcmEYAyABKAsyJC5hdXRvX2JhdHRsZWJvdC5tc2cuQ2FtZXJhSW50cmluc2ljcxISCgp0YWdfc2l6ZV9tGAQgASgBEikKA3JvaRgFIAEoCzIcLmF1dG9fYmF0dGxlYm90Lm1zZy5QaXhlbFJvaRI0CgpkZXRlY3Rpb25zGAYgAygLMiAuYXV0b19iYXR0bGVib3QubXNnLlRhZ0RldGVjdGlvbmIGcHJvdG8z",
   );
 
 /**
@@ -43,3 +43,348 @@ export type FrameMeta = Message<"auto_battlebot.msg.FrameMeta"> & {
 export const FrameMetaSchema: GenMessage<FrameMeta> =
   /*@__PURE__*/
   messageDesc(file_auto_battlebot_msg_recording, 0);
+
+/**
+ * Keypoint in image pixels.
+ *
+ * @generated from message auto_battlebot.msg.Keypoint
+ */
+export type Keypoint = Message<"auto_battlebot.msg.Keypoint"> & {
+  /**
+   * @generated from field: double x = 1;
+   */
+  x: number;
+
+  /**
+   * @generated from field: double y = 2;
+   */
+  y: number;
+
+  /**
+   * @generated from field: double confidence = 3;
+   */
+  confidence: number;
+};
+
+/**
+ * Describes the message auto_battlebot.msg.Keypoint.
+ * Use `create(KeypointSchema)` to create a new message.
+ */
+export const KeypointSchema: GenMessage<Keypoint> =
+  /*@__PURE__*/
+  messageDesc(file_auto_battlebot_msg_recording, 1);
+
+/**
+ * @generated from message auto_battlebot.msg.Detection
+ */
+export type Detection = Message<"auto_battlebot.msg.Detection"> & {
+  /**
+   * @generated from field: double x1 = 1;
+   */
+  x1: number;
+
+  /**
+   * @generated from field: double y1 = 2;
+   */
+  y1: number;
+
+  /**
+   * @generated from field: double x2 = 3;
+   */
+  x2: number;
+
+  /**
+   * @generated from field: double y2 = 4;
+   */
+  y2: number;
+
+  /**
+   * @generated from field: double conf = 5;
+   */
+  conf: number;
+
+  /**
+   * @generated from field: int32 class_id = 6;
+   */
+  classId: number;
+
+  /**
+   * @generated from field: string label = 7;
+   */
+  label: string;
+
+  /**
+   * Empty for detectors without keypoints.
+   *
+   * @generated from field: repeated auto_battlebot.msg.Keypoint kps = 8;
+   */
+  kps: Keypoint[];
+};
+
+/**
+ * Describes the message auto_battlebot.msg.Detection.
+ * Use `create(DetectionSchema)` to create a new message.
+ */
+export const DetectionSchema: GenMessage<Detection> =
+  /*@__PURE__*/
+  messageDesc(file_auto_battlebot_msg_recording, 2);
+
+/**
+ * /keypoint_detections, one per processed frame.
+ *
+ * @generated from message auto_battlebot.msg.Detections
+ */
+export type Detections = Message<"auto_battlebot.msg.Detections"> & {
+  /**
+   * Frame stamp, s.
+   *
+   * @generated from field: double stamp = 1;
+   */
+  stamp: number;
+
+  /**
+   * Image size, pixels.
+   *
+   * @generated from field: int32 w = 2;
+   */
+  w: number;
+
+  /**
+   * @generated from field: int32 h = 3;
+   */
+  h: number;
+
+  /**
+   * @generated from field: repeated auto_battlebot.msg.Detection dets = 4;
+   */
+  dets: Detection[];
+};
+
+/**
+ * Describes the message auto_battlebot.msg.Detections.
+ * Use `create(DetectionsSchema)` to create a new message.
+ */
+export const DetectionsSchema: GenMessage<Detections> =
+  /*@__PURE__*/
+  messageDesc(file_auto_battlebot_msg_recording, 3);
+
+/**
+ * @generated from message auto_battlebot.msg.CameraIntrinsics
+ */
+export type CameraIntrinsics = Message<"auto_battlebot.msg.CameraIntrinsics"> & {
+  /**
+   * @generated from field: double fx = 1;
+   */
+  fx: number;
+
+  /**
+   * @generated from field: double fy = 2;
+   */
+  fy: number;
+
+  /**
+   * @generated from field: double cx = 3;
+   */
+  cx: number;
+
+  /**
+   * @generated from field: double cy = 4;
+   */
+  cy: number;
+
+  /**
+   * @generated from field: int32 width = 5;
+   */
+  width: number;
+
+  /**
+   * @generated from field: int32 height = 6;
+   */
+  height: number;
+};
+
+/**
+ * Describes the message auto_battlebot.msg.CameraIntrinsics.
+ * Use `create(CameraIntrinsicsSchema)` to create a new message.
+ */
+export const CameraIntrinsicsSchema: GenMessage<CameraIntrinsics> =
+  /*@__PURE__*/
+  messageDesc(file_auto_battlebot_msg_recording, 4);
+
+/**
+ * Pixel rectangle.
+ *
+ * @generated from message auto_battlebot.msg.PixelRoi
+ */
+export type PixelRoi = Message<"auto_battlebot.msg.PixelRoi"> & {
+  /**
+   * @generated from field: int32 x = 1;
+   */
+  x: number;
+
+  /**
+   * @generated from field: int32 y = 2;
+   */
+  y: number;
+
+  /**
+   * @generated from field: int32 w = 3;
+   */
+  w: number;
+
+  /**
+   * @generated from field: int32 h = 4;
+   */
+  h: number;
+};
+
+/**
+ * Describes the message auto_battlebot.msg.PixelRoi.
+ * Use `create(PixelRoiSchema)` to create a new message.
+ */
+export const PixelRoiSchema: GenMessage<PixelRoi> =
+  /*@__PURE__*/
+  messageDesc(file_auto_battlebot_msg_recording, 5);
+
+/**
+ * @generated from message auto_battlebot.msg.PixelPoint
+ */
+export type PixelPoint = Message<"auto_battlebot.msg.PixelPoint"> & {
+  /**
+   * @generated from field: double u = 1;
+   */
+  u: number;
+
+  /**
+   * @generated from field: double v = 2;
+   */
+  v: number;
+};
+
+/**
+ * Describes the message auto_battlebot.msg.PixelPoint.
+ * Use `create(PixelPointSchema)` to create a new message.
+ */
+export const PixelPointSchema: GenMessage<PixelPoint> =
+  /*@__PURE__*/
+  messageDesc(file_auto_battlebot_msg_recording, 6);
+
+/**
+ * One solvePnPGeneric IPPE_SQUARE solution; rvec/tvec map tag to camera.
+ *
+ * @generated from message auto_battlebot.msg.PnpSolution
+ */
+export type PnpSolution = Message<"auto_battlebot.msg.PnpSolution"> & {
+  /**
+   * 3 values, Rodrigues
+   *
+   * @generated from field: repeated double rvec = 1;
+   */
+  rvec: number[];
+
+  /**
+   * 3 values, m
+   *
+   * @generated from field: repeated double tvec = 2;
+   */
+  tvec: number[];
+
+  /**
+   * @generated from field: double reprojection_error_px = 3;
+   */
+  reprojectionErrorPx: number;
+};
+
+/**
+ * Describes the message auto_battlebot.msg.PnpSolution.
+ * Use `create(PnpSolutionSchema)` to create a new message.
+ */
+export const PnpSolutionSchema: GenMessage<PnpSolution> =
+  /*@__PURE__*/
+  messageDesc(file_auto_battlebot_msg_recording, 7);
+
+/**
+ * @generated from message auto_battlebot.msg.TagDetection
+ */
+export type TagDetection = Message<"auto_battlebot.msg.TagDetection"> & {
+  /**
+   * @generated from field: int32 id = 1;
+   */
+  id: number;
+
+  /**
+   * 4 corners in OpenCV aruco order: clockwise from the marker's top-left.
+   *
+   * @generated from field: repeated auto_battlebot.msg.PixelPoint corners = 2;
+   */
+  corners: PixelPoint[];
+
+  /**
+   * @generated from field: optional double decision_margin = 3;
+   */
+  decisionMargin?: number | undefined;
+
+  /**
+   * Sorted by reprojection error, ascending.
+   *
+   * @generated from field: repeated auto_battlebot.msg.PnpSolution solutions = 4;
+   */
+  solutions: PnpSolution[];
+};
+
+/**
+ * Describes the message auto_battlebot.msg.TagDetection.
+ * Use `create(TagDetectionSchema)` to create a new message.
+ */
+export const TagDetectionSchema: GenMessage<TagDetection> =
+  /*@__PURE__*/
+  messageDesc(file_auto_battlebot_msg_recording, 8);
+
+/**
+ * /apriltag/robot_tags: robot AprilTag detections for one frame, with both IPPE solutions.
+ *
+ * @generated from message auto_battlebot.msg.AprilTagRobotTags
+ */
+export type AprilTagRobotTags = Message<"auto_battlebot.msg.AprilTagRobotTags"> & {
+  /**
+   * Frame image stamp, ns.
+   *
+   * @generated from field: uint64 image_stamp_ns = 1;
+   */
+  imageStampNs: bigint;
+
+  /**
+   * @generated from field: string frame_id = 2;
+   */
+  frameId: string;
+
+  /**
+   * @generated from field: auto_battlebot.msg.CameraIntrinsics camera = 3;
+   */
+  camera?: CameraIntrinsics | undefined;
+
+  /**
+   * @generated from field: double tag_size_m = 4;
+   */
+  tagSizeM: number;
+
+  /**
+   * Region searched; absent when the full frame was searched.
+   *
+   * @generated from field: auto_battlebot.msg.PixelRoi roi = 5;
+   */
+  roi?: PixelRoi | undefined;
+
+  /**
+   * @generated from field: repeated auto_battlebot.msg.TagDetection detections = 6;
+   */
+  detections: TagDetection[];
+};
+
+/**
+ * Describes the message auto_battlebot.msg.AprilTagRobotTags.
+ * Use `create(AprilTagRobotTagsSchema)` to create a new message.
+ */
+export const AprilTagRobotTagsSchema: GenMessage<AprilTagRobotTags> =
+  /*@__PURE__*/
+  messageDesc(file_auto_battlebot_msg_recording, 9);

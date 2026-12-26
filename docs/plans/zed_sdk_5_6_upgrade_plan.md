@@ -73,8 +73,8 @@ Repeat the baseline from step 3 of "Before the upgrade" and compare.
 | Close and reopen the camera from the dashboard | Profile settings apply after the reopen (5.6.0 fixed `sl::CameraOne` keeping old settings across `close()`/`open()`) |
 | Replay of the new MCAP on the dev box | Decodes and replays like the baseline |
 
-Also run the ZED rows of `docs/plans/hardware_checks.md` in the same session (camera cancel during
-a failing open, ZED X open and settings, SVO recorder), and delete each row that passes.
+Also run the ZED rows of `docs/plans/hardware_checks.md` in the same session, and delete each row
+that passes.
 
 ## Clean up
 

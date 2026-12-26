@@ -2,12 +2,15 @@
   // CAMERA tab controls: profile list, live sliders, and save/delete. Every slider move goes to
   // the camera at once; nothing is written to disk until SAVE or SAVE AS.
 
-  import type { CameraSettings } from "../generated/protocol";
+  import type { CameraSettings } from "../generated/msg/auto_battlebot/msg/camera_pb";
+  import { SetCameraSettingsSchema } from "../generated/msg/auto_battlebot/msg/command/command_pb";
+  import { CameraProfileAction } from "../generated/msg/auto_battlebot/msg/common_pb";
   import {
     ANTI_BANDING,
     CONTROLS,
     DEFAULT_PROFILE,
     applyProfile,
+    cameraProfile,
     motionBlurMm,
     summary,
   } from "../lib/camera";
@@ -21,10 +24,10 @@
 
   const cam = $derived(status.camera);
   const live = $derived(status.appUp && !!cam?.supported);
-  const onDefault = $derived(cam?.active_profile === DEFAULT_PROFILE);
+  const onDefault = $derived(cam?.activeProfile === DEFAULT_PROFILE);
 
   /** Local copy while a slider is being dragged, so read-backs do not fight the thumb. */
-  let draft = $state<CameraSettings | null>(null);
+  let draft = $state.raw<CameraSettings | null>(null);
   let releaseTimer = 0;
   const shown = $derived(draft ?? cam?.settings ?? null);
 
@@ -51,7 +54,7 @@
     const settings = pending;
     pending = null;
     lastSent = Date.now();
-    void status.command("/command/set_camera_settings", { settings });
+    void status.command(SetCameraSettingsSchema, { settings });
   }
 
   function change(patch: Partial<CameraSettings>) {
@@ -85,7 +88,7 @@
   function saveAs() {
     const name = newName;
     void run(async () => {
-      const ack = await status.command("/command/camera_profile", { action: "save", name });
+      const ack = await cameraProfile(CameraProfileAction.SAVE, name);
       if (ack?.accepted) newName = "";
     });
   }
@@ -96,7 +99,7 @@
     if (cam.modified) {
       return onDefault
         ? "Live edits on DEFAULT. Save them as a new profile to keep them."
-        : `Live edits not saved to ${cam.active_profile}.`;
+        : `Live edits not saved to ${cam.activeProfile}.`;
     }
     return "Changes apply on the next frame. The app always starts on DEFAULT.";
   });
@@ -114,13 +117,13 @@
   {#each cam?.profiles ?? [] as name (name)}
     <button
       class="profile"
-      aria-pressed={cam?.active_profile === name}
+      aria-pressed={cam?.activeProfile === name}
       disabled={!live || busy}
       onclick={() => run(() => applyProfile(name))}
     >
       <span class="box"></span>
       <span class="name mono">{name}</span>
-      {#if cam?.active_profile === name}
+      {#if cam?.activeProfile === name}
         <span class="label tag" class:edited={cam.modified}>{cam.modified ? "EDITED" : "LIVE"}</span
         >
       {/if}
@@ -136,27 +139,27 @@
       <span class="label muted">AUTO</span>
       <Toggle
         label="Auto exposure"
-        on={shown.auto_exposure}
+        on={shown.autoExposure}
         disabled={!live}
-        onchange={(on) => change({ auto_exposure: on })}
+        onchange={(on) => change({ autoExposure: on })}
       />
     </div>
     {#each CONTROLS as c (c.key)}
-      {@const range = cam.limits[c.key]}
-      {#if c.key === "white_balance_k"}
+      {@const range = cam.limits?.[c.key]}
+      {#if c.key === "whiteBalanceK"}
         <div class="group-head">
           <span class="label">COLOR</span>
           <span class="grow"></span>
           <span class="label muted">AUTO WB</span>
           <Toggle
             label="Auto white balance"
-            on={shown.auto_white_balance}
+            on={shown.autoWhiteBalance}
             disabled={!live}
-            onchange={(on) => change({ auto_white_balance: on })}
+            onchange={(on) => change({ autoWhiteBalance: on })}
           />
         </div>
       {/if}
-      {#if range.supported}
+      {#if range?.supported}
         {@const locked = c.autoSwitchKey !== undefined && shown[c.autoSwitchKey]}
         <label class="control" class:locked>
           <span class="control-head">
@@ -176,7 +179,7 @@
         </label>
       {/if}
     {/each}
-    {#if cam.limits.anti_banding.supported}
+    {#if cam.limits?.antiBanding?.supported}
       <div class="control banding">
         <span class="label">ANTI-BANDING</span>
         <span class="grow"></span>
@@ -184,16 +187,16 @@
           {#each ANTI_BANDING as b (b.value)}
             <button
               class="mono"
-              aria-pressed={shown.anti_banding === b.value}
+              aria-pressed={shown.antiBanding === b.value}
               disabled={!live}
-              onclick={() => change({ anti_banding: b.value })}>{b.label}</button
+              onclick={() => change({ antiBanding: b.value })}>{b.label}</button
             >
           {/each}
         </div>
       </div>
     {/if}
     <div class="readout mono muted">
-      {summary(shown)} · BLUR AT 3 M/S {motionBlurMm(shown.exposure_us)} MM
+      {summary(shown)} · BLUR AT 3 M/S {motionBlurMm(shown.exposureUs)} MM
     </div>
   {/if}
 
@@ -205,20 +208,15 @@
       <button
         class="btn"
         disabled={!live || busy || !cam?.modified}
-        onclick={() => run(() => applyProfile(cam?.active_profile ?? DEFAULT_PROFILE))}
+        onclick={() => run(() => applyProfile(cam?.activeProfile ?? DEFAULT_PROFILE))}
         >REVERT</button
       >
       <button
         class="btn"
         class:filled={cam?.modified && !onDefault}
         disabled={!live || busy || onDefault || !cam?.modified}
-        onclick={() =>
-          run(() =>
-            status.command("/command/camera_profile", {
-              action: "save",
-              name: cam?.active_profile ?? "",
-            }),
-          )}>SAVE</button
+        onclick={() => run(() => cameraProfile(CameraProfileAction.SAVE, cam?.activeProfile ?? ""))}
+        >SAVE</button
       >
     </div>
     <div class="save-as">
@@ -241,12 +239,8 @@
         danger
         disabled={!live || busy}
         onconfirm={() =>
-          run(() =>
-            status.command("/command/camera_profile", {
-              action: "delete",
-              name: cam?.active_profile ?? "",
-            }),
-          )}>HOLD TO DELETE {cam?.active_profile}</HoldButton
+          run(() => cameraProfile(CameraProfileAction.DELETE, cam?.activeProfile ?? ""))}
+        >HOLD TO DELETE {cam?.activeProfile}</HoldButton
       >
     {/if}
   </div>

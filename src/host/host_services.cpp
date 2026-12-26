@@ -49,7 +49,7 @@ bool HostServices::wifi_access() const {
     return wifi_access_;
 }
 
-remote::NetworkMessage HostServices::network() const {
+msg::status::Network HostServices::network() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return network_;
 }
@@ -91,10 +91,10 @@ int HostServices::run_systemctl_command(const std::string& verb, const std::stri
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
-remote::NetworkMessage HostServices::read_network() {
-    remote::NetworkMessage out;
+msg::status::Network HostServices::read_network() {
+    msg::status::Network out;
     char host[256] = {};
-    if (::gethostname(host, sizeof(host) - 1) == 0) out.hostname = host;
+    if (::gethostname(host, sizeof(host) - 1) == 0) out.set_hostname(host);
 
     ifaddrs* addrs = nullptr;
     if (::getifaddrs(&addrs) != 0) return out;
@@ -108,11 +108,11 @@ remote::NetworkMessage HostServices::read_network() {
         const bool cable = is_dashboard_cable_address(ip);
         const std::string name = a->ifa_name;
         const bool wireless = std::filesystem::exists("/sys/class/net/" + name + "/wireless");
-        if (cable && out.cable_address.empty()) {
-            out.cable_address = text;
-        } else if (wireless && !out.wifi_address) {
-            out.wifi_interface = name;
-            out.wifi_address = text;
+        if (cable && out.cable_address().empty()) {
+            out.set_cable_address(text);
+        } else if (wireless && !out.has_wifi_address()) {
+            out.set_wifi_interface(name);
+            out.set_wifi_address(text);
         }
     }
     ::freeifaddrs(addrs);
@@ -151,10 +151,10 @@ bool HostServices::apply_wifi_access(bool enabled) {
 }
 
 void HostServices::publish_network() {
-    remote::NetworkMessage message = read_network();
+    msg::status::Network message = read_network();
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        message.wifi_access = wifi_access_;
+        message.set_wifi_access(wifi_access_);
         network_ = message;
     }
     if (status_bus_) status_bus_->publish(message);

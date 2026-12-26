@@ -96,14 +96,19 @@ def gpu_tag() -> str:
     return "smunknown"
 
 
+def loaded_tensorrt_version() -> str | None:
+    """Version of the TensorRT the app loads, the first one in the dynamic linker's cache."""
+    out = subprocess.run(["/sbin/ldconfig", "-p"], capture_output=True, text=True, check=False)
+    link = re.search(r"^\s*libnvinfer\.so\.10 .*=> (\S+)$", out.stdout, re.MULTILINE)
+    if link is None:
+        return None
+    version = re.search(r"\.so\.(\d+\.\d+\.\d+)$", Path(link.group(1)).resolve().name)
+    return version.group(1) if version else None
+
+
 def tensorrt_tag() -> str:
-    for lib_dir in (Path("/usr/lib/x86_64-linux-gnu"), Path("/usr/lib/aarch64-linux-gnu")):
-        link = lib_dir / "libnvinfer.so.10"
-        if link.exists():
-            match = re.search(r"\.so\.(\d+)\.(\d+)", link.resolve().name)
-            if match:
-                return f"trt{match.group(1)}.{match.group(2)}"
-    return "trtunknown"
+    version = loaded_tensorrt_version()
+    return f"trt{version.rpartition('.')[0]}" if version else "trtunknown"
 
 
 def zed_tag() -> str:

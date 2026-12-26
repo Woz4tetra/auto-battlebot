@@ -8,6 +8,14 @@
 - The allowed dongle list is read by `on_recv` on the WiFi task. Only `loop()` rewrites it, and only while disarmed.
 - `allowed_count` drops to 0 before a rewrite and rises after it, so a frame racing a change is at worst refused once.
 
+## Lost reception
+
+The dongle sends a ping at least every 10 ms, so a robot whose telemetry is acknowledged should also receive frames. `RxWatchdog` (`firmware/shared/espnow_protocol/src/rx_watchdog.h`) acts after 1 s without a frame and at least 20 acknowledged sends in that second. A dongle that is unplugged or out of range acknowledges nothing and never triggers it.
+
+Each further second of silence takes the next step: restart ESP-NOW, restart Wi-Fi, reboot. An armed robot never reboots; it alternates the two restarts. A received frame starts the steps over. The diagnostics page counts them as "Receive restarts" (`rx_recoveries` in `/status`), and each prints an `espnow:` line on USB.
+
+The app logs `robot sends telemetry but receives no commands` under `espnow_transmitter` / `link`, armed or not, when it sent commands for a whole health period (1 s) and the robot's `espnow_age_ms` is older than that period.
+
 ## Opening the USB port
 
 `auto_battlebot/robot_link/esp32_serial.py` `open_esp32_serial()` opens the dongle and robot USB ports for `espnow_ota.py`, `espnow_diag.py` and `usb_dashboard.py`.

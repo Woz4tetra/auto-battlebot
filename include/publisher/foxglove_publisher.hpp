@@ -36,7 +36,8 @@ class FoxglovePublisher : public PublisherInterface {
 
    private:
     friend struct FoxglovePublisherTestAccess;
-    void publish_detections_on(OutputChannel &json_channel, OutputChannel &annotations_channel,
+    void publish_detections_on(OutputChannel &detections_channel,
+                               OutputChannel &annotations_channel,
                                const DetectionsStamped &detections);
     void submit_previews(const RgbImage &rgb, uint64_t log_time);
     cv::Mat resize_for_preview(const cv::Mat &image) const;

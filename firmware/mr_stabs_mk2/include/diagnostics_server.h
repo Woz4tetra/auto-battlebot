@@ -87,6 +87,7 @@ struct espnow_status_t {
     uint32_t rx_unpaired_mac;
     uint8_t rejected_mac[6];
     uint32_t rx_queue_full_drops;
+    uint32_t rx_recoveries;
     uint32_t tx_telemetry;
     uint32_t tx_acked;
     uint32_t tx_no_ack;

@@ -27,7 +27,6 @@ void hold_a_frame_past_the_allocators_first_use() {
 }
 
 TEST(PinnedMatAllocatorTest, InstanceOutlivesFramesReleasedDuringStaticDestruction) {
-    GTEST_FLAG_SET(death_test_style, "threadsafe");
     EXPECT_EXIT(hold_a_frame_past_the_allocators_first_use(), ::testing::ExitedWithCode(0), "");
 }
 

@@ -8,7 +8,7 @@
 
   let { wide }: { wide: boolean } = $props();
 
-  const wifiOpen = $derived(status.network?.wifi_access === true);
+  const wifiOpen = $derived(status.network?.wifiAccess === true);
 </script>
 
 {#if wide}
@@ -16,7 +16,7 @@
     <Logo width={50} />
     <div class="title">
       <div class="name">AUTO-BATTLEBOT</div>
-      <div class="profile mono">{status.app?.current_profile ?? "no profile"}</div>
+      <div class="profile mono">{status.app?.currentProfile ?? "no profile"}</div>
     </div>
     <Tabs wide />
     <div class="grow"></div>

@@ -18,9 +18,12 @@ from pathlib import Path
 from typing import NamedTuple, TextIO, TypedDict
 
 from flask import Flask, Response, abort, jsonify, request, send_from_directory
+from google.protobuf.message import DecodeError, Message
 
 import serial
-from auto_battlebot.json_types import ParsedValue, as_float, as_int, as_str
+from auto_battlebot.json_types import ParsedValue, as_float, as_int, as_str, to_int
+from auto_battlebot.msg.link import link_pb2
+from auto_battlebot.recording.robot_telemetry import flat_row
 from auto_battlebot.robot_link.esp32_serial import open_esp32_serial
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -34,11 +37,12 @@ SERIAL_MAGIC = b"\x7b\xb0"
 SERIAL_OVERHEAD = 6
 BAUD = 921600
 
-MSG_COMMAND = 0x01
-MSG_TELEMETRY = 0x02
-MSG_TUNABLE_SET = 0x03
-MSG_LINK_STATS = 0x04
+MSG_COMMAND = 0x21
+MSG_TELEMETRY = 0x22
+MSG_TUNABLE_SET = 0x23
+MSG_LINK_STATS = 0x24
 MSG_PING = 0x05
+MSG_FIRMWARE_INFO = 0x06
 MSG_OTA_BEGIN = 0x10
 MSG_OTA_CHUNK = 0x11
 MSG_OTA_END = 0x12
@@ -92,34 +96,29 @@ class Metrics(TypedDict):
 
 
 MESSAGE_TYPES: dict[int, MessageType] = {
-    MSG_COMMAND: MessageType("COMMAND", "host", 16),
-    MSG_TELEMETRY: MessageType("TELEMETRY", "robot", 155),
-    MSG_TUNABLE_SET: MessageType("TUNABLE_SET", "host", 5),
-    MSG_LINK_STATS: MessageType("LINK_STATS", "dongle", 18),
+    MSG_COMMAND: MessageType("COMMAND", "host", None),
+    MSG_TELEMETRY: MessageType("TELEMETRY", "robot", None),
+    MSG_TUNABLE_SET: MessageType("TUNABLE_SET", "host", None),
+    MSG_LINK_STATS: MessageType("LINK_STATS", "dongle", None),
     MSG_PING: MessageType("PING", "dongle", 0),
+    MSG_FIRMWARE_INFO: MessageType("FIRMWARE_INFO", "robot", 18),
     MSG_OTA_BEGIN: MessageType("OTA_BEGIN", "host", 20),
     MSG_OTA_CHUNK: MessageType("OTA_CHUNK", "host", None),
     MSG_OTA_END: MessageType("OTA_END", "host", 0),
     MSG_OTA_ABORT: MessageType("OTA_ABORT", "host", 0),
     MSG_OTA_STATUS: MessageType("OTA_STATUS", "robot", 22),
 }
-ROBOT_TYPES = {MSG_TELEMETRY, MSG_OTA_STATUS}
+ROBOT_TYPES = {MSG_TELEMETRY, MSG_FIRMWARE_INFO, MSG_OTA_STATUS}
+LINK_MESSAGES: dict[int, type[Message]] = {
+    MSG_COMMAND: link_pb2.Command,
+    MSG_TELEMETRY: link_pb2.Telemetry,
+    MSG_TUNABLE_SET: link_pb2.TunableSet,
+    MSG_LINK_STATS: link_pb2.LinkStats,
+}
 
-COMMAND = struct.Struct("<IIff")
-LINK_STATS = struct.Struct("<IIIIBB")
+FIRMWARE_INFO = struct.Struct("<H16s")
 OTA_STATUS = struct.Struct("<BIB16s")
-TELEMETRY = struct.Struct("<II21f9BIIIBI8f3BH")
-TELEMETRY_FIELDS = (
-    "timestamp_ms loop_us a_percent b_percent left_cmd right_cmd accel_x accel_y accel_z "
-    "orientation_x orientation_y orientation_z pid_setpoint pid_output vbat ibat yaw_rate "
-    "yaw_rate_cmd linear_accel_x linear_accel_y linear_accel_z gyro_x gyro_y imu_calibration "
-    "radio_connected armed autonomy_enabled button_state flip_switch is_upside_down "
-    "espnow_active espnow_channel espnow_age_ms espnow_seq jetson_tx_us espnow_lq telemetry_seq "
-    "motor_rise_left motor_rise_right motor_speed_left motor_speed_right motor_amps_left "
-    "motor_amps_right guard_scale guard_gain guard_state guard_sensors stall_flags erpm_crc_errors"
-).split()
-assert COMMAND.size == 16 and LINK_STATS.size == 18 and OTA_STATUS.size == 22
-assert TELEMETRY.size == 155 and len(TELEMETRY_FIELDS) == 49
+assert FIRMWARE_INFO.size == 18 and OTA_STATUS.size == 22
 
 OTA_STATES = {0: "IDLE", 1: "RECEIVING", 2: "DONE", 3: "VALIDATED", 4: "ERROR"}
 OTA_ERRORS = {
@@ -167,30 +166,26 @@ def monotonic_us() -> int:
     return (time.monotonic_ns() // 1000) & UINT32_MAX
 
 
-def finite(value: float) -> float | None:
-    """JSON has no NaN; the firmware uses it for 'sensor absent' and 'loop off'."""
-    return value if math.isfinite(value) else None
-
-
 def decode(msg_type: int, payload: bytes) -> Decoded | None:
     """Decoded fields, or None when the type is unknown or the size is wrong."""
     expected = MESSAGE_TYPES.get(msg_type, (None, None, -1))[2]
     if expected is not None and len(payload) != expected:
         return None
-    if msg_type == MSG_TELEMETRY:
-        values = TELEMETRY.unpack(payload)
+    if msg_type in LINK_MESSAGES:
+        message = LINK_MESSAGES[msg_type]()
+        try:
+            message.ParseFromString(payload)
+        except DecodeError:
+            return None
+        decoded: Decoded = {**flat_row(message)}
+        if isinstance(message, link_pb2.TunableSet):
+            decoded["id"] = link_pb2.TunableId.Name(message.id)
+        return decoded
+    if msg_type == MSG_FIRMWARE_INFO:
+        version, build = FIRMWARE_INFO.unpack(payload)
         return {
-            k: finite(v) if isinstance(v, float) else v for k, v in zip(TELEMETRY_FIELDS, values)
-        }
-    if msg_type == MSG_LINK_STATS:
-        sent, acked, failed, rtt, channel, known = LINK_STATS.unpack(payload)
-        return {
-            "sent": sent,
-            "acked": acked,
-            "failed": failed,
-            "last_rtt_us": rtt,
-            "channel": channel,
-            "robot_known": known,
+            "protocol_version": version,
+            "build": build.split(b"\0")[0].decode("ascii", "replace"),
         }
     if msg_type == MSG_OTA_STATUS:
         state, next_offset, error, md5 = OTA_STATUS.unpack(payload)
@@ -202,12 +197,6 @@ def decode(msg_type: int, payload: bytes) -> Decoded | None:
             "error_name": OTA_ERRORS.get(error, f"?{error}"),
             "running_md5": md5.hex(),
         }
-    if msg_type == MSG_COMMAND:
-        seq, tx_us, a, b = COMMAND.unpack(payload)
-        return {"seq": seq, "jetson_tx_us": tx_us, "channel_a": finite(a), "channel_b": finite(b)}
-    if msg_type == MSG_TUNABLE_SET:
-        tunable, value = struct.unpack("<Bf", payload)
-        return {"id": tunable, "value": finite(value)}
     if msg_type == MSG_OTA_BEGIN:
         size, md5 = struct.unpack("<I16s", payload)
         return {"size": size, "md5": md5.hex()}
@@ -249,7 +238,7 @@ def expand(record: Record) -> Record:
 
 
 def link_stats(decoded: Decoded) -> LinkStats:
-    return {key: as_int(value, key) for key, value in decoded.items()}
+    return {key: to_int(value, key) for key, value in decoded.items()}
 
 
 def telemetry_values(decoded: Decoded) -> TelemetryValues:
@@ -459,7 +448,7 @@ class Diagnostics:
             "t": time.time(),
             "port": self.port_path,
             "banner": self.banner,
-            "telemetry_fields": TELEMETRY_FIELDS,
+            "telemetry_fields": list(flat_row(link_pb2.Telemetry())),
         }
 
     def on_bytes(self, data: bytes, now: float) -> None:
@@ -599,7 +588,7 @@ class Diagnostics:
 
     def on_command_echo(self, t: TelemetryValues, now: float) -> None:
         robot_seq = as_int(t["espnow_seq"])
-        if t["espnow_age_ms"] == UINT32_MAX or robot_seq == 0:
+        if t["espnow_age_ms"] is None or robot_seq == 0:
             return
         if robot_seq == self.cmd_last_robot_seq:
             return
@@ -626,7 +615,12 @@ class Diagnostics:
         tx_us = monotonic_us()
         self.tx_us_by_seq[self.cmd_seq] = tx_us
         self.tx_us_by_seq.pop(self.cmd_seq - 1000, None)
-        payload = COMMAND.pack(self.cmd_seq, tx_us, self.cmd_linear, self.cmd_angular)
+        payload = link_pb2.Command(
+            seq=self.cmd_seq,
+            jetson_tx_us=tx_us,
+            channel_a=self.cmd_linear,
+            channel_b=self.cmd_angular,
+        ).SerializeToString()
         self.record(
             {
                 "kind": "sent",

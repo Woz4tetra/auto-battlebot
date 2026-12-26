@@ -1,153 +1,60 @@
 #pragma once
 
-#include <array>
-#include <cstddef>
 #include <string_view>
 #include <tuple>
 #include <type_traits>
-#include <utility>
 #include <variant>
 
-#include "remote/messages.hpp"
+#include "auto_battlebot/msg/command/command.pb.h"
+#include "auto_battlebot/msg/status/status.pb.h"
+#include "auto_battlebot/msg/topic.pb.h"
 
 namespace auto_battlebot::remote {
 
-enum class Latch : bool { NO = false, YES = true };
+using StatusMessages =
+    std::tuple<msg::status::System, msg::status::App, msg::status::ResolvedConfig,
+               msg::status::Sticks, msg::status::Tracks, msg::status::CommandAck,
+               msg::status::Network, msg::status::Battery, msg::status::CameraSettings>;
+
+using RemoteCommand = std::variant<
+    msg::command::ReinitField, msg::command::SetOpponentCount, msg::command::SetAutonomy,
+    msg::command::SetBehaviorMode, msg::command::SetAutoTracking, msg::command::SetManualTarget,
+    msg::command::SetRecording, msg::command::SelectProfile, msg::command::SystemAction,
+    msg::command::SetWifiAccess, msg::command::SetCameraSettings, msg::command::CameraProfile>;
 
 template <typename Message>
-struct StatusTopic {
-    using message_type = Message;
-    std::string_view topic;
-    Latch latch;
-    double max_rate_hz;
-};
-
-template <typename Payload>
-struct CommandTopic {
-    using payload_type = Payload;
-    std::string_view topic;
-};
-
-struct RemoteTopics {
-    static constexpr auto status = std::tuple{
-        StatusTopic<SystemStatusMessage>{"/status/system", Latch::NO, 10.0},
-        StatusTopic<AppInfoMessage>{"/status/app", Latch::YES, 0.2},
-        StatusTopic<ResolvedConfigMessage>{"/status/config", Latch::YES, 0.05},
-        StatusTopic<SticksMessage>{"/status/sticks", Latch::NO, 20.0},
-        StatusTopic<TracksMessage>{"/status/tracks", Latch::NO, 20.0},
-        StatusTopic<CommandAckMessage>{"/status/command_ack", Latch::NO, 0.0},
-        StatusTopic<NetworkMessage>{"/status/network", Latch::YES, 0.0},
-        StatusTopic<BatteryMessage>{"/status/battery", Latch::YES, 0.0},
-        StatusTopic<CameraSettingsMessage>{"/status/camera_settings", Latch::YES, 0.0},
-    };
-    static constexpr auto commands = std::tuple{
-        CommandTopic<ReinitFieldCommand>{"/command/reinit_field"},
-        CommandTopic<SetOpponentCountCommand>{"/command/set_opponent_count"},
-        CommandTopic<SetAutonomyCommand>{"/command/set_autonomy"},
-        CommandTopic<SetBehaviorModeCommand>{"/command/set_behavior_mode"},
-        CommandTopic<SetAutoTrackingCommand>{"/command/set_auto_tracking"},
-        CommandTopic<SetManualTargetCommand>{"/command/set_manual_target"},
-        CommandTopic<SetRecordingCommand>{"/command/set_recording"},
-        CommandTopic<SelectProfileCommand>{"/command/select_profile"},
-        CommandTopic<SystemActionCommand>{"/command/system_action"},
-        CommandTopic<SetWifiAccessCommand>{"/command/set_wifi_access"},
-        CommandTopic<SetCameraSettingsCommand>{"/command/set_camera_settings"},
-        CommandTopic<CameraProfileCommand>{"/command/camera_profile"},
-    };
-};
-
-namespace detail {
-
-template <typename Tuple>
-struct command_variant;
-template <typename... Payloads>
-struct command_variant<std::tuple<CommandTopic<Payloads>...>> {
-    using type = std::variant<Payloads...>;
-};
-
-template <typename Tuple>
-struct row_types;
-template <template <typename> typename Row, typename... Ts>
-struct row_types<std::tuple<Row<Ts>...>> {
-    template <typename T>
-    static constexpr std::size_t count = (std::size_t{std::is_same_v<T, Ts>} + ... + 0);
-    static constexpr bool all_unique = ((count<Ts> == 1) && ...);
-};
-
-template <typename Tuple>
-constexpr auto topic_names(const Tuple& rows) {
-    return std::apply(
-        [](const auto&... row) {
-            return std::array<std::string_view, sizeof...(row)>{row.topic...};
-        },
-        rows);
+const msg::StatusTopic& status_topic() {
+    return Message::descriptor()->options().GetExtension(msg::status_topic);
 }
-
-constexpr bool all_prefixed(const auto& names, std::string_view prefix) {
-    for (auto name : names) {
-        if (!name.starts_with(prefix) || name.size() == prefix.size()) return false;
-    }
-    return true;
-}
-
-constexpr bool topics_unique() {
-    auto status = topic_names(RemoteTopics::status);
-    auto commands = topic_names(RemoteTopics::commands);
-    std::array<std::string_view, status.size() + commands.size()> all{};
-    std::size_t n = 0;
-    for (auto name : status) all[n++] = name;
-    for (auto name : commands) all[n++] = name;
-    for (std::size_t i = 0; i < all.size(); ++i) {
-        for (std::size_t j = i + 1; j < all.size(); ++j) {
-            if (all[i] == all[j]) return false;
-        }
-    }
-    return true;
-}
-
-}  // namespace detail
-
-using StatusRows = std::remove_cvref_t<decltype(RemoteTopics::status)>;
-using CommandRows = std::remove_cvref_t<decltype(RemoteTopics::commands)>;
-
-using RemoteCommand = typename detail::command_variant<CommandRows>::type;
-
-static_assert(detail::topics_unique(), "every remote topic string must be unique");
-static_assert(detail::row_types<StatusRows>::all_unique,
-              "a status message type may map to one topic only");
-static_assert(detail::row_types<CommandRows>::all_unique,
-              "a command payload type may map to one topic only");
-static_assert(detail::all_prefixed(detail::topic_names(RemoteTopics::status), "/status/"),
-              "status topics start with /status/");
-static_assert(detail::all_prefixed(detail::topic_names(RemoteTopics::commands), "/command/"),
-              "command topics start with /command/");
 
 template <typename Message>
-constexpr const StatusTopic<Message>& status_topic() {
-    return std::get<StatusTopic<Message>>(RemoteTopics::status);
-}
-
-template <typename Payload>
-constexpr const CommandTopic<Payload>& command_topic() {
-    return std::get<CommandTopic<Payload>>(RemoteTopics::commands);
+std::string_view command_topic() {
+    return Message::descriptor()->options().GetExtension(msg::command_topic).name();
 }
 
 inline std::string_view command_topic_of(const RemoteCommand& command) {
     return std::visit(
-        [](const auto& payload) {
-            return command_topic<std::remove_cvref_t<decltype(payload)>>().topic;
-        },
+        [](const auto& message) { return command_topic<std::remove_cvref_t<decltype(message)>>(); },
         command);
 }
 
+namespace detail {
+
+template <template <typename...> typename List, typename... Messages, typename F>
+void for_each_type(std::type_identity<List<Messages...>>, F&& f) {
+    (f(std::type_identity<Messages>{}), ...);
+}
+
+}  // namespace detail
+
 template <typename F>
-constexpr void for_each_status_topic(F&& f) {
-    std::apply([&](const auto&... row) { (f(row), ...); }, RemoteTopics::status);
+void for_each_status_message(F&& f) {
+    detail::for_each_type(std::type_identity<StatusMessages>{}, f);
 }
 
 template <typename F>
-constexpr void for_each_command_topic(F&& f) {
-    std::apply([&](const auto&... row) { (f(row), ...); }, RemoteTopics::commands);
+void for_each_command_message(F&& f) {
+    detail::for_each_type(std::type_identity<RemoteCommand>{}, f);
 }
 
 template <typename... Fs>

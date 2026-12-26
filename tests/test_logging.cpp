@@ -3,11 +3,17 @@
 
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <filesystem>
 #include <future>
+#include <mcap/reader.hpp>
 #include <memory>
 #include <mutex>
+#include <string>
+#include <string_view>
 
+#include "diagnostics_logger/diagnostics_logger.hpp"
+#include "diagnostics_logger/foxglove_diagnostics_backend.hpp"
 #include "logging/logging.hpp"
 #include "mcap_recorder/mcap_recorder.hpp"
 #include "scratch_recordings.hpp"
@@ -37,6 +43,34 @@ class GatedSink : public spdlog::sinks::base_sink<std::mutex> {
     std::condition_variable gate_;
     bool open_ = false;
 };
+
+constexpr const char *kStartupError = "Fatal: Failed to initialize field model";
+
+void fail_startup_while_recording(const std::filesystem::path &dir) {
+    setup_logging();
+    {
+        auto recorder = std::make_shared<McapRecorder>("failed_startup_test", dir);
+        attach_log_recorder(recorder);
+        DiagnosticsLogger::initialize(
+            {std::make_shared<FoxgloveDiagnosticsBackend>(nullptr, recorder)});
+    }
+    spdlog::error(kStartupError);
+    shutdown_logging();
+    std::exit(1);
+}
+
+int log_lines_containing(const std::filesystem::path &mcap_path, std::string_view text) {
+    mcap::McapReader reader;
+    if (!reader.open(mcap_path.string()).ok()) return -1;
+    int lines = 0;
+    for (const auto &view : reader.readMessages()) {
+        const std::string_view payload(reinterpret_cast<const char *>(view.message.data),
+                                       view.message.dataSize);
+        if (view.channel->topic == "/log" && payload.find(text) != std::string_view::npos) ++lines;
+    }
+    reader.close();
+    return lines;
+}
 
 }  // namespace
 
@@ -75,6 +109,24 @@ TEST(LoggingTest, ShutdownReleasesTheRecorderAndLeavesASynchronousLogger) {
     spdlog::set_default_logger(previous);
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
+}
+
+TEST(LoggingDeathTest, FailedStartupWhileRecordingExitsWithTheErrorInTheMcap) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    const auto dir = std::filesystem::temp_directory_path() / "auto_battlebot_failed_startup_test";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+
+    EXPECT_EXIT(fail_startup_while_recording(dir), ::testing::ExitedWithCode(1), "");
+
+    int recordings = 0;
+    for (const auto &entry : std::filesystem::recursive_directory_iterator(dir)) {
+        if (entry.path().extension() != ".mcap") continue;
+        ++recordings;
+        EXPECT_EQ(log_lines_containing(entry.path(), kStartupError), 1) << entry.path();
+    }
+    EXPECT_EQ(recordings, 1);
+    std::filesystem::remove_all(dir);
 }
 
 }  // namespace auto_battlebot

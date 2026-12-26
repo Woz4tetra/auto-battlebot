@@ -68,6 +68,7 @@ struct PointCloudFieldFilterConfiguration : public FieldFilterConfiguration {
     double depth_units_per_meter = 1.0;
     int ransac_max_iterations = 1000;
     double ransac_probability = 0.999;
+    double min_field_side_m = 1.2;
 
     PointCloudFieldFilterConfiguration() { type = "PointCloudFieldFilter"; }
 
@@ -78,6 +79,7 @@ struct PointCloudFieldFilterConfiguration : public FieldFilterConfiguration {
             PARSE_FIELD_DOUBLE(depth_units_per_meter)
             PARSE_FIELD(ransac_max_iterations)
             PARSE_FIELD_DOUBLE(ransac_probability)
+            PARSE_FIELD_DOUBLE(min_field_side_m)
         )
     // clang-format on
 };

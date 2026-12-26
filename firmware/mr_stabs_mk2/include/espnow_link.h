@@ -6,6 +6,8 @@
 #include <esp_now.h>
 #include <esp_wifi.h>
 #include <espnow_protocol.h>
+#include <link.pb.h>
+#include <rx_watchdog.h>
 
 namespace espnow_link {
 
@@ -32,9 +34,9 @@ class EspNowLink {
     bool ota_in_progress() const { return ota_.active(); }
 
     bool fresh(uint32_t now_ms) const { return tracker_.fresh(now_ms); }
-    const espnow_protocol::CommandPayload &latest() const { return tracker_.latest(); }
+    const espnow_protocol::DriveCommand &latest() const { return tracker_.latest(); }
 
-    void send_telemetry(espnow_protocol::TelemetryPayload &telemetry, uint32_t now_ms);
+    void send_telemetry(auto_battlebot_msg_link_Telemetry &telemetry, uint32_t now_ms);
 
     void fill_status(espnow_status_t &out, uint32_t now_ms) const;
 
@@ -53,6 +55,8 @@ class EspNowLink {
     void ota_end();
     void ota_abort(espnow_protocol::OtaError error);
     void send_ota_status(espnow_protocol::OtaState state, espnow_protocol::OtaError error);
+    bool start_espnow();
+    void recover_reception(uint32_t now_ms, bool armed);
     void service_sweep(uint32_t now_ms);
     void set_channel(uint8_t channel);
     void service_validation(uint32_t now_ms);
@@ -70,6 +74,7 @@ class EspNowLink {
     TuningStore *tuning_ = nullptr;
     espnow_protocol::CommandTracker tracker_;
     espnow_protocol::OtaSequencer ota_;
+    espnow_protocol::RxWatchdog rx_watchdog_;
 
     bool begin_ok_ = false;
     uint8_t reply_mac_[6] = {0};

@@ -452,9 +452,7 @@ def is_excluded(path: str) -> bool:
     parts = PurePosixPath(path).parts
     if path.startswith(EXCLUDE_PREFIXES) or path in EXCLUDE_FILES:
         return True
-    if any(part in EXCLUDE_PARTS for part in parts):
-        return True
-    return parts[:1] == ("web",) and parts[-1] == "protocol.ts"
+    return any(part in EXCLUDE_PARTS for part in parts)
 
 
 def is_scanned(path: str, head: str) -> bool:

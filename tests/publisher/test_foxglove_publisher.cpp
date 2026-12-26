@@ -256,7 +256,7 @@ TEST(FoxglovePublisherTest, AnnotationsAreLiveOnly) {
     std::string contents((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     EXPECT_NE(contents.find("/keypoint_detections"), std::string::npos);
     EXPECT_EQ(contents.find("/keypoint_detections/annotations"), std::string::npos);
-    EXPECT_NE(contents.find("auto_battlebot.Detections"), std::string::npos);
+    EXPECT_NE(contents.find("auto_battlebot.msg.Detections"), std::string::npos);
     std::filesystem::remove_all(scratch);
 }
 
@@ -334,6 +334,9 @@ TEST(FoxglovePublisherTest, DetectionsAreRecordedAtTheFrameStamp) {
     });
     ASSERT_EQ(recording.at("/keypoint_detections").size(), 1u);
     EXPECT_EQ(recording.at("/keypoint_detections").front().log_time, 2500000000u);
+    msg::Detections message;
+    ASSERT_TRUE(message.ParseFromString(recording.at("/keypoint_detections").front().data));
+    EXPECT_DOUBLE_EQ(message.stamp(), 2.5);
 }
 
 TEST(FoxglovePublisherTest, HazardsArePublishedEvenWhenThereAreNone) {

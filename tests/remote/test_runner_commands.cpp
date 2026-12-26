@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "../scratch_recordings.hpp"
+#include "command_builders.hpp"
 #include "command_shaper/plant_command_shaper.hpp"
 #include "control_loop/config.hpp"
 #include "control_loop/stepped_control_loop.hpp"
@@ -35,6 +36,10 @@
 
 namespace auto_battlebot {
 namespace {
+std::vector<std::string> profiles_in(const msg::status::CameraSettings &status) {
+    return {status.profiles().begin(), status.profiles().end()};
+}
+
 const JigPlantParams kUnitGainPlant{.k_fwd = 1.0, .k_rev = 1.0, .k_ang = 1.0};
 
 constexpr auto kRecordingToggleTimeout = std::chrono::seconds(2);
@@ -155,7 +160,7 @@ class RunnerCommandsTest : public ::testing::Test {
         return loop_->latest_output();
     }
 
-    remote::SystemStatusMessage status_after(remote::RemoteCommand command) {
+    msg::status::System status_after(remote::RemoteCommand command) {
         commands_->post(std::move(command));
         EXPECT_TRUE(runner_->tick());
         return runner_->system_status();
@@ -165,7 +170,7 @@ class RunnerCommandsTest : public ::testing::Test {
         const auto deadline = std::chrono::steady_clock::now() + kRecordingToggleTimeout;
         while (std::chrono::steady_clock::now() < deadline) {
             EXPECT_TRUE(runner_->tick());
-            if (runner_->system_status().camera_recording == enabled) return true;
+            if (runner_->system_status().camera_recording() == enabled) return true;
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
         return false;
@@ -181,63 +186,60 @@ class RunnerCommandsTest : public ::testing::Test {
 };
 
 TEST_F(RunnerCommandsTest, SetOpponentCount) {
-    EXPECT_EQ(status_after(remote::SetOpponentCountCommand{.count = 3}).selected_opponent_count, 3);
-    EXPECT_EQ(status_after(remote::SetOpponentCountCommand{.count = kOutOfRangeOpponentCount})
-                  .selected_opponent_count,
-              3);
+    EXPECT_EQ(status_after(commands::opponent_count(3)).selected_opponent_count(), 3);
+    EXPECT_EQ(
+        status_after(commands::opponent_count(kOutOfRangeOpponentCount)).selected_opponent_count(),
+        3);
 }
 
 TEST_F(RunnerCommandsTest, SetAutonomyIsAnExplicitSet) {
-    EXPECT_FALSE(status_after(remote::SetAutonomyCommand{.enabled = false}).autonomy_enabled);
-    EXPECT_TRUE(status_after(remote::SetAutonomyCommand{.enabled = true}).autonomy_enabled);
+    EXPECT_FALSE(status_after(commands::autonomy(false)).autonomy_enabled());
+    EXPECT_TRUE(status_after(commands::autonomy(true)).autonomy_enabled());
 }
 
 TEST_F(RunnerCommandsTest, ResendingTheSameAutonomyValueDoesNotToggle) {
-    EXPECT_FALSE(status_after(remote::SetAutonomyCommand{.enabled = false}).autonomy_enabled);
-    EXPECT_FALSE(status_after(remote::SetAutonomyCommand{.enabled = false}).autonomy_enabled);
+    EXPECT_FALSE(status_after(commands::autonomy(false)).autonomy_enabled());
+    EXPECT_FALSE(status_after(commands::autonomy(false)).autonomy_enabled());
 }
 
 TEST_F(RunnerCommandsTest, SetBehaviorMode) {
-    EXPECT_EQ(runner_->system_status().behavior_mode, BehaviorMode::ATTACK);
-    EXPECT_EQ(
-        status_after(remote::SetBehaviorModeCommand{.mode = BehaviorMode::RUN_AWAY}).behavior_mode,
-        BehaviorMode::RUN_AWAY);
-    EXPECT_EQ(
-        status_after(remote::SetBehaviorModeCommand{.mode = BehaviorMode::ATTACK}).behavior_mode,
-        BehaviorMode::ATTACK);
+    EXPECT_TRUE(runner_->tick());
+    EXPECT_EQ(runner_->system_status().behavior_mode(), msg::BEHAVIOR_MODE_ATTACK);
+    EXPECT_EQ(status_after(commands::behavior_mode(BehaviorMode::RUN_AWAY)).behavior_mode(),
+              msg::BEHAVIOR_MODE_RUN_AWAY);
+    EXPECT_EQ(status_after(commands::behavior_mode(BehaviorMode::ATTACK)).behavior_mode(),
+              msg::BEHAVIOR_MODE_ATTACK);
 }
 
 TEST_F(RunnerCommandsTest, SetAutoTracking) {
-    EXPECT_TRUE(status_after(remote::SetAutoTrackingCommand{.enabled = true}).auto_tracking);
-    EXPECT_FALSE(status_after(remote::SetAutoTrackingCommand{.enabled = false}).auto_tracking);
-    EXPECT_TRUE(status_after(remote::SetAutoTrackingCommand{.enabled = true}).auto_tracking);
+    EXPECT_TRUE(status_after(commands::auto_tracking(true)).auto_tracking());
+    EXPECT_FALSE(status_after(commands::auto_tracking(false)).auto_tracking());
+    EXPECT_TRUE(status_after(commands::auto_tracking(true)).auto_tracking());
 }
 
 TEST_F(RunnerCommandsTest, ManualTargetNeverChangesAutoTracking) {
-    remote::SetManualTargetCommand command;
-    command.field = remote::FieldPoint{.x = 0.5, .y = -0.25};
-    EXPECT_TRUE(status_after(command).auto_tracking);
-    EXPECT_FALSE(status_after(remote::SetAutoTrackingCommand{.enabled = false}).auto_tracking);
-    EXPECT_FALSE(status_after(command).auto_tracking);
+    const auto command = commands::field_target(0.5, -0.25);
+    EXPECT_TRUE(status_after(command).auto_tracking());
+    EXPECT_FALSE(status_after(commands::auto_tracking(false)).auto_tracking());
+    EXPECT_FALSE(status_after(command).auto_tracking());
 }
 
 TEST_F(RunnerCommandsTest, SetAutoTrackingOffHoldsFieldCenter) {
-    status_after(remote::SetAutoTrackingCommand{.enabled = false});
+    status_after(commands::auto_tracking(false));
     const ControlOutput held = output_after_cycle();
     EXPECT_TRUE(held.manual_target);
     EXPECT_DOUBLE_EQ(held.target.pose.x, 0.0);
     EXPECT_DOUBLE_EQ(held.target.pose.y, 0.0);
-    status_after(remote::SetAutoTrackingCommand{.enabled = true});
+    status_after(commands::auto_tracking(true));
     EXPECT_FALSE(output_after_cycle().manual_target);
 }
 
 TEST_F(RunnerCommandsTest, SetManualTargetRefusedWhileAuto) {
-    remote::SetManualTargetCommand command;
-    command.field = remote::FieldPoint{.x = 0.5, .y = -0.25};
+    const auto command = commands::field_target(0.5, -0.25);
     status_after(command);
     EXPECT_FALSE(output_after_cycle().manual_target) << "auto tracking on";
 
-    status_after(remote::SetAutoTrackingCommand{.enabled = false});
+    status_after(commands::auto_tracking(false));
     status_after(command);
     const ControlOutput placed = output_after_cycle();
     EXPECT_TRUE(placed.manual_target);
@@ -245,29 +247,24 @@ TEST_F(RunnerCommandsTest, SetManualTargetRefusedWhileAuto) {
     EXPECT_DOUBLE_EQ(placed.target.pose.y, -0.25);
 }
 
-TEST_F(RunnerCommandsTest, SetManualTargetNeedsExactlyOneOfFieldOrImage) {
-    status_after(remote::SetAutoTrackingCommand{.enabled = false});
-    remote::SetManualTargetCommand both;
-    both.field = remote::FieldPoint{.x = 0.5, .y = -0.25};
-    both.image = remote::ImagePoint{.u = 0.5, .v = 0.5};
-    status_after(both);
-    EXPECT_DOUBLE_EQ(output_after_cycle().target.pose.x, 0.0) << "both set";
-    status_after(remote::SetManualTargetCommand{});
-    EXPECT_DOUBLE_EQ(output_after_cycle().target.pose.x, 0.0) << "neither set";
+TEST_F(RunnerCommandsTest, SetManualTargetWithoutAPointIsRefused) {
+    status_after(commands::auto_tracking(false));
+    status_after(msg::command::SetManualTarget{});
+    EXPECT_DOUBLE_EQ(output_after_cycle().target.pose.x, 0.0);
 }
 
 TEST_F(RunnerCommandsTest, SetRecording) {
-    commands_->post(remote::SetRecordingCommand{.enabled = true});
+    commands_->post(commands::recording(true));
     EXPECT_TRUE(camera_recording_reaches(true));
-    commands_->post(remote::SetRecordingCommand{.enabled = true});
+    commands_->post(commands::recording(true));
     EXPECT_TRUE(camera_recording_reaches(true));
-    commands_->post(remote::SetRecordingCommand{.enabled = false});
+    commands_->post(commands::recording(false));
     EXPECT_TRUE(camera_recording_reaches(false));
 }
 
 TEST_F(RunnerCommandsTest, DestroyingTheRunnerFinishesAQueuedRecordingToggle) {
     camera_->toggle_delay_ms = 200;
-    commands_->post(remote::SetRecordingCommand{.enabled = true});
+    commands_->post(commands::recording(true));
     EXPECT_TRUE(runner_->tick());
     runner_.reset();
     EXPECT_TRUE(camera_->recording);
@@ -289,7 +286,7 @@ TEST_F(RunnerCommandsTest, RunnerRemoteWithoutACommandQueueIsRejected) {
 
 TEST_F(RunnerCommandsTest, SlowRecordingToggleDoesNotBlockTheTick) {
     camera_->toggle_delay_ms = 500;
-    commands_->post(remote::SetRecordingCommand{.enabled = true});
+    commands_->post(commands::recording(true));
     const auto start = std::chrono::steady_clock::now();
     EXPECT_TRUE(runner_->tick());
     const double tick_ms =
@@ -301,8 +298,8 @@ TEST_F(RunnerCommandsTest, SlowRecordingToggleDoesNotBlockTheTick) {
 TEST_F(RunnerCommandsTest, OffThenOnBothApply) {
     camera_->recording = true;
     camera_->toggle_delay_ms = 20;
-    commands_->post(remote::SetRecordingCommand{.enabled = false});
-    commands_->post(remote::SetRecordingCommand{.enabled = true});
+    commands_->post(commands::recording(false));
+    commands_->post(commands::recording(true));
     EXPECT_TRUE(runner_->tick());
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     while (camera_->toggles().size() < 2 && std::chrono::steady_clock::now() < deadline) {
@@ -324,19 +321,19 @@ TEST_F(RunnerCommandsTest, StoppedEncoderRestartsTheRecording) {
 }
 
 TEST_F(RunnerCommandsTest, SelectProfilePersists) {
-    status_after(remote::SelectProfileCommand{.name = "mrs_buff_mk3"});
+    status_after(commands::select_profile("mrs_buff_mk3"));
     EXPECT_EQ(profile_, "mrs_buff_mk3");
 }
 
 TEST_F(RunnerCommandsTest, SystemActionStopsTheLoop) {
-    commands_->post(remote::SystemActionCommand{.action = SystemAction::POWEROFF_HOST});
+    commands_->post(commands::system_action(SystemAction::POWEROFF_HOST));
     EXPECT_FALSE(runner_->tick());
     EXPECT_EQ(system_action_, SystemAction::POWEROFF_HOST);
 }
 
 TEST_F(RunnerCommandsTest, SystemActionClosesRecordingsBeforeTheHostGoesDown) {
     camera_->recording = true;
-    commands_->post(remote::SystemActionCommand{.action = SystemAction::POWEROFF_HOST});
+    commands_->post(commands::system_action(SystemAction::POWEROFF_HOST));
     EXPECT_FALSE(runner_->tick());
     EXPECT_FALSE(camera_->recording);
 }
@@ -376,7 +373,7 @@ TEST_F(RunnerCommandsTest, QuitCancelsACameraReopen) {
 TEST_F(RunnerCommandsTest, RebootCancelsACameraReopenAndStillRuns) {
     camera_->recording = true;
     LostCameraTick tick(*runner_, *camera_);
-    commands_->post(remote::SystemActionCommand{.action = SystemAction::REBOOT_HOST});
+    commands_->post(commands::system_action(SystemAction::REBOOT_HOST));
     EXPECT_LT(tick.reopen_to_return_ms(), 500.0);
     EXPECT_FALSE(tick.result());
     EXPECT_EQ(system_action_, SystemAction::REBOOT_HOST);
@@ -391,16 +388,16 @@ TEST_F(RunnerCommandsTest, StatusKeepsPublishingWithoutReadingTheCameraWhileItRe
     tick.reopen_to_return_ms();
     EXPECT_TRUE(camera_->recording);
     EXPECT_EQ(camera_->reads_while_opening.load(), 0);
-    EXPECT_FALSE(runner_->system_status().camera_recording);
-    EXPECT_FALSE(runner_->system_status().camera_ok);
+    EXPECT_FALSE(runner_->system_status().camera_recording());
+    EXPECT_FALSE(runner_->system_status().camera_ok());
 }
 
 TEST_F(RunnerCommandsTest, CommandsQueuedDuringAReopenRunInOrderOnceARebootCancelsIt) {
     LostCameraTick tick(*runner_, *camera_);
-    commands_->post(remote::SelectProfileCommand{.name = "mrs_buff_mk3"});
+    commands_->post(commands::select_profile("mrs_buff_mk3"));
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     EXPECT_FALSE(profile_selected_.load());
-    commands_->post(remote::SystemActionCommand{.action = SystemAction::REBOOT_HOST});
+    commands_->post(commands::system_action(SystemAction::REBOOT_HOST));
     EXPECT_LT(tick.reopen_to_return_ms(), 500.0);
     EXPECT_FALSE(tick.result());
     EXPECT_EQ(profile_, "mrs_buff_mk3");
@@ -417,7 +414,7 @@ TEST_F(RunnerCommandsTest, RebootDuringTheFirstCameraOpenStopsOnTheFirstTick) {
     }
     ASSERT_TRUE(camera_->opening.load());
     const auto posted_at = std::chrono::steady_clock::now();
-    commands_->post(remote::SystemActionCommand{.action = SystemAction::REBOOT_HOST});
+    commands_->post(commands::system_action(SystemAction::REBOOT_HOST));
     initializer.join();
     EXPECT_LT(std::chrono::steady_clock::now() - posted_at, std::chrono::milliseconds(500));
     EXPECT_FALSE(runner_->tick());
@@ -433,15 +430,15 @@ TEST_F(RunnerCommandsTest, CameraFailureExitClosesRecordings) {
 }
 
 TEST_F(RunnerCommandsTest, WifiAccessWithoutHostServicesIsHarmless) {
-    status_after(remote::SetWifiAccessCommand{.enabled = true});
+    status_after(commands::wifi_access(true));
     EXPECT_TRUE(runner_->tick());
 }
 
 TEST_F(RunnerCommandsTest, CameraWithoutLiveControlsRefusesSettings) {
-    commands_->post(remote::SetCameraSettingsCommand{});
+    commands_->post(commands::camera_settings(CameraSettings{}));
     EXPECT_TRUE(runner_->tick());
-    EXPECT_FALSE(runner_->camera_settings_status().supported);
-    EXPECT_EQ(runner_->camera_settings_status().profiles, std::vector<std::string>{"DEFAULT"});
+    EXPECT_FALSE(runner_->camera_settings_status().supported());
+    EXPECT_EQ(profiles_in(runner_->camera_settings_status()), std::vector<std::string>{"DEFAULT"});
 }
 
 class CameraSettingsCommandsTest : public ::testing::Test {
@@ -472,7 +469,7 @@ class CameraSettingsCommandsTest : public ::testing::Test {
     }
     void TearDown() override { std::filesystem::remove_all(dir_); }
 
-    remote::CameraSettingsMessage after(remote::RemoteCommand command) {
+    msg::status::CameraSettings after(remote::RemoteCommand command) {
         commands_->post(std::move(command));
         EXPECT_TRUE(runner_->tick());
         return runner_->camera_settings_status();
@@ -495,61 +492,55 @@ class CameraSettingsCommandsTest : public ::testing::Test {
 TEST_F(CameraSettingsCommandsTest, StartsOnDefaultWithoutTouchingTheCamera) {
     store_->save("cage", manual(3000));
     const auto status = runner_->camera_settings_status();
-    EXPECT_TRUE(status.supported);
-    EXPECT_EQ(status.active_profile, "DEFAULT");
-    EXPECT_FALSE(status.modified);
-    EXPECT_EQ(status.profiles.front(), "DEFAULT");
+    EXPECT_TRUE(status.supported());
+    EXPECT_EQ(status.active_profile(), "DEFAULT");
+    EXPECT_FALSE(status.modified());
+    EXPECT_EQ(status.profiles(0), "DEFAULT");
     EXPECT_TRUE(camera_->requests.empty());
 }
 
 TEST_F(CameraSettingsCommandsTest, LiveEditMarksModifiedAndSaveStoresIt) {
-    auto status = after(remote::SetCameraSettingsCommand{.settings = manual(2500)});
-    EXPECT_TRUE(status.modified);
-    EXPECT_EQ(status.active_profile, "DEFAULT");
-    EXPECT_EQ(status.settings.exposure_us, 2500);
+    auto status = after(commands::camera_settings(manual(2500)));
+    EXPECT_TRUE(status.modified());
+    EXPECT_EQ(status.active_profile(), "DEFAULT");
+    EXPECT_EQ(status.settings().exposure_us(), 2500);
 
-    status =
-        after(remote::CameraProfileCommand{.action = CameraProfileAction::SAVE, .name = "cage"});
-    EXPECT_FALSE(status.modified);
-    EXPECT_EQ(status.active_profile, "cage");
-    EXPECT_EQ(status.profiles, (std::vector<std::string>{"DEFAULT", "cage"}));
+    status = after(commands::camera_profile(CameraProfileAction::SAVE, "cage"));
+    EXPECT_FALSE(status.modified());
+    EXPECT_EQ(status.active_profile(), "cage");
+    EXPECT_EQ(profiles_in(status), (std::vector<std::string>{"DEFAULT", "cage"}));
     EXPECT_EQ(store_->settings("cage")->exposure_us, 2500);
 }
 
 TEST_F(CameraSettingsCommandsTest, ApplyDefaultRestoresWhatTheCameraOpenedWith) {
     store_->save("cage", manual(3000));
-    auto status =
-        after(remote::CameraProfileCommand{.action = CameraProfileAction::APPLY, .name = "cage"});
-    EXPECT_EQ(status.settings.exposure_us, 3000);
-    EXPECT_EQ(status.active_profile, "cage");
+    auto status = after(commands::camera_profile(CameraProfileAction::APPLY, "cage"));
+    EXPECT_EQ(status.settings().exposure_us(), 3000);
+    EXPECT_EQ(status.active_profile(), "cage");
 
-    status = after(
-        remote::CameraProfileCommand{.action = CameraProfileAction::APPLY, .name = "DEFAULT"});
-    EXPECT_EQ(status.active_profile, "DEFAULT");
+    status = after(commands::camera_profile(CameraProfileAction::APPLY, "DEFAULT"));
+    EXPECT_EQ(status.active_profile(), "DEFAULT");
     ASSERT_FALSE(camera_->requests.empty());
     EXPECT_FALSE(camera_->requests.back().has_value());
-    EXPECT_EQ(status.settings, camera_->opened);
+    EXPECT_EQ(from_msg(status.settings()), camera_->opened);
 }
 
 TEST_F(CameraSettingsCommandsTest, RefusalsLeaveTheActiveProfile) {
-    auto status = after(
-        remote::CameraProfileCommand{.action = CameraProfileAction::APPLY, .name = "missing"});
-    EXPECT_EQ(status.active_profile, "DEFAULT");
-    status =
-        after(remote::CameraProfileCommand{.action = CameraProfileAction::SAVE, .name = "DEFAULT"});
-    EXPECT_EQ(status.profiles, std::vector<std::string>{"DEFAULT"});
+    auto status = after(commands::camera_profile(CameraProfileAction::APPLY, "missing"));
+    EXPECT_EQ(status.active_profile(), "DEFAULT");
+    status = after(commands::camera_profile(CameraProfileAction::SAVE, "DEFAULT"));
+    EXPECT_EQ(profiles_in(status), std::vector<std::string>{"DEFAULT"});
     EXPECT_TRUE(camera_->requests.empty());
 }
 
 TEST_F(CameraSettingsCommandsTest, DeletingTheActiveProfileFallsBackToDefaultLabel) {
     store_->save("cage", manual(3000));
-    after(remote::CameraProfileCommand{.action = CameraProfileAction::APPLY, .name = "cage"});
-    const auto status =
-        after(remote::CameraProfileCommand{.action = CameraProfileAction::DELETE, .name = "cage"});
-    EXPECT_EQ(status.active_profile, "DEFAULT");
-    EXPECT_TRUE(status.modified)
+    after(commands::camera_profile(CameraProfileAction::APPLY, "cage"));
+    const auto status = after(commands::camera_profile(CameraProfileAction::DELETE, "cage"));
+    EXPECT_EQ(status.active_profile(), "DEFAULT");
+    EXPECT_TRUE(status.modified())
         << "the camera still runs cage's values, which differ from DEFAULT's";
-    EXPECT_EQ(status.profiles, std::vector<std::string>{"DEFAULT"});
+    EXPECT_EQ(profiles_in(status), std::vector<std::string>{"DEFAULT"});
 }
 
 class FlushRecordingPublisher : public NoopPublisher {
@@ -647,7 +638,7 @@ class RunnerRecordingOrderTest : public ::testing::Test {
 
 TEST_F(RunnerRecordingOrderTest, RecordingOnOpensMcapBeforeTheEncoderStarts) {
     recorder_->set_enabled(false);
-    commands_->post(remote::SetRecordingCommand{.enabled = true});
+    commands_->post(commands::recording(true));
     ASSERT_TRUE(tick_until_events(1));
     EXPECT_EQ(events(), (std::vector<std::string>{"svo_on_mcap_on"}));
     paths_.push_back(recorder_->file_path());
@@ -659,7 +650,7 @@ TEST_F(RunnerRecordingOrderTest, FramesAreStampedWithTheGenerationOfTheFileOpenW
     ASSERT_FALSE(publisher_->published_generations().empty());
     EXPECT_EQ(publisher_->published_generations().back(), first_file);
 
-    commands_->post(remote::SetRecordingCommand{.enabled = false});
+    commands_->post(commands::recording(false));
     ASSERT_TRUE(tick_until_events(2));
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     while (recorder_->is_enabled() && std::chrono::steady_clock::now() < deadline) {
@@ -672,7 +663,7 @@ TEST_F(RunnerRecordingOrderTest, FramesAreStampedWithTheGenerationOfTheFileOpenW
 }
 
 TEST_F(RunnerRecordingOrderTest, RecordingOffStopsTheEncoderThenDrainsThePublisherThenClosesMcap) {
-    commands_->post(remote::SetRecordingCommand{.enabled = false});
+    commands_->post(commands::recording(false));
     ASSERT_TRUE(tick_until_events(2));
     EXPECT_EQ(events(), (std::vector<std::string>{"svo_off_mcap_on", "flush_mcap_on"}));
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
@@ -683,7 +674,7 @@ TEST_F(RunnerRecordingOrderTest, RecordingOffStopsTheEncoderThenDrainsThePublish
 }
 
 TEST_F(RunnerRecordingOrderTest, SystemActionFlushesThePublisherBeforeClosingMcap) {
-    commands_->post(remote::SystemActionCommand{.action = SystemAction::REBOOT_HOST});
+    commands_->post(commands::system_action(SystemAction::REBOOT_HOST));
     EXPECT_FALSE(runner_->tick());
     const auto recorded = events();
     ASSERT_FALSE(recorded.empty());
@@ -701,9 +692,9 @@ TEST_F(RunnerRecordingOrderTest, QuitStopsTheEncoderThenDrainsThePublisherThenCl
 
 TEST_F(RunnerRecordingOrderTest, ShutdownWaitsForAToggleAlreadyPosted) {
     camera_->toggle_delay_ms = 200;
-    commands_->post(remote::SetRecordingCommand{.enabled = true});
+    commands_->post(commands::recording(true));
     EXPECT_TRUE(runner_->tick());
-    commands_->post(remote::SystemActionCommand{.action = SystemAction::POWEROFF_HOST});
+    commands_->post(commands::system_action(SystemAction::POWEROFF_HOST));
     EXPECT_FALSE(runner_->tick());
     EXPECT_EQ(camera_->toggles(), (std::vector<bool>{true, false}));
     EXPECT_FALSE(camera_->recording);
@@ -711,7 +702,7 @@ TEST_F(RunnerRecordingOrderTest, ShutdownWaitsForAToggleAlreadyPosted) {
 
 TEST_F(RunnerRecordingOrderTest, RecordingToggleWaitsOutACameraReopen) {
     camera_->toggle_delay_ms = 400;
-    commands_->post(remote::SetRecordingCommand{.enabled = true});
+    commands_->post(commands::recording(true));
     EXPECT_TRUE(runner_->tick());
     camera_->lost_blocking_reopen_ = true;
     std::atomic<bool> result{true};
@@ -753,7 +744,7 @@ TEST_F(RunnerCommandsTest, StalledControlLoopCutsAutonomyAndLogsOnce) {
     runner_thread.join();
     spdlog::set_default_logger(previous);
 
-    EXPECT_FALSE(stalled.system_status().autonomy_enabled);
+    EXPECT_FALSE(stalled.system_status().autonomy_enabled());
     EXPECT_EQ(errors.load(), 1);
 }
 

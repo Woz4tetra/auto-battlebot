@@ -18,7 +18,7 @@ from auto_battlebot.json_types import JsonObject
 from auto_battlebot.paths import REPO_ROOT
 from auto_battlebot.perception import tag_pose_smoother as tps
 from auto_battlebot.perception.sysid_windows import WindowOptions, make_windows, wheel_speeds
-from auto_battlebot.recording import esp32_clock, mcap_write, sysid_io
+from auto_battlebot.recording import esp32_clock, mcap_io, mcap_write, sysid_io
 
 MASS_PROPERTIES = (
     REPO_ROOT / "simulation" / "assets" / "robots" / "mr_stabs_mk2" / "mass_properties.toml"
@@ -390,11 +390,9 @@ def write_mcap(session: Session, path: Path) -> Path:
             writer.log_diagnostics(
                 "opentx_transmitter",
                 {
-                    "channels": {
-                        "level": 0,
-                        "message": "",
-                        "values": {f"values/{i}": v for i, v in enumerate(ch)},
-                    }
+                    "channels": mcap_io.DiagnosticSection(
+                        values={f"values/{i}": v for i, v in enumerate(ch)}
+                    )
                 },
                 log_ns,
             )
@@ -403,7 +401,7 @@ def write_mcap(session: Session, path: Path) -> Path:
 
 def parsed_frames(session: Session) -> list[sysid_io.RobotTagsFrame]:
     return [
-        sysid_io.parse_robot_tags(json.loads(json.dumps(p)), log)
+        sysid_io.robot_tags_frame(sysid_io.robot_tags_from_json(json.loads(json.dumps(p))), log)
         for p, log in zip(session.frames, session.frame_log_ns)
     ]
 
@@ -500,7 +498,7 @@ def _single_frame(det: JsonObject, stamp: int) -> sysid_io.RobotTagsFrame:
         "roi": None,
         "detections": [det],
     }
-    return sysid_io.parse_robot_tags(payload, stamp)
+    return sysid_io.robot_tags_frame(sysid_io.robot_tags_from_json(payload), stamp)
 
 
 @pytest.mark.parametrize("upside_down", [False, True])

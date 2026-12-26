@@ -12,13 +12,13 @@ function fnv1a32(text: string): number {
 }
 
 function configured(label: string): string | undefined {
-  return status.app?.label_colors.find((c) => c.label === label)?.color;
+  return status.app?.labelColors.find((c) => c.label === label)?.color;
 }
 
 export function robotColor(label: string): string {
   const color = configured(label);
   if (color) return color;
-  const used = new Set(status.app?.label_colors.map((c) => c.color.toLowerCase()) ?? []);
+  const used = new Set(status.app?.labelColors.map((c) => c.color.toLowerCase()) ?? []);
   const free = FALLBACK.filter((c) => !used.has(c));
   const pool = free.length ? free : FALLBACK;
   return pool[fnv1a32(label) % pool.length];

@@ -6,10 +6,15 @@ import numpy as np
 import pytest
 
 from auto_battlebot.calibration.apriltag import apriltag_mcap as amcap
-from auto_battlebot.recording import mcap_io
+from auto_battlebot.msg.calibration import calibration_pb2
+from auto_battlebot.recording import mcap_io, mcap_write
 
 K = [800.0, 0.0, 320.0, 0.0, 800.0, 240.0, 0.0, 0.0, 1.0]
 D = [0.01, -0.02, 0.0, 0.0, 0.0]
+
+
+def _metadata() -> calibration_pb2.Metadata:
+    return calibration_pb2.Metadata(camera_matrix=K, dist_coeffs=D, tag_size=0.1, tag_id=0)
 
 
 def _frame(seed: int) -> np.ndarray:
@@ -21,7 +26,7 @@ def _frame(seed: int) -> np.ndarray:
 def test_capture_round_trip(tmp_path: Path, image_format: str) -> None:
     path = tmp_path / f"capture_{image_format}.mcap"
     writer = amcap.CaptureWriter(path, image_format=image_format)
-    writer.set_metadata({"camera_matrix": K, "dist_coeffs": D, "tag_size": 0.1, "tag_id": 0})
+    writer.set_metadata(_metadata())
     floor = _frame(1)
     frames = [_frame(2), _frame(3)]
     writer.write_floor_image(10.0, floor)
@@ -33,9 +38,9 @@ def test_capture_round_trip(tmp_path: Path, image_format: str) -> None:
     writer.close()
 
     meta = amcap.read_metadata(path)
-    assert meta["image_width"] == 64 and meta["image_height"] == 48
-    assert meta["image_format"] == image_format
-    assert meta["t"] == 10.0
+    assert meta.image_width == 64 and meta.image_height == 48
+    assert meta.image_format == amcap.IMAGE_FORMATS[image_format]
+    assert meta.t == 10.0
 
     floor_frames = amcap.read_floor_frames(path)
     assert len(floor_frames) == 1
@@ -49,19 +54,19 @@ def test_capture_round_trip(tmp_path: Path, image_format: str) -> None:
 
     channels = amcap.read_channels(path)
     assert set(channels) == {11.0, 11.5}
-    assert channels[11.0] == {"sample_t": 10.99, "channels": [100, -200, 0]}
+    assert channels[11.0] == amcap.transmitter_channels(10.99, [100, -200, 0])
 
     commands = amcap.read_commands(path)
     assert len(commands) == 1
-    assert commands[0]["t"] == 11.25
-    assert commands[0]["label"] == "step"
-    assert commands[0]["trainer_lin"] == 250
+    assert commands[0].t == 11.25
+    assert commands[0].command.label == "step"
+    assert commands[0].command.trainer_lin == 250
 
 
 def test_overlay(tmp_path: Path) -> None:
     src = tmp_path / "capture.mcap"
     writer = amcap.CaptureWriter(src, image_format="jpeg")
-    writer.set_metadata({"camera_matrix": K, "dist_coeffs": D, "tag_size": 0.1, "tag_id": 0})
+    writer.set_metadata(_metadata())
     for i in range(3):
         writer.write_image(5.0 + i * 0.1, _frame(i))
     writer.close()
@@ -128,7 +133,7 @@ def test_overlay(tmp_path: Path) -> None:
 def test_transmitter_keys_match_image_times(tmp_path: Path) -> None:
     path = tmp_path / "keys.mcap"
     writer = amcap.CaptureWriter(path, image_format="jpeg")
-    writer.set_metadata({"camera_matrix": K, "dist_coeffs": D, "tag_size": 0.1, "tag_id": 0})
+    writer.set_metadata(_metadata())
     for i in range(3):
         t = 1700000000.123456 + i / 30.0
         writer.write_image(t, _frame(i))
@@ -138,13 +143,13 @@ def test_transmitter_keys_match_image_times(tmp_path: Path) -> None:
     image_times = [t for t, _ in amcap.iter_images(path, amcap.TOPIC_CAMERA_IMAGE)]
     channels = amcap.read_channels(path)
     assert sorted(channels) == image_times
-    assert [channels[t]["channels"][0] for t in image_times] == [0, 1, 2]
+    assert [channels[t].channels[0] for t in image_times] == [0, 1, 2]
 
 
 def test_write_overlay_rejects_row_frame_count_mismatch(tmp_path: Path) -> None:
     src = tmp_path / "capture.mcap"
     writer = amcap.CaptureWriter(src, image_format="jpeg")
-    writer.set_metadata({"camera_matrix": K, "dist_coeffs": D, "tag_size": 0.1, "tag_id": 0})
+    writer.set_metadata(_metadata())
     for i in range(3):
         writer.write_image(5.0 + i * 0.1, _frame(i))
     writer.close()
@@ -155,3 +160,67 @@ def test_write_overlay_rejects_row_frame_count_mismatch(tmp_path: Path) -> None:
         amcap.write_overlay(
             tmp_path / "overlay.mcap", src, amcap.read_metadata(src), rows, r_fc, t_fc
         )
+
+
+def _write_legacy_json(path: Path) -> None:
+    schema = ("legacy", "{}")
+    with mcap_write.McapWriter(path) as writer:
+        metadata = {
+            "t": 10.0,
+            "camera_matrix": K,
+            "dist_coeffs": D,
+            "image_width": 64,
+            "image_height": 48,
+            "tag_size": 0.1,
+            "tag_id": 3,
+            "yaw_offset_deg": -90.0,
+            "floor": {
+                "cols": 5,
+                "rows": 7,
+                "marker_size": 0.08,
+                "marker_sep": 0.02,
+                "first_id": 100,
+            },
+            "image_format": "raw",
+            "clock": "CLOCK_MONOTONIC",
+        }
+        writer.log_json(amcap.TOPIC_METADATA, metadata, 10, schema=schema)
+        channels = {"sample_t": 10.99, "channels": [100, -200, 0]}
+        writer.log_json(amcap.TOPIC_TRANSMITTER, channels, 11_000_000_000, schema=schema)
+        command = {
+            "cmd_lin": 0.5,
+            "cmd_ang": -0.25,
+            "trainer_lin": 250,
+            "trainer_ang": -125,
+            "label": "step",
+        }
+        writer.log_json(amcap.TOPIC_COMMAND, command, 12_000_000_000, schema=schema)
+
+
+def test_legacy_json_recording_reads_as_the_generated_messages(tmp_path: Path) -> None:
+    path = tmp_path / "legacy.mcap"
+    _write_legacy_json(path)
+    assert amcap.read_metadata(path) == calibration_pb2.Metadata(
+        t=10.0,
+        camera_matrix=K,
+        dist_coeffs=D,
+        image_width=64,
+        image_height=48,
+        tag_size=0.1,
+        tag_id=3,
+        yaw_offset_deg=-90.0,
+        floor=calibration_pb2.FloorBoard(
+            cols=5, rows=7, marker_size=0.08, marker_sep=0.02, first_id=100
+        ),
+        image_format=calibration_pb2.IMAGE_FORMAT_RAW,
+        clock="CLOCK_MONOTONIC",
+    )
+    assert amcap.read_channels(path) == {11.0: amcap.transmitter_channels(10.99, [100, -200, 0])}
+    assert amcap.read_commands(path) == [
+        amcap.TimedCommand(
+            12.0,
+            calibration_pb2.DriveCommand(
+                cmd_lin=0.5, cmd_ang=-0.25, trainer_lin=250, trainer_ang=-125, label="step"
+            ),
+        )
+    ]

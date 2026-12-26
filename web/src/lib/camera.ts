@@ -1,43 +1,49 @@
-import type { CameraSettings, CameraSettingLimits } from "../generated/protocol";
+import type {
+  CameraSettings,
+  CameraSettingLimits,
+} from "../generated/msg/auto_battlebot/msg/camera_pb";
+import { AntiBanding } from "../generated/msg/auto_battlebot/msg/camera_pb";
+import { CameraProfileSchema } from "../generated/msg/auto_battlebot/msg/command/command_pb";
+import { CameraProfileAction } from "../generated/msg/auto_battlebot/msg/common_pb";
 import { status } from "./status.svelte";
 
 export const DEFAULT_PROFILE = "DEFAULT";
 
 export interface Control {
-  key: Exclude<keyof CameraSettingLimits, "anti_banding">;
+  key: Exclude<keyof CameraSettingLimits, "antiBanding" | "$typeName" | "$unknown">;
   label: string;
   step: number;
-  autoSwitchKey?: "auto_exposure" | "auto_white_balance";
+  autoSwitchKey?: "autoExposure" | "autoWhiteBalance";
   format: (v: number) => string;
 }
 
 export const CONTROLS: Control[] = [
   {
-    key: "exposure_us",
+    key: "exposureUs",
     label: "EXPOSURE TIME",
     step: 100,
-    autoSwitchKey: "auto_exposure",
+    autoSwitchKey: "autoExposure",
     format: (v) => `${(v / 1000).toFixed(2)} ms`,
   },
   {
-    key: "analog_gain_mdb",
+    key: "analogGainMdb",
     label: "ANALOG GAIN",
     step: 500,
-    autoSwitchKey: "auto_exposure",
+    autoSwitchKey: "autoExposure",
     format: (v) => `${(v / 1000).toFixed(1)} dB`,
   },
   {
-    key: "digital_gain",
+    key: "digitalGain",
     label: "DIGITAL GAIN",
     step: 1,
-    autoSwitchKey: "auto_exposure",
+    autoSwitchKey: "autoExposure",
     format: (v) => `${v}×`,
   },
   {
-    key: "white_balance_k",
+    key: "whiteBalanceK",
     label: "WHITE BALANCE",
     step: 100,
-    autoSwitchKey: "auto_white_balance",
+    autoSwitchKey: "autoWhiteBalance",
     format: (v) => `${v} K`,
   },
   { key: "saturation", label: "SATURATION", step: 1, format: (v) => String(v) },
@@ -46,24 +52,28 @@ export const CONTROLS: Control[] = [
 ];
 
 export const ANTI_BANDING = [
-  { value: "off", label: "OFF" },
-  { value: "auto", label: "AUTO" },
-  { value: "hz_50", label: "50" },
-  { value: "hz_60", label: "60" },
+  { value: AntiBanding.OFF, label: "OFF" },
+  { value: AntiBanding.AUTO, label: "AUTO" },
+  { value: AntiBanding.HZ_50, label: "50" },
+  { value: AntiBanding.HZ_60, label: "60" },
 ] as const;
 
 export function summary(s: CameraSettings): string {
-  const exposure = s.auto_exposure
+  const exposure = s.autoExposure
     ? "AUTO EXP"
-    : `${(s.exposure_us / 1000).toFixed(1)} MS · ${(s.analog_gain_mdb / 1000).toFixed(0)} DB`;
-  const wb = s.auto_white_balance ? "AUTO WB" : `${s.white_balance_k} K`;
+    : `${(s.exposureUs / 1000).toFixed(1)} MS · ${(s.analogGainMdb / 1000).toFixed(0)} DB`;
+  const wb = s.autoWhiteBalance ? "AUTO WB" : `${s.whiteBalanceK} K`;
   return `${exposure} · ${wb}`;
 }
 
-export function motionBlurMm(exposure_us: number, speedMps = 3): number {
-  return Math.round((exposure_us / 1e6) * speedMps * 1000);
+export function motionBlurMm(exposureUs: number, speedMps = 3): number {
+  return Math.round((exposureUs / 1e6) * speedMps * 1000);
+}
+
+export function cameraProfile(action: CameraProfileAction, name: string) {
+  return status.command(CameraProfileSchema, { action, name });
 }
 
 export function applyProfile(name: string) {
-  return status.command("/command/camera_profile", { action: "apply", name });
+  return cameraProfile(CameraProfileAction.APPLY, name);
 }

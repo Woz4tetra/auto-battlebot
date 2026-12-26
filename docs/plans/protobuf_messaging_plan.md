@@ -16,7 +16,12 @@ two hand-synced struct layouts (`auto_battlebot/kinematic_sim/protocol.py`,
 `src/simulation/sim_connection.cpp:23-37`). Changing one field means editing every copy and
 hoping a parity test covers it.
 
-## Status, 2026-12-21
+## Status, 2026-12-26
+
+Phases 0 to 6 are in `main`. Phases 2 to 5 merged together in #158, after gates L1 and F3 passed on
+compute-2 (`docs/experiments/protobuf/2026-12-26_gates_l1_f3_w1.md`). W1 passed except for the
+reboot command's ack, which nobody captured. Phase 7 is on #193. Gate F2 and the out-of-date peer
+check are open in `hardware_checks.md`.
 
 Phase 0 is done and gate T1 passed (#37, PR #134). `proto/auto_battlebot/msg/hello.proto`
 round-trips the same 55 golden bytes in C++, Python, TS, and nanopb, and `auto_battlebot_msg` is
@@ -24,7 +29,7 @@ compiled into `auto_battlebot_lib` with one libprotobuf. Results are in
 `docs/experiments/protobuf/2026-11-29_gate_t1.md` and `2026-12-17_gate_t1_rerun.md`. JetPack 7
 is out of scope for T1.
 
-Phase 1 code is on #138: `buf.yaml`, the `scripts/lint` protobuf step, `scripts/gen_proto.sh`, the
+Phase 1 is merged (#138, PR #139): `buf.yaml`, the `scripts/lint` protobuf step, `scripts/gen_proto.sh`, the
 `.proto` comment exception, `FrameMeta` written as protobuf from C++ and Python and read in both
 encodings, and the host side of hello deleted. Gates R1 and L1 passed. R1
 (`docs/experiments/protobuf/2026-12-21_gate_r1.md`): no typed decoder output or `verify_mcap`
@@ -32,6 +37,29 @@ verdict differs before and after on 105 recordings, and on 2026-12-23 the Foxglo
 `FrameMeta` fields in new protobuf recordings. L1
 (`docs/experiments/protobuf/2026-12-23_gate_l1.md`): on compute-2 `runner.tick` p99 was 0.27 ms
 against 0.34 and 0.36 ms on `main`.
+
+Gate D1 passed on 2026-12-24 (`docs/experiments/protobuf/2026-12-24_gate_d1.md`). Phase 3 was
+#149. `DiagnosticLevel` starts at `DIAGNOSTIC_LEVEL_UNSPECIFIED = 0` because
+`buf lint` requires it, so readers subtract 1 to get the level numbers JSON used.
+
+Phase 5 was #153. Gate F1 passed. The Mk2 and the dongle have run it since 2026-12-24. What the
+code settled:
+
+- `firmware/shared/link_codec` wraps nanopb encode and decode for the robot and the dongle.
+- `recording/robot_telemetry.py` is the one Python reader of `/robot/espnow_telemetry`, both
+  encodings. Its columns come from the `RobotTelemetry` descriptor.
+- The app counts retired-ID frames each second and logs `link` at ERROR, naming the robot or the
+  dongle.
+- RL bundles exported with `protocol_version = "1"` in `[command_chain]` stop loading. None of the
+  21 bundles in `data/models` and `runs` on the dev box has that key.
+
+Phase 4 was #150. What the code settled:
+
+- Foxglove's Publish panel sends JSON, never protobuf (checked in app 3.4.0), so `viz_relay` keeps
+  `{"json", "protobuf"}` for good and `decode_command` keeps both decoders.
+- The `CLIENT_MESSAGE` frame between the relay and the app carries the client's encoding, so
+  the relay, the app, and the web page deploy together.
+- JSON commands name enums by their `.proto` value names, e.g. `SYSTEM_ACTION_REBOOT_HOST`.
 
 The plan was written on 2026-10-17 and checked against the tree on 2026-11-18 and again on
 2026-11-21 (`74ef2fc3`).
@@ -69,7 +97,10 @@ The 2026-11-21 check changed these parts:
   `load_robot_telemetry`.
 - Line numbers, call-site counts, and test paths are refreshed.
 
-Phase 6 is on #147 and gate S1 passed (`docs/experiments/protobuf/2026-12-23_gate_s1.md`). A
+Phase 2 was #146: `/keypoint_detections`, `/apriltag/robot_tags` and the calibration tool
+topics are written as protobuf and read in both encodings.
+
+Phase 6 was #147 and gate S1 passed (`docs/experiments/protobuf/2026-12-23_gate_s1.md`). A
 24-byte version preamble precedes the length-prefixed messages, because a neutral `StepRequest`
 encodes to 0 bytes and an older server would wait for the rest of its 24-byte request.
 
@@ -640,10 +671,11 @@ syntax = "proto3";
 package auto_battlebot.msg;
 
 enum DiagnosticLevel {
-  DIAGNOSTIC_LEVEL_OK = 0;
-  DIAGNOSTIC_LEVEL_WARN = 1;
-  DIAGNOSTIC_LEVEL_ERROR = 2;
-  DIAGNOSTIC_LEVEL_STALE = 3;
+  DIAGNOSTIC_LEVEL_UNSPECIFIED = 0;
+  DIAGNOSTIC_LEVEL_OK = 1;
+  DIAGNOSTIC_LEVEL_WARN = 2;
+  DIAGNOSTIC_LEVEL_ERROR = 3;
+  DIAGNOSTIC_LEVEL_STALE = 4;
 }
 
 // The C++ DiagnosticScalar: int, double, or string.
@@ -1179,8 +1211,9 @@ syntax = "proto3";
 package auto_battlebot.msg.calibration;
 
 enum ImageFormat {
-  IMAGE_FORMAT_JPEG = 0;  // lossy
-  IMAGE_FORMAT_RAW = 1;   // lossless bgr8
+  IMAGE_FORMAT_UNSPECIFIED = 0;
+  IMAGE_FORMAT_JPEG = 1;  // lossy
+  IMAGE_FORMAT_RAW = 2;  // lossless bgr8
 }
 
 // Floor grid board parameters for the lock; the arguments of make_floor_board.
@@ -1237,7 +1270,7 @@ Worst case: every field present, every varint at its widest. Today's sizes come 
 `static_assert`s in `espnow_protocol.h:152-159` and the payload struct definitions. The worst
 case uses the widths nanopb's `*_size` macros are expected to use: 4 bytes for a float or
 fixed32, 1 for a bool, 5 for a `uint32`, 2 for an `IS_8` integer (128 to 255 take two varint
-bytes), and 3 for an `IS_16` one. Gate F1 records the real macro values here.
+bytes), and 3 for an `IS_16` one. The macros give exactly these sizes (nanopb 0.4.93, 2026-12-23).
 
 | Message | Today, bytes | Protobuf worst case, bytes | Air frame worst (+5) | Limit |
 | --- | --- | --- | --- | --- |
@@ -1389,8 +1422,8 @@ The C++ side has no grep: `mcap_grader.cpp` is the one C++ reader besides
    round-trip tests and the name `static_assert`s.
 2. `StatusBus` and `CommandLog` use `log_proto`. `decode_command` parses by topic and rejects
    `UNSPECIFIED` enums.
-3. `viz_relay`: `supported_encodings = {"json", "protobuf"}`. JSON stays until the web is moved
-   over, then goes.
+3. `viz_relay`: `supported_encodings = {"json", "protobuf"}`. JSON stays for Foxglove's
+   Publish panel.
 4. Web:
    - protobuf-es types and the topic options replace `protocol.ts`, `gen-protocol.mjs`, and
      `remote_protocol_dump`, which are deleted along with lint's protocol.ts step.
@@ -1488,11 +1521,11 @@ rate for that reason.
 | T1 | 0 | Passed 2026-12-21. The hello message round-trips in C++, Python, TS, and native firmware on dev x86 (22.04 and 24.04) and the JP6 Jetsons (the CI Jetson and the ZED Box Mini), and on the dongle. With hello compiled into `auto_battlebot_lib`, `./scripts/build_and_test.sh` passes and one playback replay runs to the end. `ldd` on the app, the test binary, `remote_protocol_dump`, and `verify_mcap` shows one libprotobuf, and `viz_relay` shows none. The Python runtime installs in the 3.10 and 3.12 venvs with the pin. The playback Docker image builds. JetPack 7 and the protobuf build time on the ZED Box Mini are out of scope |
 | R1 | 1 | A new C++-written MCAP decodes in Python and in the Foxglove app. Every typed decoder returns identical results before and after the change on the NHRL May replay set and the four `nhrl_keypoints_eval_test` recordings. `scripts/verify_mcap` gives the same verdicts on those recordings and on one new protobuf recording of the same SVO |
 | D1 | 3 | In Foxglove, a diagnostics value plots from a message path a person can type, e.g. `/diagnostics/nav.sections[:]{key=="nav"}.value.values[:]{key=="speed"}.value.number`. If that is the best Foxglove offers and it is unusable in practice, diagnostics stays JSON |
-| W1 | 4 | On the ZED Box, every dashboard panel renders and every command is acked against the live app. A command with an `UNSPECIFIED` enum is refused. Open question 2 is answered before JSON command channels are removed |
-| L1 | 1, 2, 3, 4 | Loop time p99 from `scripts/mcap_latency_report.py` on the Jetson regresses by no more than 0.5 ms against a baseline taken the same day on the same build box. For Phase 3 the run has every diagnostics module publishing |
-| F1 | 5 | The nanopb `*_size` `static_assert`s hold, and the macro values are written into the Link size budget table. Golden bytes encoded by nanopb decode identically in libprotobuf and Python, and the reverse for Command |
-| F2 | 5 | `pb_encode` of a full Telemetry on the ESP32-S3 takes under 100 us, measured with `esp_timer` over 10,000 frames |
-| F3 | 5 | Over a 5-minute bench session, `round_trip_us` p50 and p99 are within 0.2 ms of the baseline taken from the current firmware in Phase 5 step 1. The host reports the mismatch within 1 s in three pairings: a protocol-1 robot that sends FirmwareInfo, a robot from before `a2ee8582` that does not, and an old dongle |
+| W1 | 4 | Passed 2026-12-26 except for the reboot command's ack, which nobody captured. On the ZED Box, every dashboard panel renders and every command is acked against the live app. A command with an `UNSPECIFIED` enum is refused. A Foxglove Publish panel sending `{}` on `/command/reinit_field` inits the field |
+| L1 | 1, 2, 3, 4 | Passed 2026-12-26 for Phases 2 to 4: p99 15.76 ms. Loop time p99 (`runner.tick`) on the Jetson regresses by no more than 0.5 ms against a `main` baseline from the same box, with the field initialized. One run on a build that holds Phases 2 to 5, with every diagnostics module publishing, covers Phases 2, 3 and 4. The 2026-12-24 baseline (p99 16.00 ms) stands. A result between 0.4 and 0.6 ms over it needs a baseline and a run taken the same day |
+| F1 | 5 | Passed 2026-12-23 on x86, in `test_link_proto` (native) and `LinkGoldenTest`. The nanopb `*_size` `static_assert`s hold, and the macro values are written into the Link size budget table. Golden bytes encoded by nanopb decode identically in libprotobuf and Python, and the reverse for Command |
+| F2 | 5 | Does not block the merge, open in `hardware_checks.md`. `pb_encode` of a full Telemetry on the ESP32-S3 takes under 100 us, measured with `esp_timer` over 10,000 frames. No firmware measures it yet |
+| F3 | 5 | Passed 2026-12-26: p50 7.954 ms, and commands drove the robot under SA. Over a 5-minute bench session, `round_trip_us` p50 is within 0.2 ms of the 2026-12-24 baseline (p50 7.93 ms), and commands drive the robot under SA. p99 is recorded and has no limit, because two recordings on the old firmware differed by 12 ms at p99. The host naming an out-of-date robot or dongle within 1 s does not block the merge and stays open in `hardware_checks.md` |
 | S1 | 6 | The lockstep smoke test (Mr Stabs Mk2, MotionProfile, 450 ticks, `config/simulation/mr_stabs_mk2_kinematic_sim_sensing.toml`) gives the same result as before: the same tick count to first command and the same final distance. Its wall-clock tick rate is within 5% of a baseline taken the same day |
 
 ## Tests
@@ -1554,15 +1587,13 @@ rate for that reason.
 
 1. Should Phase 6 (sim) wait until the nav v2 work in `nav_scoring_and_rl_v2_plan.md` is not
    using the lockstep server daily?
-2. Does anyone send commands from the Foxglove app's Publish panel? `protocol.hpp` says a
-   Foxglove panel can use them. If so, check that the panel can publish to a protobuf channel
-   before Phase 4 drops JSON from `supported_encodings`; if it cannot, the relay keeps JSON
-   command channels and `decode_command` keeps a JSON path.
+2. Answered 2026-12-23: yes, the field init button is a Publish panel. The app cannot publish
+   protobuf, so the relay keeps JSON command channels and `decode_command` keeps a JSON path.
 
 ## Next steps
 
-1. Phase 1 with FrameMeta and the `.proto` comment exception, then gate R1 on the NHRL May replay
-   set and gate L1 on the ZED Box Mini.
-2. Phase 5 depends only on Phase 1's `proto/` tree, codegen, and `auto_battlebot.msg` package,
-   so it can follow Phase 1 directly. It starts with the F3 bench baseline on the Mk2.
-3. Answer open question 2 before Phase 4 and open question 1 before Phase 6.
+1. One bench session on compute-2 with the Mk2 on `benw/157-protobuf-integration-test`, which holds
+   Phases 2 to 6: gate L1, gate W1, the F3 round trip, and driving under SA.
+2. `scripts/verify --playback` on the same branch.
+3. After the merge: F2 and the out-of-date peer check, both in `hardware_checks.md`. Phase 5 step 8
+   waits for F2.

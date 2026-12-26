@@ -2,6 +2,7 @@
 
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <string>
@@ -16,6 +17,7 @@ ZedSvoPlaybackCamera::ZedSvoPlaybackCamera(const ZedSvoPlaybackCameraConfigurati
       svo_start_frame_(config.svo_start_frame),
       svo_max_frames_(config.svo_max_frames),
       svo_decode_to_start_(config.svo_decode_to_start),
+      svo_seek_lead_in_frames_(config.svo_seek_lead_in_frames),
       rebase_stamps_(config.rebase_stamps),
       diagnostics_logger_(DiagnosticsLogger::get_logger("zed_svo_playback_camera")) {
     device_->set_tracking_enabled(config.position_tracking);
@@ -68,6 +70,7 @@ bool ZedSvoPlaybackCamera::initialize() {
     should_close_ = false;
     stamp_offset_initialized_ = false;
     frames_delivered_ = 0;
+    lead_in_pending_ = false;
     device_->reset_runtime_state();
 
     const ZedDevice::OpenResult open_result = device_->open(cancel_open_);
@@ -88,9 +91,10 @@ bool ZedSvoPlaybackCamera::initialize() {
         if (n_frames > 0) {
             spdlog::info("SVO starting at frame {} of {}", svo_start_frame_, n_frames);
             if (svo_decode_to_start_) {
-                if (!decode_to_start()) return false;
+                if (!grab_up_to_start_frame(&ZedDevice::grab_without_depth)) return false;
             } else {
-                device_->set_svo_position(svo_start_frame_);
+                device_->set_svo_position(std::max(0, svo_start_frame_ - svo_seek_lead_in_frames_));
+                lead_in_pending_ = true;
             }
         }
     }
@@ -111,6 +115,11 @@ bool ZedSvoPlaybackCamera::get(CameraData &data) {
         spdlog::info("Delivered svo_max_frames = {} frames; closing.", svo_max_frames_);
         should_close_ = true;
         return false;
+    }
+
+    if (lead_in_pending_) {
+        lead_in_pending_ = false;
+        if (!grab_up_to_start_frame(&ZedDevice::grab)) return false;
     }
 
     const ZedDevice::GrabStatus status = device_->grab();
@@ -154,10 +163,10 @@ bool ZedSvoPlaybackCamera::get(CameraData &data) {
     return true;
 }
 
-bool ZedSvoPlaybackCamera::decode_to_start() {
+bool ZedSvoPlaybackCamera::grab_up_to_start_frame(ZedDevice::GrabStatus (ZedDevice::*grab)()) {
     while (device_->svo_position() < svo_start_frame_) {
         if (cancel_open_) return false;
-        if (device_->grab_without_depth() != ZedDevice::GrabStatus::Ok) {
+        if (((*device_).*grab)() != ZedDevice::GrabStatus::Ok) {
             spdlog::error("SVO ended at frame {} while decoding to start frame {}",
                           device_->svo_position(), svo_start_frame_);
             should_close_ = true;

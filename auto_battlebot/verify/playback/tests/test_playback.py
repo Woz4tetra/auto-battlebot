@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 import foxglove.messages as fg
@@ -23,12 +24,15 @@ FRAME_NS = 33_333_333
 FRAMES = 60
 
 
-def diag(sections: dict[str, JsonObject]) -> bytes:
-    return json.dumps(sections).encode()
+def diag(sections: dict[str, mcap_io.DiagnosticSection]) -> bytes:
+    data = mcap_write.diagnostics_message(sections).SerializeToString()
+    return mcap_io.MessageBytes(data, mcap_io.ENCODING_PROTOBUF, "", "")
 
 
-def section(values: JsonObject, level: int = 0, held: bool = False, age: float = 1.0) -> JsonObject:
-    return {"level": level, "message": "", "age_ms": age, "held": held, "values": values}
+def section(
+    values: JsonObject, level: int = 0, held: bool = False, age: float = 1.0
+) -> mcap_io.DiagnosticSection:
+    return mcap_io.DiagnosticSection(level, "", values, age, held)
 
 
 def robot_scene(robots: dict[str, tuple[float, float]]) -> fg.SceneUpdate:
@@ -400,3 +404,36 @@ def test_lockstep_check_defaults_to_the_local_reference(
     monkeypatch.setattr(metrics_report, "current_sha", lambda root=None: "abc12345")
     assert check.check("lockstep") == 0
     assert [n.sha for n in lockstep.load_nightlies(local / "m.json")] == ["abc12345"]
+
+
+@pytest.mark.parametrize(
+    ("file_name", "version", "tag"),
+    [
+        ("libnvinfer.so.10.13.2", "10.13.2", "trt10.13"),
+        ("libnvinfer.so.10.3.0", "10.3.0", "trt10.3"),
+        (None, None, "trtunknown"),
+    ],
+)
+def test_tensorrt_version_is_the_first_library_the_linker_finds(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    file_name: str | None,
+    version: str | None,
+    tag: str,
+) -> None:
+    listing = "2 libs found in cache `/etc/ld.so.cache'\n"
+    if file_name is not None:
+        (tmp_path / file_name).touch()
+        link = tmp_path / "libnvinfer.so.10"
+        link.symlink_to(file_name)
+        listing += f"\tlibnvinfer.so.10 (libc6,x86-64) => {link}\n"
+        listing += "\tlibnvinfer.so.10 (libc6,x86-64) => /later/libnvinfer.so.10\n"
+
+    def ldconfig(
+        command: list[str], capture_output: bool, text: bool, check: bool
+    ) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(command, 0, stdout=listing)
+
+    monkeypatch.setattr(clips.subprocess, "run", ldconfig)
+    assert clips.loaded_tensorrt_version() == version
+    assert clips.tensorrt_tag() == tag

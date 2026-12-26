@@ -50,23 +50,24 @@ LIVENESS_IGNORED = {"lockstep": frozenset({"relay_publish_link"}), "realtime": f
 
 
 def canonical_diagnostics(data: bytes) -> bytes:
-    """Diagnostics JSON with every wall-time field removed."""
-    entries = json.loads(data)
+    """A diagnostics message as sorted JSON with every wall-time field removed."""
+    sections = mcap_io.decode_diagnostics(data)
     kept = {}
-    for name, entry in sorted(entries.items()):
-        if name in WALL_TIME_ENTRIES or entry.get("held"):
+    for name, section in sorted(sections.items()):
+        if name in WALL_TIME_ENTRIES or section.held:
             continue
         values = {
             key: value
-            for key, value in entry.get("values", {}).items()
+            for key, value in section.values.items()
             if key not in WALL_TIME_VALUES and not key.endswith(WALL_TIME_VALUE_SUFFIX)
         }
-        kept[name] = {
-            "level": entry.get("level"),
-            "message": entry.get("message"),
-            "values": values,
-        }
+        kept[name] = {"level": section.level, "message": section.message, "values": values}
     return json.dumps(kept, sort_keys=True).encode()
+
+
+def section_values(data: bytes, name: str) -> JsonObject:
+    section = mcap_io.decode_diagnostics(data).get(name)
+    return section.values if section else {}
 
 
 def iter_messages(mcap_path: Path) -> Iterator[tuple[str, bytes]]:
@@ -288,19 +289,24 @@ class ClipReadings:
             self.frame_indices.append(index)
 
     def transmitter(self, data: bytes) -> None:
-        values = json.loads(data).get("process", {}).get("values", {})
+        values = section_values(data, "process")
         if "linear_out" in values:
-            self.commands.append(Command(float(values["linear_out"]), float(values["angular_out"])))
+            self.commands.append(
+                Command(
+                    as_float(values["linear_out"], "linear_out"),
+                    as_float(values["angular_out"], "angular_out"),
+                )
+            )
 
     def runner(self, data: bytes) -> None:
-        values = json.loads(data).get("pipeline", {}).get("values", {})
+        values = section_values(data, "pipeline")
         if "latency_ms" in values:
-            self.latencies.append(float(values["latency_ms"]))
+            self.latencies.append(as_float(values["latency_ms"], "latency_ms"))
 
     def monitor(self, data: bytes) -> None:
-        for name, entry in json.loads(data).items():
+        for name, section in mcap_io.decode_diagnostics(data).items():
             if name not in LIVENESS_IGNORED[self.tier]:
-                self.worst[name] = max(self.worst.get(name, 0), int(entry.get("level", 0)))
+                self.worst[name] = max(self.worst.get(name, 0), section.level)
 
     def metrics(self) -> dict[str, float]:
         frames = len(self.frame_indices)

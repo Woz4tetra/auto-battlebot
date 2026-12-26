@@ -398,6 +398,41 @@ def test_pr_edit_refuses_an_empty_edit(stub: Forgejo) -> None:
     assert stub.patches == []
 
 
+def test_pr_close_comments_then_closes_the_numbered_pr(
+    stub: Forgejo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    stub.routes[f"{REPO}/pulls/7"] = pull(7, "agent/x")
+    stub.routes[("POST", f"{REPO}/issues/7/comments")] = {"html_url": "https://forge/c/1"}
+    stub.routes[("PATCH", f"{REPO}/pulls/7")] = pull(7, "agent/x", state="closed")
+    args = cli.parser().parse_args(["pr", "close", "7", "-c", "Replaced by #8."])
+    assert pulls.cmd_pr_close(stub.client(), args, NOW) == 0
+    assert stub.posts == [(f"{REPO}/issues/7/comments", {"body": "Claude: Replaced by #8."})]
+    assert stub.patches == [(f"{REPO}/pulls/7", {"state": "closed"})]
+    assert capsys.readouterr().out.strip() == "#7 closed https://forge/pulls/7"
+
+
+def test_pr_close_defaults_to_the_current_branch_without_a_comment(
+    stub: Forgejo, tmp_path: Path
+) -> None:
+    root = branch_repo(tmp_path, ["one"])
+    stub.routes[f"{REPO}/pulls"] = [pull(4, "other"), pull(5, "agent/x")]
+    stub.routes[("PATCH", f"{REPO}/pulls/5")] = pull(5, "agent/x", state="closed")
+    args = cli.parser().parse_args(["pr", "close", "--root", str(root)])
+    assert pulls.cmd_pr_close(stub.client(), args, NOW) == 0
+    assert stub.posts == []
+    assert stub.patches == [(f"{REPO}/pulls/5", {"state": "closed"})]
+
+
+@pytest.mark.parametrize(("merged", "shown"), [(True, "merged"), (False, "closed")])
+def test_pr_close_refuses_a_pr_that_is_not_open(stub: Forgejo, merged: bool, shown: str) -> None:
+    stub.routes[f"{REPO}/pulls/7"] = pull(7, "agent/x", state="closed", merged=merged)
+    args = cli.parser().parse_args(["pr", "close", "7", "-c", "Too late."])
+    with pytest.raises(api.ForgeError, match=f"#7 is {shown}, not open"):
+        pulls.cmd_pr_close(stub.client(), args, NOW)
+    assert stub.posts == []
+    assert stub.patches == []
+
+
 def test_pr_list_lines_and_query(stub: Forgejo, capsys: pytest.CaptureFixture[str]) -> None:
     stub.routes[f"{REPO}/pulls"] = [pull(3, "a"), pull(2, "b")]
     args = cli.parser().parse_args(["pr", "list", "-s", "all", "-L", "1"])

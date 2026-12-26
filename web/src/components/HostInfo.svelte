@@ -10,7 +10,7 @@
       case "cable":
         return "CABLE";
       case "wifi":
-        return net?.wifi_interface ? `Wi-Fi · ${net.wifi_interface}` : "Wi-Fi";
+        return net?.wifiInterface ? `Wi-Fi · ${net.wifiInterface}` : "Wi-Fi";
       case "local":
         return "LOCAL";
       default:
@@ -29,12 +29,12 @@
     wide
       ? [
           { label: "Dashboard", value: net ? `${net.hostname}.local` : "--" },
-          { label: "Cable address", value: net?.cable_address || "--" },
+          { label: "Cable address", value: net?.cableAddress || "--" },
           { label: "Relay", value: relay },
           { label: "App", value: status.appUp ? "RUNNING" : "DOWN" },
           {
             label: "Loop target",
-            value: status.app ? `${status.app.max_loop_rate_hz.toFixed(0)} Hz` : "--",
+            value: status.app ? `${status.app.maxLoopRateHz.toFixed(0)} Hz` : "--",
           },
           { label: "Build", value: status.app?.version || "--" },
         ]

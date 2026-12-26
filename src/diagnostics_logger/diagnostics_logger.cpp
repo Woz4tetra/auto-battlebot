@@ -15,6 +15,11 @@ void DiagnosticsLogger::initialize(std::vector<std::shared_ptr<DiagnosticsBacken
     initialized_ = true;
 }
 
+void DiagnosticsLogger::shutdown() {
+    backends_.clear();
+    initialized_ = false;
+}
+
 bool DiagnosticsLogger::is_initialized() { return initialized_; }
 
 std::shared_ptr<DiagnosticsModuleLogger> DiagnosticsLogger::get_logger(const std::string &name) {

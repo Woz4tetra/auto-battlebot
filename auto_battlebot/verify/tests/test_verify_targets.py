@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -37,13 +39,53 @@ def test_pytest_markers_split_by_target_and_tier(
     assert suites.pytest_markers(fast, target, nightly, gpu_ok) == expected
 
 
-def test_jetson_plan_runs_gtest_then_lints_protocol_on_its_build(tmp_path: Path) -> None:
+def nightly_steps(
+    monkeypatch: pytest.MonkeyPatch, root: Path, target: str, gpu: int | None
+) -> dict[str, suites.Step]:
+    ran: dict[str, suites.Step] = {}
+
+    def record(step: suites.Step, log_dir: Path, stream: bool = False) -> suites.StepResult:
+        ran[step.name] = step
+        return suites.StepResult(step.name, True, 0.0, log_dir, step.command)
+
+    monkeypatch.setattr(cli, "free_gpu", lambda: gpu)
+    monkeypatch.setattr(suites, "run_step", record)
+    cli.verify(root, None, fast=False, playback=("lockstep",), target=target, nightly=True)
+    return ran
+
+
+def test_x86_nightly_pins_test_and_playback_steps_to_the_free_gpu(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ran = nightly_steps(monkeypatch, tmp_path, "x86", 1)
+    for name in ("pytest", "gtest run", "gtest asan run", "gtest tsan run", "playback lockstep"):
+        assert ran[name].env["CUDA_VISIBLE_DEVICES"] == "1"
+        assert ran[name].env["CUDA_DEVICE_ORDER"] == "PCI_BUS_ID"
+    assert "TSAN_OPTIONS" in ran["gtest tsan run"].env
+    assert "not gpu" not in ran["pytest"].command
+    assert "using GPU 1" in capsys.readouterr().out
+
+
+def test_x86_nightly_defers_gpu_tests_when_no_gpu_is_free(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ran = nightly_steps(monkeypatch, tmp_path, "x86", None)
+    assert "not gpu" in ran["pytest"].command
+    assert all("CUDA_VISIBLE_DEVICES" not in step.env for step in ran.values())
+    assert "gpu tests deferred: no free GPU" in capsys.readouterr().out
+
+
+def test_jetson_nightly_does_not_pick_a_gpu(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran = nightly_steps(monkeypatch, tmp_path, "jetson", 1)
+    assert "playback realtime" in ran
+    assert all("CUDA_VISIBLE_DEVICES" not in step.env for step in ran.values())
+
+
+def test_jetson_plan_ends_gtest_with_its_run(tmp_path: Path) -> None:
     groups = suites.plan(tmp_path, everything(), fast=True, target="jetson")
-    gtest = groups[0]
-    assert step_names(gtest)[-3:] == ["gtest run", "protocol dump build", "lint protocol.ts"]
-    protocol = gtest.steps[-1].command
-    assert "--only=protocol" in protocol and "--dry-run" in protocol
-    assert f"--protocol-dump={tmp_path / 'build-test' / 'remote_protocol_dump'}" in protocol
+    assert step_names(groups[0])[-1] == "gtest run"
 
 
 @pytest.mark.parametrize("target", ["jetson", "x86"])
@@ -81,10 +123,9 @@ def test_nightly_runs_clang_tidy_over_all_of_src(tmp_path: Path, target: str) ->
     assert "--tidy-changed" not in tidy.steps[-1].command
 
 
-def test_local_plan_leaves_protocol_and_clang_tidy_to_lint(tmp_path: Path) -> None:
+def test_local_plan_leaves_clang_tidy_to_lint(tmp_path: Path) -> None:
     groups = suites.plan(tmp_path, everything())
     assert "clang-tidy" not in names(groups)
-    assert "lint protocol.ts" not in step_names(groups[0])
 
 
 def test_jetson_nightly_adds_release_and_asan_builds(tmp_path: Path) -> None:
@@ -96,7 +137,10 @@ def test_jetson_nightly_adds_release_and_asan_builds(tmp_path: Path) -> None:
     assert str(tmp_path / "build-asan") in asan.steps[0].command
     run = asan.steps[-1]
     assert run.env["LSAN_OPTIONS"] == f"suppressions={tmp_path / 'lsan.supp'}"
-    assert "protect_shadow_gap=0" in run.env["ASAN_OPTIONS"]
+    asan_options = run.env["ASAN_OPTIONS"].split(":")
+    assert "protect_shadow_gap=0" in asan_options
+    assert "detect_container_overflow=0" in asan_options
+    assert "halt_on_error=1" in run.env["UBSAN_OPTIONS"].split(":")
 
 
 def test_lint_applies_locally_checks_on_x86_and_skips_on_jetson(tmp_path: Path) -> None:
@@ -104,9 +148,9 @@ def test_lint_applies_locally_checks_on_x86_and_skips_on_jetson(tmp_path: Path) 
     [x86] = suites.lint_steps(tmp_path, "x86")
     [x86_nightly] = suites.lint_steps(tmp_path, "x86", nightly=True)
     assert "--dry-run" not in local.command
-    skips = {"--skip=protocol", "--skip=clang-tidy"}
-    assert {"--dry-run", "--strict", "--skip=mypy", *skips} <= set(x86.command)
-    assert skips <= set(x86_nightly.command) and "--skip=mypy" not in x86_nightly.command
+    assert {"--dry-run", "--strict", "--skip=mypy", "--skip=clang-tidy"} <= set(x86.command)
+    assert "--skip=clang-tidy" in x86_nightly.command
+    assert "--skip=mypy" not in x86_nightly.command
     assert "--quick" not in x86.command + x86_nightly.command
     assert suites.lint_steps(tmp_path, "jetson") == []
 
@@ -254,11 +298,10 @@ def test_x86_adds_gtest_only_at_nightly() -> None:
     assert suites.target_suites("jetson", nightly=True) == suites.TARGET_SUITES["jetson"]
 
 
-def test_x86_nightly_plans_gtest_without_the_jetson_protocol_lint(tmp_path: Path) -> None:
+def test_x86_nightly_plans_gtest_before_clang_tidy(tmp_path: Path) -> None:
     selection = cli.restrict(everything(), suites.target_suites("x86", nightly=True))
     groups = suites.plan(tmp_path, selection, target="x86", nightly=True)
     assert names(groups)[:2] == ["gtest", "clang-tidy"]
-    assert "lint protocol.ts" not in step_names(groups[0])
     push = cli.restrict(everything(), suites.target_suites("x86", nightly=False))
     assert "gtest" not in names(suites.plan(tmp_path, push, fast=True, target="x86"))
 
@@ -283,6 +326,46 @@ def test_both_nightly_boxes_replay_lockstep_and_only_the_jetson_real_time() -> N
         assert inputs["playback-data"] == "true"
     assert cli.nightly_tiers("x86", nightly=True) == ()
     assert cli.nightly_tiers("jetson", nightly=True) == ("realtime",)
+
+
+def test_only_a_nightly_that_passed_on_both_boxes_records_its_sha() -> None:
+    jobs = as_dict(workflow_yaml("nightly.yml")["jobs"], "jobs")
+    record = as_dict(jobs["record"], "record")
+    assert set(as_list(record["needs"], "needs")) == {"changed", "jetson", "x86"}
+    assert "success()" in str(record["if"])
+    assert record["runs-on"] == as_dict(jobs["changed"], "changed")["runs-on"]
+    verify = (REPO_ROOT / ".forgejo" / "workflows" / "verify.yml").read_text()
+    assert "nightly_last_sha" not in verify
+
+
+@pytest.mark.parametrize(
+    ("event", "recorded", "expected"),
+    [
+        ("schedule", "abc", "run=false"),
+        ("schedule", "older", "run=true"),
+        ("schedule", None, "run=true"),
+        ("workflow_dispatch", "abc", "run=true"),
+    ],
+)
+def test_nightly_skips_only_a_recorded_sha(
+    tmp_path: Path, event: str, recorded: str | None, expected: str
+) -> None:
+    jobs = as_dict(workflow_yaml("nightly.yml")["jobs"], "jobs")
+    steps = as_list(as_dict(jobs["changed"], "changed")["steps"], "steps")
+    script = str(as_dict(steps[0], "check")["run"])
+    (tmp_path / "ci-data").mkdir()
+    if recorded is not None:
+        (tmp_path / "ci-data" / "nightly_last_sha").write_text(f"{recorded}\n")
+    output = tmp_path / "output"
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(tmp_path),
+        "GITHUB_OUTPUT": str(output),
+        "SHA": "abc",
+        "EVENT": event,
+    }
+    subprocess.run(["bash", "-e", "-c", script], env=env, check=True)
+    assert output.read_text().strip() == expected
 
 
 def test_playback_data_gates_the_clip_check_and_engine_build() -> None:
