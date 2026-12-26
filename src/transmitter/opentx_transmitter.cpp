@@ -27,31 +27,37 @@ OpenTxTransmitter::OpenTxTransmitter(const OpenTxTransmitterConfiguration& confi
                                           .reverse_angular = config.reverse_angular_channel,
                                       },
                                       logger_)),
-      find_device_(std::move(find_device)) {
+      find_device_(std::move(find_device)),
+      serial_([this] { return find_and_open_handset(); }) {
     if (config_.max_motor_rpm_per_s && config_.max_motor_rpm > 0.0) {
         max_normalized_linear_rate_per_s_ = *config_.max_motor_rpm_per_s / config_.max_motor_rpm;
     }
 }
 
 bool OpenTxTransmitter::initialize() {
-    auto device = find_device_();
+    next_reconnect_attempt_ = std::chrono::steady_clock::now() + kReconnectInterval;
+    return finish_opening(serial_.open_and_wait());
+}
+
+std::shared_ptr<SerialPort> OpenTxTransmitter::find_and_open_handset() const {
+    const auto device = find_device_();
     if (!device) {
         logger_->warning(
             "device_not_found",
             {{"message", "No OpenTX USB serial device found (VID=0x0483, PID=0x5740)"}});
-        next_reconnect_attempt_ = std::chrono::steady_clock::now() + kReconnectInterval;
-        return false;
+        return nullptr;
     }
-
-    if (!serial_.open(*device)) {
+    auto port = std::make_shared<SerialPort>();
+    if (!port->open(*device)) {
         logger_->warning("open_failed", {{"path", *device}});
-        next_reconnect_attempt_ = std::chrono::steady_clock::now() + kReconnectInterval;
-        return false;
+        return nullptr;
     }
-
     logger_->info("initialized", {{"device", *device}});
-    next_reconnect_attempt_ = std::chrono::steady_clock::now() + kReconnectInterval;
+    return port;
+}
 
+bool OpenTxTransmitter::finish_opening(bool opened) {
+    if (!opened) return false;
     serial_.write("telemetry on\r\n");
     serial_.write("channels on\r\n");
     last_channel_time_ = std::chrono::steady_clock::now();
@@ -279,23 +285,23 @@ TransmitterStatus OpenTxTransmitter::get_status() const {
                               trainer_mixed_in(get_channel_value(config_.trainer_enable_channel))};
 }
 
-bool OpenTxTransmitter::reconnect_if_needed() {
-    const auto now = std::chrono::steady_clock::now();
+void OpenTxTransmitter::reconnect_if_needed() {
+    if (serial_.reopening()) {
+        if (const auto opened = serial_.take_reopen_result()) finish_opening(*opened);
+        return;
+    }
 
+    const auto now = std::chrono::steady_clock::now();
+    if (now < next_reconnect_attempt_) return;
     if (serial_.is_open()) {
-        if (channels_fresh()) return true;
-        if (now < next_reconnect_attempt_) return true;
+        if (channels_fresh()) return;
         const auto stalled_ms =
             std::chrono::duration_cast<std::chrono::milliseconds>(now - last_channel_time_).count();
         logger_->warning("channels_stalled_reconnecting",
                          {{"stalled_ms", static_cast<int>(stalled_ms)}});
-        serial_.close();
     }
-
-    if (now < next_reconnect_attempt_) return false;
-
     next_reconnect_attempt_ = now + kReconnectInterval;
-    return initialize();
+    serial_.start_reopening();
 }
 
 }  // namespace auto_battlebot

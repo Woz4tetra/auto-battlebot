@@ -27,9 +27,14 @@ The app logs `robot sends telemetry but receives no commands` under `espnow_tran
 - `usb_dashboard.py` opens the robot port the same way, with `exclusive=False`. That path has not been checked on hardware.
 - Linux starts a newly attached port with echo on. Telemetry that arrives before the opener sets raw
   mode is echoed to the dongle, and an echoed frame header makes its `SerialFrameParser` hold up to
-  261 bytes of what follows. `open_dongle()` and `EspNowTransmitter::reconnect_if_needed()` write
+  261 bytes of what follows. `open_dongle()` and `EspNowTransmitter::finish_opening()` write
   `SERIAL_MAX_FRAME` (261) zero bytes on every open, which completes and rejects any partial frame.
   If the app cannot write them, it closes the port and tries again on the next cycle.
+- `open()` on the dongle's port blocks for about 0.5 s while the chip resets. `BackgroundSerialPort`
+  (`include/serial/background_serial_port.hpp`) runs every reopen and close on its own thread, for
+  the dongle and for the EdgeTX handset, so the control loop keeps cycling. The transmitter reads as
+  disconnected until the new port is ready, and commands from that time are dropped. Only the open at
+  startup runs on the caller's thread.
 - `reset_dongle()` in `espnow_diag.py` is the one deliberate reset: DTR low, then RTS low, then both high again.
 - The scripts import `auto_battlebot`, so they need the repo venv.
 

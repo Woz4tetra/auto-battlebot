@@ -11,7 +11,7 @@
 #include "channels/channels_parser.hpp"
 #include "crsf/crsf_parser.hpp"
 #include "diagnostics_logger/diagnostics_logger.hpp"
-#include "serial/serial_port.hpp"
+#include "serial/background_serial_port.hpp"
 #include "time/clock_interface.hpp"
 #include "transmitter/config.hpp"
 #include "transmitter/drive_processor_interface.hpp"
@@ -53,7 +53,7 @@ class OpenTxTransmitter : public TransmitterInterface {
     double max_normalized_linear_rate_per_s_ = 0.0;
     double prev_linear_command_ = 0.0;
     std::optional<double> last_send_time_;
-    SerialPort serial_;
+    BackgroundSerialPort serial_;
     CrsfParser crsf_parser_;
     ChannelsParser channels_parser_;
 
@@ -68,7 +68,9 @@ class OpenTxTransmitter : public TransmitterInterface {
     HardwareTimePoint last_channel_time_{};
 
     bool channels_fresh() const;
-    bool reconnect_if_needed();
+    void reconnect_if_needed();
+    std::shared_ptr<SerialPort> find_and_open_handset() const;
+    bool finish_opening(bool opened);
     void process_channel_updates(const std::vector<uint8_t>& bytes);
 
     void log_switch_states();

@@ -6,6 +6,8 @@
 #include <termios.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -16,6 +18,7 @@
 #include <numbers>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "diagnostics_logger/diagnostics_logger.hpp"
@@ -57,6 +60,16 @@ class EspNowTransmitterPtyTest : public ::testing::Test {
     int slave_ = -1;
     std::string path_;
 };
+
+bool update_until_connected(EspNowTransmitter &transmitter) {
+    const auto start = std::chrono::steady_clock::now();
+    while (std::chrono::steady_clock::now() - start < std::chrono::seconds(5)) {
+        transmitter.update();
+        if (transmitter.get_status().connected) return true;
+        usleep(1000);
+    }
+    return false;
+}
 
 struct ParsedFrame {
     uint8_t type;
@@ -132,12 +145,72 @@ TEST_F(EspNowTransmitterPtyTest, ReopensUntilTheFlushIsWritten) {
     ASSERT_EQ(tcflow(slave_, TCOOFF), 0);
     EXPECT_FALSE(transmitter.initialize());
     ASSERT_EQ(tcflow(slave_, TCOON), 0);
+    ASSERT_TRUE(update_until_connected(transmitter));
     transmitter.send({0.5, 0.0, 0.0});
 
     const std::vector<uint8_t> bytes = read_master();
     dongle_parser.feed(bytes.data(), bytes.size(), collect_frame, &frames);
     ASSERT_EQ(frames.size(), 1u);
     EXPECT_EQ(frames[0].type, espnow_protocol::MSG_COMMAND);
+}
+
+TEST_F(EspNowTransmitterPtyTest, SlowReopenDoesNotBlockTheControlThread) {
+    constexpr auto kSlowOpen = std::chrono::milliseconds(500);
+    std::atomic<int> opens{0};
+    std::atomic<bool> reopened_on_caller{false};
+    const auto caller = std::this_thread::get_id();
+    EspNowTransmitterConfiguration config;
+    config.dongle_serial_path = path_;
+    config.reconnect_interval_s = 0.1;
+    EspNowTransmitter transmitter(config, nullptr, nullptr, [&](const std::string &path) {
+        if (opens++ > 0) {
+            if (std::this_thread::get_id() == caller) reopened_on_caller = true;
+            std::this_thread::sleep_for(kSlowOpen);
+        }
+        return EspNowTransmitter::open_dongle(path);
+    });
+    ASSERT_TRUE(transmitter.initialize());
+    transmitter.enable();
+
+    bool was_disconnected = false;
+    std::chrono::steady_clock::duration longest{};
+    const auto start = std::chrono::steady_clock::now();
+    while (std::chrono::steady_clock::now() - start < std::chrono::seconds(5)) {
+        const auto before = std::chrono::steady_clock::now();
+        transmitter.update();
+        transmitter.send({0.5, 0.0, 0.0});
+        longest = std::max(longest, std::chrono::steady_clock::now() - before);
+        const bool connected = transmitter.get_status().connected;
+        if (!connected) was_disconnected = true;
+        if (was_disconnected && connected) break;
+        read_master();
+    }
+    EXPECT_TRUE(was_disconnected);
+    EXPECT_TRUE(transmitter.get_status().connected);
+    EXPECT_FALSE(reopened_on_caller);
+    EXPECT_LT(longest, kSlowOpen / 5);
+}
+
+TEST_F(EspNowTransmitterPtyTest, ReconnectsToANewPortAfterTheOldOneHangsUp) {
+    std::string current_path = path_;
+    EspNowTransmitterConfiguration config;
+    EspNowTransmitter transmitter(config, nullptr, nullptr, [&](const std::string &) {
+        return EspNowTransmitter::open_dongle(current_path);
+    });
+    ASSERT_TRUE(transmitter.initialize());
+    transmitter.enable();
+    transmitter.send({0.5, 0.0, 0.0});
+    const uint64_t sent_before = transmitter.link_report().commands_sent;
+
+    close(master_);
+    close(slave_);
+    SetUp();
+    current_path = path_;
+    transmitter.send({0.5, 0.0, 0.0});
+    EXPECT_FALSE(transmitter.get_status().connected);
+    ASSERT_TRUE(update_until_connected(transmitter));
+    transmitter.send({0.5, 0.0, 0.0});
+    EXPECT_EQ(transmitter.link_report().commands_sent, sent_before + 1);
 }
 
 bool logged_silent_reconnect() {

@@ -73,6 +73,7 @@ void SerialPort::close() {
         ::close(fd_);
         fd_ = -1;
     }
+    broken_ = false;
 }
 
 bool SerialPort::write(const std::string& data) {
@@ -80,16 +81,14 @@ bool SerialPort::write(const std::string& data) {
 }
 
 bool SerialPort::write(const uint8_t* data, size_t length) {
-    if (fd_ < 0 || length == 0) return false;
+    if (!is_open() || length == 0) return false;
     ssize_t written = ::write(fd_, data, length);
-    if (written < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
-        close();
-    }
+    if (written < 0 && errno != EAGAIN && errno != EWOULDBLOCK) broken_ = true;
     return written == static_cast<ssize_t>(length);
 }
 
 std::vector<uint8_t> SerialPort::read_available() {
-    if (fd_ < 0) return {};
+    if (!is_open()) return {};
 
     std::vector<uint8_t> result;
     uint8_t buf[256];
@@ -98,7 +97,7 @@ std::vector<uint8_t> SerialPort::read_available() {
         result.insert(result.end(), buf, buf + n);
     }
     if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
-        close();
+        broken_ = true;
         return {};
     }
     return result;

@@ -17,7 +17,7 @@ class SerialPort {
 
     bool open(const std::string& path, int baud_rate = 115200);
     void close();
-    bool is_open() const { return fd_ >= 0; }
+    bool is_open() const { return fd_ >= 0 && !broken_; }
 
     bool write(const std::string& data);
     bool write(const uint8_t* data, size_t length);
@@ -26,6 +26,7 @@ class SerialPort {
 
    private:
     int fd_ = -1;
+    bool broken_ = false;
 };
 
 std::optional<std::string> find_opentx_stm32_cdc_device();

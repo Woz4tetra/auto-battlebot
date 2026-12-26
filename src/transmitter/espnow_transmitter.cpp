@@ -31,7 +31,8 @@ uint32_t espnow_monotonic_us() {
 
 EspNowTransmitter::EspNowTransmitter(const EspNowTransmitterConfiguration &config,
                                      std::shared_ptr<VizSink> sink,
-                                     std::shared_ptr<McapRecorder> mcap_recorder)
+                                     std::shared_ptr<McapRecorder> mcap_recorder,
+                                     PortOpener open_port)
     : config_(config),
       logger_(DiagnosticsLogger::get_logger("espnow_transmitter")),
       processor_(make_drive_processor(config.drive_processor,
@@ -43,13 +44,25 @@ EspNowTransmitter::EspNowTransmitter(const EspNowTransmitterConfiguration &confi
                                       },
                                       logger_)),
       telemetry_channel_(kTopic, "protobuf", proto_schema<msg::RobotTelemetry>(), false,
-                         std::move(sink), std::move(mcap_recorder)) {
+                         std::move(sink), std::move(mcap_recorder)),
+      dongle_([open_port = std::move(open_port), path = config.dongle_serial_path] {
+          return open_port(path);
+      }) {
     if (config_.max_motor_rpm_per_s && config_.max_motor_rpm > 0.0) {
         max_normalized_linear_rate_per_s_ = *config_.max_motor_rpm_per_s / config_.max_motor_rpm;
     }
 }
 
-bool EspNowTransmitter::initialize() { return reconnect_if_needed(); }
+std::shared_ptr<SerialPort> EspNowTransmitter::open_dongle(const std::string &path) {
+    auto port = std::make_shared<SerialPort>();
+    port->open(path);
+    return port;
+}
+
+bool EspNowTransmitter::initialize() {
+    schedule_next_reconnect();
+    return finish_opening(dongle_.open_and_wait());
+}
 
 CommandFeedback EspNowTransmitter::update() {
     reconnect_if_needed();
@@ -335,26 +348,34 @@ void EspNowTransmitter::log_health() {
     retired_dongle_frames_since_health_log_ = 0;
 }
 
-bool EspNowTransmitter::reconnect_if_needed() {
-    const auto now = std::chrono::steady_clock::now();
+void EspNowTransmitter::reconnect_if_needed() {
+    if (dongle_.reopening()) {
+        if (const auto opened = dongle_.take_reopen_result()) finish_opening(*opened);
+        return;
+    }
 
+    const auto now = std::chrono::steady_clock::now();
+    if (now < next_reconnect_attempt_) return;
     if (dongle_.is_open()) {
-        if (now - last_dongle_frame_time_ < kDongleSilence) return true;
-        if (now < next_reconnect_attempt_) return true;
+        if (now - last_dongle_frame_time_ < kDongleSilence) return;
         const auto silent_ms =
             std::chrono::duration_cast<std::chrono::milliseconds>(now - last_dongle_frame_time_)
                 .count();
         logger_->warning("dongle_silent_reconnecting",
                          {{"silent_ms", static_cast<int>(silent_ms)}});
-        dongle_.close();
     }
+    schedule_next_reconnect();
+    dongle_.start_reopening();
+}
 
-    if (now < next_reconnect_attempt_) return false;
-    next_reconnect_attempt_ =
-        now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-                  std::chrono::duration<double>(config_.reconnect_interval_s));
+void EspNowTransmitter::schedule_next_reconnect() {
+    next_reconnect_attempt_ = std::chrono::steady_clock::now() +
+                              std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                                  std::chrono::duration<double>(config_.reconnect_interval_s));
+}
 
-    if (!dongle_.open(config_.dongle_serial_path)) {
+bool EspNowTransmitter::finish_opening(bool opened) {
+    if (!opened) {
         logger_->debug("dongle_not_found", {{"path", config_.dongle_serial_path}});
         return false;
     }
@@ -362,11 +383,11 @@ bool EspNowTransmitter::reconnect_if_needed() {
                        sizeof(espnow_protocol::SERIAL_PARSER_FLUSH))) {
         logger_->warning("dongle_flush_failed", {{"path", config_.dongle_serial_path}});
         dongle_.close();
-        next_reconnect_attempt_ = now;
+        next_reconnect_attempt_ = std::chrono::steady_clock::now();
         return false;
     }
     logger_->info("dongle_opened", {{"path", config_.dongle_serial_path}});
-    last_dongle_frame_time_ = now;
+    last_dongle_frame_time_ = std::chrono::steady_clock::now();
     parser_ = espnow_protocol::SerialFrameParser();
     link_stats_.reset();
     link_stats_at_last_log_.reset();
