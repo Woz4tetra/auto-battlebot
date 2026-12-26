@@ -162,6 +162,12 @@ def test_app_unit_waits_for_the_zed_camera_units_without_requiring_them():
     assert not unit_values(unit, "Requires")
 
 
+def test_app_unit_starts_after_the_wall_clock_is_restored():
+    unit = (SERVICE_DIR / "auto-battlebot.service").read_text()
+    assert "wall-clock.service" in unit_values(unit, "After")
+    assert "wall-clock.service" in unit_values(unit, "Wants")
+
+
 def test_installer_copies_reloads_and_enables_each_unit(tmp_path):
     result, capture, lines = run_installer(tmp_path, desktop=True)
     assert result.returncode == 0, result.stderr
@@ -169,10 +175,11 @@ def test_installer_copies_reloads_and_enables_each_unit(tmp_path):
         "auto-battlebot.service",
         "dashboard-kiosk.service",
         "viz-relay.service",
+        "wall-clock.service",
     ]
-    for name in ("viz-relay", "auto-battlebot", "dashboard-kiosk"):
+    for name in ("wall-clock", "viz-relay", "auto-battlebot", "dashboard-kiosk"):
         assert f"sudo systemctl enable {name}" in lines
-    assert lines.count("sudo systemctl daemon-reload") == 3
+    assert lines.count("sudo systemctl daemon-reload") == 4
 
 
 def test_headless_box_installs_the_kiosk_unit_without_enabling_it(tmp_path):
