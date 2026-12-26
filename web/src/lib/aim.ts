@@ -1,30 +1,35 @@
-import type { SetManualTargetCommand } from "../generated/protocol";
+import {
+  SetManualTargetSchema,
+  type SetManualTarget,
+} from "../generated/msg/auto_battlebot/msg/command/command_pb";
 import { status } from "./status.svelte";
 
 const DRAG_SEND_INTERVAL_MS = 100;
 
+export type AimPoint = SetManualTarget["point"];
+
 export interface AimParams {
   enabled: boolean;
-  point: (e: PointerEvent) => SetManualTargetCommand | null;
+  point: (e: PointerEvent) => AimPoint | null;
 }
 
 export function aimDrag(node: HTMLElement | SVGElement, params: AimParams) {
   let current = params;
   let dragging = false;
   let lastSent = 0;
-  let pending: SetManualTargetCommand | null = null;
+  let pending: AimPoint | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
 
-  const send = (target: SetManualTargetCommand) => {
+  const send = (target: AimPoint) => {
     lastSent = Date.now();
-    void status.command("/command/set_manual_target", target);
+    void status.command(SetManualTargetSchema, { point: target });
   };
   const flush = () => {
     timer = null;
     if (pending) send(pending);
     pending = null;
   };
-  const throttled = (target: SetManualTargetCommand) => {
+  const throttled = (target: AimPoint) => {
     const wait = DRAG_SEND_INTERVAL_MS - (Date.now() - lastSent);
     if (wait <= 0 && !timer) {
       send(target);

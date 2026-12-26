@@ -14,9 +14,9 @@
 
     const transmitter = !sys
       ? NONE
-      : sys.transmitter_receiving
+      : sys.transmitterReceiving
         ? "RECEIVING"
-        : sys.transmitter_connected
+        : sys.transmitterConnected
           ? "CONNECTED"
           : "DISCONNECTED";
 
@@ -31,31 +31,30 @@
 
     const rec = !sys
       ? NONE
-      : [sys.camera_recording && "VIDEO", sys.mcap_recording && "MCAP"]
-          .filter(Boolean)
-          .join(" + ") || "OFF";
+      : [sys.cameraRecording && "VIDEO", sys.mcapRecording && "MCAP"].filter(Boolean).join(" + ") ||
+        "OFF";
 
     // Time since the radio's autonomy switch went on; OFF while it is off, NONE without one.
     const radioAutonomy = !sys
       ? NONE
-      : sys.autonomy_switch_on === undefined
+      : sys.autonomySwitchOn === undefined
         ? "NONE"
-        : sys.autonomy_switch_on
-          ? formatDuration(sys.autonomy_on_s)
+        : sys.autonomySwitchOn
+          ? formatDuration(sys.autonomyOnS)
           : "OFF";
 
     const left = [
-      { label: "App uptime", value: sys ? formatDuration(sys.uptime_s) : NONE },
-      { label: "Camera", value: sys ? (sys.camera_ok ? "OK" : "FAULT") : NONE },
+      { label: "App uptime", value: sys ? formatDuration(sys.uptimeS) : NONE },
+      { label: "Camera", value: sys ? (sys.cameraOk ? "OK" : "FAULT") : NONE },
       { label: "Transmitter", value: transmitter },
       { label: "Field", value: sys ? (sys.initialized ? "READY" : "NOT READY") : NONE },
       {
         label: "Our robot",
-        value: tracks ? (tracks.our_robot_seen ? "TRACKED" : "LOST") : NONE,
+        value: tracks ? (tracks.ourRobotSeen ? "TRACKED" : "LOST") : NONE,
       },
       {
         label: "Opponents seen",
-        value: tracks && sys ? `${tracks.opponents_seen} / ${sys.selected_opponent_count}` : NONE,
+        value: tracks && sys ? `${tracks.opponentsSeen} / ${sys.selectedOpponentCount}` : NONE,
       },
     ];
     const right = [
@@ -63,17 +62,15 @@
       {
         label: "Loop rate",
         value: sys
-          ? `${sys.loop_rate_hz.toFixed(1)}${app ? ` / ${app.max_loop_rate_hz.toFixed(0)}` : ""} Hz`
+          ? `${sys.loopRateHz.toFixed(1)}${app ? ` / ${app.maxLoopRateHz.toFixed(0)}` : ""} Hz`
           : NONE,
       },
       {
         label: "Jetson temp",
         value:
-          sys?.jetson_temperature_c !== undefined
-            ? `${Math.round(sys.jetson_temperature_c)} °C`
-            : NONE,
+          sys?.jetsonTemperatureC !== undefined ? `${Math.round(sys.jetsonTemperatureC)} °C` : NONE,
       },
-      { label: "Compute mode", value: sys?.compute_mode || NONE },
+      { label: "Compute mode", value: sys?.computeMode || NONE },
       { label: "Target range", value: range },
       { label: "Recording", value: rec },
     ];

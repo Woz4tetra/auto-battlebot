@@ -1,0 +1,79 @@
+syntax = "proto3";
+
+package auto_battlebot.msg.command;
+
+import "auto_battlebot/msg/camera.proto";
+import "auto_battlebot/msg/common.proto";
+import "auto_battlebot/msg/topic.proto";
+
+message ReinitField {
+  option (auto_battlebot.msg.command_topic) = {name: "/command/reinit_field"};
+}
+
+message SetOpponentCount {
+  option (auto_battlebot.msg.command_topic) = {name: "/command/set_opponent_count"};
+  int32 count = 1; // senders always set it
+}
+
+message SetAutonomy {
+  option (auto_battlebot.msg.command_topic) = {name: "/command/set_autonomy"};
+  bool enabled = 1;
+}
+
+message SetBehaviorMode {
+  option (auto_battlebot.msg.command_topic) = {name: "/command/set_behavior_mode"};
+  BehaviorMode mode = 1;
+}
+
+// On hands targeting back to the target selector. Off holds the target at the field center
+// until a SetManualTarget moves it.
+message SetAutoTracking {
+  option (auto_battlebot.msg.command_topic) = {name: "/command/set_auto_tracking"};
+  bool enabled = 1; // senders always set it
+}
+
+// Moves the held target while auto tracking is off; refused while it is on. Exactly one
+// point is set.
+message SetManualTarget {
+  option (auto_battlebot.msg.command_topic) = {name: "/command/set_manual_target"};
+  oneof point {
+    FieldPoint field = 1; // a tap on the top-down view
+    ImagePoint image = 2; // a tap on the camera view, projected onto the floor
+  }
+}
+
+// Turns camera (SVO or H.264) and MCAP recording on or off together.
+message SetRecording {
+  option (auto_battlebot.msg.command_topic) = {name: "/command/set_recording"};
+  bool enabled = 1;
+}
+
+// Picks the profile for the next launch.
+message SelectProfile {
+  option (auto_battlebot.msg.command_topic) = {name: "/command/select_profile"};
+  string name = 1;
+}
+
+message SystemAction {
+  option (auto_battlebot.msg.command_topic) = {name: "/command/system_action"};
+  auto_battlebot.msg.SystemAction action = 1; // UNSPECIFIED is rejected
+}
+
+// Opens or closes the dashboard ports on the Wi-Fi interface.
+message SetWifiAccess {
+  option (auto_battlebot.msg.command_topic) = {name: "/command/set_wifi_access"};
+  bool enabled = 1;
+}
+
+// Changes the camera's live controls. The saved profile is untouched until a SAVE.
+message SetCameraSettings {
+  option (auto_battlebot.msg.command_topic) = {name: "/command/set_camera_settings"};
+  auto_battlebot.msg.CameraSettings settings = 1;
+}
+
+// APPLY a saved profile or DEFAULT, SAVE the live values under name, or DELETE name.
+message CameraProfile {
+  option (auto_battlebot.msg.command_topic) = {name: "/command/camera_profile"};
+  auto_battlebot.msg.CameraProfileAction action = 1; // UNSPECIFIED is rejected
+  string name = 2;
+}

@@ -186,14 +186,27 @@ TEST(AprilTagKeypointModelTest, DetectsRenderedTagAndRecoversPose) {
     AprilTagKeypointModel model(model_config(), nullptr, nullptr);
     const ModelResultStamped result = model.update(make_image(frame, 1788011445.25), camera_info());
 
-    const std::string &json = model.last_tags_json();
-    EXPECT_NE(json.find("\"id\":76"), std::string::npos) << json;
-    EXPECT_NE(json.find("\"roi\":null"), std::string::npos);
-    EXPECT_NE(json.find("\"decision_margin\":null"), std::string::npos);
-    EXPECT_NE(json.find("\"frame_id\":\"camera\""), std::string::npos);
-    EXPECT_NE(json.find("\"tag_size_m\":0.064"), std::string::npos);
+    const msg::AprilTagRobotTags &tags = model.last_tags();
+    ASSERT_EQ(tags.detections_size(), 1) << tags.ShortDebugString();
+    const msg::TagDetection &tag = tags.detections(0);
+    EXPECT_EQ(tag.id(), 76);
+    EXPECT_FALSE(tag.has_decision_margin());
+    EXPECT_FALSE(tags.has_roi());
+    EXPECT_EQ(tags.frame_id(), "camera");
+    EXPECT_DOUBLE_EQ(tags.tag_size_m(), 0.064);
+    EXPECT_EQ(tags.camera().width(), kWidth);
+    EXPECT_EQ(tags.camera().height(), kHeight);
 
     const auto truth_corners = tag_corners_aruco_order(camera_tag);
+    ASSERT_EQ(tag.corners_size(), 4);
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_NEAR(tag.corners(i).u(), truth_corners[static_cast<size_t>(i)].x, 1.5);
+        EXPECT_NEAR(tag.corners(i).v(), truth_corners[static_cast<size_t>(i)].y, 1.5);
+    }
+    ASSERT_EQ(tag.solutions_size(), 2);
+    EXPECT_EQ(tag.solutions(0).rvec_size(), 3);
+    EXPECT_EQ(tag.solutions(0).tvec_size(), 3);
+    EXPECT_LE(tag.solutions(0).reprojection_error_px(), tag.solutions(1).reprojection_error_px());
     const auto solutions =
         solve_tag_pose(truth_corners, kTagSize, intrinsics(), cv::Mat::zeros(1, 5, CV_64F));
     ASSERT_EQ(solutions.size(), 2u);
@@ -230,7 +243,7 @@ TEST(AprilTagKeypointModelTest, SecondFrameSearchesAroundThePreviousDetection) {
     ASSERT_TRUE(model.search_roi().has_value());
     const ModelResultStamped second = model.update(make_image(frame, 1788011445.27), camera_info());
     EXPECT_EQ(second.keypoints.size(), 2u);
-    EXPECT_EQ(model.last_tags_json().find("\"roi\":null"), std::string::npos);
+    EXPECT_TRUE(model.last_tags().has_roi());
 }
 
 TEST(AprilTagKeypointModelTest, EmptyFrameIsRecordedAndClearsTheRoi) {
@@ -239,8 +252,8 @@ TEST(AprilTagKeypointModelTest, EmptyFrameIsRecordedAndClearsTheRoi) {
     const ModelResultStamped result = model.update(make_image(blank, 10.0), camera_info());
     EXPECT_TRUE(result.keypoints.empty());
     EXPECT_FALSE(model.search_roi().has_value());
-    EXPECT_NE(model.last_tags_json().find("\"detections\":[]"), std::string::npos);
-    EXPECT_NE(model.last_tags_json().find("\"image_stamp_ns\":10000000000"), std::string::npos);
+    EXPECT_EQ(model.last_tags().detections_size(), 0);
+    EXPECT_EQ(model.last_tags().image_stamp_ns(), 10000000000u);
 }
 
 TEST(AprilTagKeypointModelTest, BottomTagMeansUpsideDown) {

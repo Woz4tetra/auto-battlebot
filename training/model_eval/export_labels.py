@@ -13,14 +13,15 @@ import numpy as np
 import yaml
 from tqdm import tqdm
 
+from auto_battlebot.msg.recording_pb2 import Detections
 from auto_battlebot.recording.mcap_io import (
     BLOB_DETECTIONS_TOPIC,
     CAMERA_IMAGE_TOPIC,
     KEYPOINT_DETECTIONS_TOPIC,
-    Detections,
     decode_compressed_image,
     decode_detections,
     decode_image_stamp_ns,
+    detections_stamp_ns,
     iter_messages,
     match_stamps,
 )
@@ -61,7 +62,7 @@ def load_recording(
         key = topic_lookup.get(topic)
         if key is not None:
             dets = decode_detections(data)
-            detections[key][StampNs(dets.stamp_ns)] = dets
+            detections[key][StampNs(detections_stamp_ns(dets))] = dets
         elif topic == CAMERA_IMAGE_TOPIC:
             images[StampNs(decode_image_stamp_ns(data))] = data
     return detections, images
@@ -71,7 +72,7 @@ def class_names(detections: dict[int, Detections]) -> list[str]:
     """Class-id -> name list from the labels observed in the recording."""
     id_to_label: dict[int, str] = {}
     for dets in detections.values():
-        for det in dets.detections:
+        for det in dets.dets:
             id_to_label.setdefault(det.class_id, det.label)
     if not id_to_label:
         return []
@@ -82,15 +83,15 @@ def class_names(detections: dict[int, Detections]) -> list[str]:
 def yolo_rows(dets: Detections) -> list[str]:
     """Convert one frame's detections to normalized YOLO rows (pose rows when keypoints exist)."""
     rows = []
-    for det in dets.detections:
-        cx = (det.x1 + det.x2) / 2.0 / dets.image_width
-        cy = (det.y1 + det.y2) / 2.0 / dets.image_height
-        w = (det.x2 - det.x1) / dets.image_width
-        h = (det.y2 - det.y1) / dets.image_height
+    for det in dets.dets:
+        cx = (det.x1 + det.x2) / 2.0 / dets.w
+        cy = (det.y1 + det.y2) / 2.0 / dets.h
+        w = (det.x2 - det.x1) / dets.w
+        h = (det.y2 - det.y1) / dets.h
         row = f"{det.class_id} {cx:.6f} {cy:.6f} {w:.6f} {h:.6f}"
-        for kp in det.keypoints:
-            kx = kp.x / dets.image_width
-            ky = kp.y / dets.image_height
+        for kp in det.kps:
+            kx = kp.x / dets.w
+            ky = kp.y / dets.h
             row += f" {kx:.6f} {ky:.6f} 2"
         rows.append(row)
     return rows
@@ -198,9 +199,7 @@ def export_recording(mcap_path: Path, output_dir: Path, topic_keys: list[str]) -
     for det_stamp, image_stamp in tqdm(
         needed.items(), desc="  writing images", unit="frame", leave=False
     ):
-        width = next(
-            detections[k][det_stamp].image_width for k in present if det_stamp in matches[k]
-        )
+        width = next(detections[k][det_stamp].w for k in present if det_stamp in matches[k])
         write_image(images[image_stamp], width, images_dir / f"{det_stamp:019d}.png")
 
     datasets = []

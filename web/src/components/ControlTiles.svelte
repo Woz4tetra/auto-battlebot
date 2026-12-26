@@ -1,6 +1,15 @@
 <script lang="ts">
   // Control rows 01 to 08: autonomy, opponent count, recording, field, camera, behavior mode, auto
   // tracking, sticks.
+  import {
+    ReinitFieldSchema,
+    SetAutoTrackingSchema,
+    SetAutonomySchema,
+    SetBehaviorModeSchema,
+    SetOpponentCountSchema,
+    SetRecordingSchema,
+  } from "../generated/msg/auto_battlebot/msg/command/command_pb";
+  import { BehaviorMode } from "../generated/msg/auto_battlebot/msg/common_pb";
   import { status } from "../lib/status.svelte";
   import { formatDuration } from "../lib/time";
   import CameraTile from "./CameraTile.svelte";
@@ -28,23 +37,23 @@
   // above is the app's own enable; both have to be on for the robot to drive itself.
   const radioSwitch = $derived.by(() => {
     if (!live || !sys) return { text: "RADIO SWITCH --", on: false };
-    if (sys.autonomy_switch_on === undefined) return { text: "NO RADIO SWITCH", on: false };
-    return sys.autonomy_switch_on
-      ? { text: `RADIO SWITCH ON · ${formatDuration(sys.autonomy_on_s)}`, on: true }
+    if (sys.autonomySwitchOn === undefined) return { text: "NO RADIO SWITCH", on: false };
+    return sys.autonomySwitchOn
+      ? { text: `RADIO SWITCH ON · ${formatDuration(sys.autonomyOnS)}`, on: true }
       : { text: "RADIO SWITCH OFF", on: false };
   });
 
   const MODES = [
-    ["attack", "ATTACK"],
-    ["run_away", "RUN AWAY"],
+    [BehaviorMode.ATTACK, "ATTACK"],
+    [BehaviorMode.RUN_AWAY, "RUN AWAY"],
   ] as const;
 
   // What picks the target. Off, the target is held where the last tap on a view put it.
   const tracking = $derived.by(() => {
     if (!live || !sys) return { text: "--", on: false };
-    if (sys.auto_tracking) {
+    if (sys.autoTracking) {
       return {
-        text: sys.behavior_mode === "run_away" ? "SAFEST POINT" : "NEAREST OPPONENT",
+        text: sys.behaviorMode === BehaviorMode.RUN_AWAY ? "SAFEST POINT" : "NEAREST OPPONENT",
         on: true,
       };
     }
@@ -67,17 +76,16 @@
     <span class="rownum">01</span>
     <span class="body">
       <span class="label">AUTONOMY</span>
-      <span class="state">{sys ? (sys.autonomy_enabled ? "ON" : "OFF") : "--"}</span>
+      <span class="state">{sys ? (sys.autonomyEnabled ? "ON" : "OFF") : "--"}</span>
       <span class="sub mono" class:on={radioSwitch.on}>
         <span class="subdot"></span>{radioSwitch.text}
       </span>
     </span>
     <Toggle
       label="Autonomy"
-      on={sys?.autonomy_enabled ?? false}
+      on={sys?.autonomyEnabled ?? false}
       disabled={!live || busy !== null}
-      onchange={(enabled) =>
-        run("autonomy", () => status.command("/command/set_autonomy", { enabled }))}
+      onchange={(enabled) => run("autonomy", () => status.command(SetAutonomySchema, { enabled }))}
     />
   </div>
 
@@ -85,16 +93,15 @@
     <span class="rownum">02</span>
     <span class="body">
       <span class="label">OPPONENTS</span>
-      <span class="state">{sys?.selected_opponent_count ?? "--"}</span>
+      <span class="state">{sys?.selectedOpponentCount ?? "--"}</span>
     </span>
     <div class="seg" role="group" aria-label="Opponent count">
       {#each [1, 2, 3] as count (count)}
         <button
           class="opp"
-          aria-pressed={sys?.selected_opponent_count === count}
+          aria-pressed={sys?.selectedOpponentCount === count}
           disabled={!live || busy !== null}
-          onclick={() =>
-            run("opponents", () => status.command("/command/set_opponent_count", { count }))}
+          onclick={() => run("opponents", () => status.command(SetOpponentCountSchema, { count }))}
           >{count}</button
         >
       {/each}
@@ -115,7 +122,7 @@
       on={status.recording}
       disabled={!live || busy !== null}
       onchange={(enabled) =>
-        run("recording", () => status.command("/command/set_recording", { enabled }))}
+        run("recording", () => status.command(SetRecordingSchema, { enabled }))}
     />
   </div>
 
@@ -128,8 +135,7 @@
     <button
       class="btn"
       disabled={!live || busy !== null}
-      onclick={() => run("field", () => status.command("/command/reinit_field", {}))}
-      >RE-INIT</button
+      onclick={() => run("field", () => status.command(ReinitFieldSchema, {}))}>RE-INIT</button
     >
   </div>
 
@@ -142,10 +148,10 @@
       <div class="seg wide" role="group" aria-label="Behavior mode">
         {#each MODES as [mode, text] (mode)}
           <button
-            aria-pressed={sys?.behavior_mode === mode}
+            aria-pressed={sys?.behaviorMode === mode}
             disabled={!live || busy !== null}
             onclick={() =>
-              run("behavior_mode", () => status.command("/command/set_behavior_mode", { mode }))}
+              run("behaviorMode", () => status.command(SetBehaviorModeSchema, { mode }))}
             >{text}</button
           >
         {/each}
@@ -157,17 +163,17 @@
     <span class="rownum">07</span>
     <span class="body">
       <span class="label">AUTO TRACKING</span>
-      <span class="state">{sys ? (sys.auto_tracking ? "ON" : "OFF") : "--"}</span>
+      <span class="state">{sys ? (sys.autoTracking ? "ON" : "OFF") : "--"}</span>
       <span class="sub mono" class:on={tracking.on} class:manual={live && !tracking.on}>
         <span class="subdot"></span>{tracking.text}
       </span>
     </span>
     <Toggle
       label="Auto tracking"
-      on={sys?.auto_tracking ?? true}
+      on={sys?.autoTracking ?? true}
       disabled={!live || busy !== null}
       onchange={(enabled) =>
-        run("auto_tracking", () => status.command("/command/set_auto_tracking", { enabled }))}
+        run("autoTracking", () => status.command(SetAutoTrackingSchema, { enabled }))}
     />
   </div>
 

@@ -99,7 +99,7 @@ class RunnerFieldInitTest : public ::testing::Test {
 
 TEST_F(RunnerFieldInitTest, PacedTicksStayUnderBudgetWhileInitRetries) {
     auto runner = make_runner(60.0);
-    commands_->post(remote::ReinitFieldCommand{});
+    commands_->post(msg::command::ReinitField{});
 
     Clock::duration worst{};
     const auto absent_until = Clock::now() + kBoardAbsentFor;
@@ -109,45 +109,45 @@ TEST_F(RunnerFieldInitTest, PacedTicksStayUnderBudgetWhileInitRetries) {
     }
     EXPECT_LT(worst, kTickBudget);
     EXPECT_GE(field_filter_->attempts.load(), 2);
-    EXPECT_FALSE(runner->system_status().initialized);
+    EXPECT_FALSE(runner->system_status().initialized());
 
     field_filter_->board_visible = true;
     const auto visible_at = Clock::now();
-    while (!runner->system_status().initialized && Clock::now() - visible_at < kLockDeadline) {
+    while (!runner->system_status().initialized() && Clock::now() - visible_at < kLockDeadline) {
         worst = std::max(worst, timed_tick(*runner));
         std::this_thread::sleep_for(kTickPeriod);
     }
-    EXPECT_TRUE(runner->system_status().initialized);
+    EXPECT_TRUE(runner->system_status().initialized());
     EXPECT_LT(worst, kTickBudget);
 }
 
 TEST_F(RunnerFieldInitTest, ReinitDropsTheAttemptAlreadyInFlight) {
     field_filter_->board_visible = true;
     auto runner = make_runner(60.0);
-    commands_->post(remote::ReinitFieldCommand{});
+    commands_->post(msg::command::ReinitField{});
     timed_tick(*runner);
-    commands_->post(remote::ReinitFieldCommand{});
+    commands_->post(msg::command::ReinitField{});
     timed_tick(*runner);
 
     while (field_filter_->attempts.load() < 1) std::this_thread::sleep_for(kTickPeriod);
     timed_tick(*runner);
-    EXPECT_FALSE(runner->system_status().initialized);
+    EXPECT_FALSE(runner->system_status().initialized());
 
     const auto start = Clock::now();
-    while (!runner->system_status().initialized && Clock::now() - start < kLockDeadline) {
+    while (!runner->system_status().initialized() && Clock::now() - start < kLockDeadline) {
         timed_tick(*runner);
         std::this_thread::sleep_for(kTickPeriod);
     }
-    EXPECT_TRUE(runner->system_status().initialized);
+    EXPECT_TRUE(runner->system_status().initialized());
     EXPECT_EQ(field_filter_->attempts.load(), 2);
 }
 
 TEST_F(RunnerFieldInitTest, UnpacedRunnerLocksInTheTickThatAttempts) {
     field_filter_->board_visible = true;
     auto runner = make_runner(0.0);
-    commands_->post(remote::ReinitFieldCommand{});
+    commands_->post(msg::command::ReinitField{});
     EXPECT_TRUE(runner->tick());
-    EXPECT_TRUE(runner->system_status().initialized);
+    EXPECT_TRUE(runner->system_status().initialized());
     EXPECT_EQ(field_filter_->attempts.load(), 1);
 }
 

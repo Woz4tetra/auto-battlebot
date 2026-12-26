@@ -43,6 +43,7 @@ struct SubscriberCountFrame {
 
 struct ClientMessageFrame {
     std::string topic;
+    std::string encoding;
     std::span<const std::byte> payload;
 };
 
@@ -127,11 +128,13 @@ inline std::vector<std::byte> encode_subscriber_count(uint32_t channel_id, uint3
 }
 
 inline std::vector<std::byte> encode_client_message(const std::string& topic,
+                                                    const std::string& encoding,
                                                     const std::byte* payload, size_t payload_len) {
     std::vector<std::byte> out;
-    out.reserve(kFrameHeaderBytes + 1 + 4 + topic.size() + payload_len);
+    out.reserve(kFrameHeaderBytes + 1 + 4 + topic.size() + 4 + encoding.size() + payload_len);
     detail::begin_frame(out, FrameKind::CLIENT_MESSAGE);
     detail::put_bytes(out, topic.data(), topic.size());
+    detail::put_bytes(out, encoding.data(), encoding.size());
     out.insert(out.end(), payload, payload + payload_len);
     detail::finish_with_length_prefix(out);
     return out;
@@ -173,6 +176,7 @@ inline bool decode_subscriber_count(const std::byte* body, size_t len, Subscribe
 inline bool decode_client_message(const std::byte* body, size_t len, ClientMessageFrame& out) {
     size_t off = 1;
     if (!detail::get_string(body, len, off, out.topic)) return false;
+    if (!detail::get_string(body, len, off, out.encoding)) return false;
     out.payload = std::span<const std::byte>(body + off, len - off);
     return true;
 }

@@ -27,7 +27,7 @@ from auto_battlebot.paths import REPO_ROOT
 from auto_battlebot.recording import mcap_write
 from auto_battlebot.recording.foxglove_ws import FoxgloveSubscriber
 from auto_battlebot.recording.mcap_io import decode_json
-from auto_battlebot.recording.sysid_io import parse_robot_tags
+from auto_battlebot.recording.sysid_io import robot_tags_frame
 
 HEADING_QUANTIZATION_TOL = 0.05
 THROTTLE_LEVELS = (0.0, -30.0, 40.0, 3.0)
@@ -78,13 +78,20 @@ def test_mirror_reproduces_recorded_pid_output(profile: SysidProfile) -> None:
 
 
 def test_telemetry_columns_follow_the_schema(tmp_path: Path) -> None:
-    schema = json.loads(mcap_write.ESPNOW_TELEMETRY_JSON_SCHEMA)["properties"]
-    assert [name for name, _ in telemetry.TELEMETRY_COLUMNS] == list(schema)
+    recorded = {name for name, _ in telemetry.TELEMETRY_COLUMNS}
+    assert {"host_receive_ns", "round_trip_us", "a_percent", "imu_calib_sys", "espnow_seq"} <= (
+        recorded
+    )
     path = tmp_path / "t.mcap"
     rows = [{"host_receive_ns": 10_000 + i, "timestamp_ms": i, "a_percent": None} for i in range(3)]
     with mcap_write.McapWriter(path) as writer:
         for row in rows:
-            writer.log_json(telemetry.ESPNOW_TELEMETRY_TOPIC, row, row["host_receive_ns"])
+            writer.log_json(
+                telemetry.ESPNOW_TELEMETRY_TOPIC,
+                row,
+                row["host_receive_ns"],
+                schema=("auto_battlebot.EspNowTelemetry", "{}"),
+            )
     df = telemetry.load_telemetry(path)
     assert len(df) == 3
     assert df["a_percent"].isna().all()
@@ -137,7 +144,7 @@ def _feed(session: CoverageSession, sim: synthetic.Session) -> None:
         if kind == 0:
             session.feed_telemetry(payload, log)
         else:
-            session.feed_tags(parse_robot_tags(payload, log))
+            session.feed_tags(robot_tags_frame(payload, log))
         if log - last > 100_000_000:
             session.advance()
             last = log

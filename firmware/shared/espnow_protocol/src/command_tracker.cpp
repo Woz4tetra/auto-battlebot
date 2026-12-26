@@ -2,7 +2,7 @@
 
 namespace espnow_protocol {
 
-CommandTracker::Result CommandTracker::on_command(const CommandPayload &command, uint32_t now_ms) {
+CommandTracker::Result CommandTracker::on_command(const DriveCommand &command, uint32_t now_ms) {
     const uint32_t silence_ms = now_ms - last_rx_ms_;
     Result result;
     if (!has_command_ || command.seq > latest_.seq) {

@@ -47,8 +47,8 @@ struct RunnerRemote {
     std::shared_ptr<remote::StatusBus> status;
     std::shared_ptr<HostServices> host;
     std::shared_ptr<CameraProfileStore> camera_profiles;
-    remote::AppInfoMessage app_info;
-    remote::ResolvedConfigMessage resolved_config;
+    msg::status::App app_info;
+    msg::status::ResolvedConfig resolved_config;
 };
 
 class Runner : public Quittable {
@@ -72,8 +72,8 @@ class Runner : public Quittable {
     void initialize();
     int run();
     bool tick();
-    const remote::SystemStatusMessage &system_status() const { return last_status_; }
-    remote::CameraSettingsMessage camera_settings_status() const;
+    const msg::status::System &system_status() const { return last_status_; }
+    msg::status::CameraSettings camera_settings_status() const;
 
     ~Runner() override;
     void quit_from_signal_handler() override;
@@ -86,12 +86,12 @@ class Runner : public Quittable {
     void set_autonomy(bool enabled);
     void set_behavior_mode(BehaviorMode mode);
     void set_auto_tracking(bool enabled);
-    std::string set_manual_target(const remote::SetManualTargetCommand &command, bool &accepted);
+    std::string set_manual_target(const msg::command::SetManualTarget &command, bool &accepted);
     void set_recording(bool enabled) const;
     void apply_recording(bool enabled) const;
     std::string select_profile(const std::string &name);
     void run_system_action(SystemAction action);
-    std::string set_camera_settings(const CameraSettings &settings, bool &accepted);
+    std::string set_camera_settings(const msg::CameraSettings &message, bool &accepted);
     std::string run_camera_profile(CameraProfileAction action, const std::string &name,
                                    bool &accepted);
     void publish_camera_settings(bool now);
@@ -137,9 +137,9 @@ class Runner : public Quittable {
 
     void publish_system_status(bool camera_ok, double loop_rate_hz);
     void publish_status_while_camera_opens();
-    remote::SystemStatusMessage status_without_camera(bool camera_ok, double loop_rate_hz);
-    void send_system_status(const remote::SystemStatusMessage &message);
-    remote::SystemStatusMessage last_status_;
+    msg::status::System status_without_camera(bool camera_ok, double loop_rate_hz);
+    void send_system_status(const msg::status::System &message);
+    msg::status::System last_status_;
     void publish_tracks(const RobotDescriptionsStamped &robots, const FieldDescription &field,
                         const CameraInfo &camera_info, const TargetSelection &target,
                         bool manual_target) const;

@@ -5,6 +5,8 @@
 #include <esp_wifi.h>
 #include <espnow_protocol.h>
 #include <hal/usb_serial_jtag_ll.h>
+#include <link.pb.h>
+#include <link_codec.h>
 #include <send_gate.h>
 
 using namespace espnow_protocol;
@@ -167,9 +169,8 @@ void queue_frame(uint8_t type, const uint8_t *payload, uint8_t length) {
 void on_serial_frame(void *context, uint8_t type, const uint8_t *payload, uint8_t length) {
     (void)context;
     if (type == MSG_COMMAND) {
-        if (length != sizeof(CommandPayload)) return;
         command_repeater.on_command(payload, length, millis(), micros());
-        command_pending = true;
+        command_pending = command_repeater.length() > 0;
         return;
     }
     queue_frame(type, payload, length);
@@ -246,10 +247,16 @@ void service_link_stats() {
     const uint32_t now = millis();
     if (now - last_stats_ms < LINK_STATS_PERIOD_MS) return;
     last_stats_ms = now;
-    const LinkStatsPayload stats = {sent_count,   acked_count,
-                                    failed_count, last_unicast_rtt_us,
-                                    channel,      static_cast<uint8_t>(robot_known)};
-    write_serial_frame(MSG_LINK_STATS, reinterpret_cast<const uint8_t *>(&stats), sizeof(stats));
+    auto_battlebot_msg_link_LinkStats stats = auto_battlebot_msg_link_LinkStats_init_zero;
+    stats.sent = sent_count;
+    stats.acked = acked_count;
+    stats.failed = failed_count;
+    stats.last_rtt_us = last_unicast_rtt_us;
+    stats.channel = channel;
+    stats.robot_known = robot_known;
+    uint8_t payload[auto_battlebot_msg_link_LinkStats_size];
+    const size_t length = link_codec::encode(stats, payload);
+    write_serial_frame(MSG_LINK_STATS, payload, static_cast<uint8_t>(length));
 
     update_ack_window();
 }

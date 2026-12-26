@@ -17,14 +17,14 @@ const size_t SERIAL_MAX_FRAME = SERIAL_OVERHEAD + 255;
 
 const uint8_t CHANNEL_OVERRIDE = 1;
 
-const uint16_t PROTOCOL_VERSION = 1;
+const uint16_t PROTOCOL_VERSION = 2;
 const size_t FIRMWARE_BUILD_LENGTH = 16;
 
 enum MessageType : uint8_t {
-    MSG_COMMAND = 0x01,
-    MSG_TELEMETRY = 0x02,
-    MSG_TUNABLE_SET = 0x03,
-    MSG_LINK_STATS = 0x04,
+    MSG_RETIRED_01 = 0x01,
+    MSG_RETIRED_02 = 0x02,
+    MSG_RETIRED_03 = 0x03,
+    MSG_RETIRED_04 = 0x04,
     MSG_PING = 0x05,
     MSG_FIRMWARE_INFO = 0x06,
     MSG_OTA_BEGIN = 0x10,
@@ -32,6 +32,10 @@ enum MessageType : uint8_t {
     MSG_OTA_END = 0x12,
     MSG_OTA_ABORT = 0x13,
     MSG_OTA_STATUS = 0x14,
+    MSG_COMMAND = 0x21,
+    MSG_TELEMETRY = 0x22,
+    MSG_TUNABLE_SET = 0x23,
+    MSG_LINK_STATS = 0x24,
 };
 
 enum OtaState : uint8_t {
@@ -53,77 +57,9 @@ enum OtaError : uint8_t {
 };
 
 #pragma pack(push, 1)
-struct CommandPayload {
-    uint32_t seq;
-    uint32_t jetson_tx_us;
-    float ch0_value;
-    float ch1_value;
-};
-
-struct TelemetryPayload {
-    uint32_t timestamp_ms;
-    uint32_t loop_us;
-    float a_percent;
-    float b_percent;
-    float left_cmd;
-    float right_cmd;
-    float accel_x, accel_y, accel_z;
-    float orientation_x, orientation_y, orientation_z;
-    float pid_setpoint;
-    float pid_output;
-    float pack_volts;
-    float pack_amps_discharge;
-    float yaw_rate_cw_dps;
-    float yaw_rate_cmd_cw_dps;
-    float linear_accel_x_mps2, linear_accel_y_mps2, linear_accel_z_mps2;
-    float gyro_x_dps, gyro_y_dps;
-    uint8_t imu_calib_stat;
-    uint8_t radio_connected;
-    uint8_t armed;
-    uint8_t autonomy_switch_sa;
-    uint8_t button_state;
-    uint8_t flip_switch;
-    uint8_t is_upside_down;
-    uint8_t espnow_driving;
-    uint8_t espnow_channel;
-    uint32_t espnow_age_ms;
-    uint32_t espnow_seq;
-    uint32_t jetson_tx_us;
-    uint8_t espnow_lq;
-    uint32_t telemetry_seq;
-    float motor_rise_left_c, motor_rise_right_c;
-    float motor_speed_left_rad_s, motor_speed_right_rad_s;
-    float motor_amps_est_left, motor_amps_est_right;
-    float guard_scale;
-    float guard_shunt_gain;
-    uint8_t guard_state;
-    uint8_t guard_sensors;
-    uint8_t stall_flags;
-    uint16_t erpm_crc_errors;
-};
-
 struct FirmwareInfoPayload {
     uint16_t protocol_version;
     char build[FIRMWARE_BUILD_LENGTH];
-};
-
-struct TunableSetPayload {
-    uint8_t id;
-    float value;
-};
-
-enum TunableId : uint8_t {
-    TUNABLE_LEFT_ESC_DEADZONE = 0,
-    TUNABLE_RIGHT_ESC_DEADZONE = 1,
-};
-
-struct LinkStatsPayload {
-    uint32_t sent;
-    uint32_t acked;
-    uint32_t failed;
-    uint32_t last_unicast_rtt_us;
-    uint8_t channel;
-    uint8_t robot_known;
 };
 
 struct OtaBeginPayload {
@@ -149,12 +85,8 @@ const size_t OTA_CHUNK_DATA = 240;
 const uint32_t PING_PERIOD_MS = 10;
 const uint32_t FIRMWARE_INFO_PERIOD_MS = 1000;
 
-static_assert(sizeof(CommandPayload) == 16, "CommandPayload layout");
-static_assert(sizeof(LinkStatsPayload) == 18, "LinkStatsPayload layout");
 static_assert(sizeof(OtaStatusPayload) == 22, "OtaStatusPayload layout");
-static_assert(sizeof(TelemetryPayload) == 155, "TelemetryPayload layout");
 static_assert(sizeof(FirmwareInfoPayload) == 18, "FirmwareInfoPayload layout");
-static_assert(sizeof(TelemetryPayload) <= AIR_MAX_PAYLOAD, "telemetry must fit one air frame");
 static_assert(sizeof(OtaChunkHeader) + OTA_CHUNK_DATA <= AIR_MAX_PAYLOAD,
               "OTA chunk must fit one air frame");
 

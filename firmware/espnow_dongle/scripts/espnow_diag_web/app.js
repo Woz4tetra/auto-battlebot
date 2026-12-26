@@ -221,7 +221,7 @@ function renderRobotLink(s) {
     ["ESP-NOW driving", yesNo(t && t.espnow_active), t && t.espnow_active ? "good" : ""],
     [
       "Since last command",
-      t ? (t.espnow_age_ms === 4294967295 ? "never" : int(t.espnow_age_ms, "ms")) : NONE,
+      t ? (t.espnow_age_ms === null ? "never" : int(t.espnow_age_ms, "ms")) : NONE,
     ],
     ["telemetry_seq", t ? int(t.telemetry_seq) : NONE],
     ["Robot reboots seen", String(m.robot_reboots), m.robot_reboots ? "warn" : ""],
@@ -331,10 +331,9 @@ function renderRobotState(s) {
     ["Pack current", sensor(t.ibat, "A"), t.ibat === null ? "bad" : ""],
     ["Loop time", int(t.loop_us, "us")],
   ]);
-  const cal = t.imu_calibration;
-  const calText = `sys ${(cal >> 6) & 3} gyro ${(cal >> 4) & 3} acc ${(cal >> 2) & 3} mag ${cal & 3}`;
+  const calText = `sys ${t.imu_calib_sys} gyro ${t.imu_calib_gyro} acc ${t.imu_calib_accel} mag ${t.imu_calib_mag}`;
   fillRows("imuRows", [
-    ["Calibration", calText, ((cal >> 6) & 3) < 3 ? "warn" : ""],
+    ["Calibration", calText, t.imu_calib_sys < 3 ? "warn" : ""],
     ["Heading / roll / pitch", triple(t.orientation_x, t.orientation_y, t.orientation_z, 1)],
     ["Gravity x / y / z", triple(t.accel_x, t.accel_y, t.accel_z)],
     ["Linear accel x / y / z", triple(t.linear_accel_x, t.linear_accel_y, t.linear_accel_z)],

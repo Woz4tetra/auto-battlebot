@@ -9,11 +9,14 @@
   // back to JPEG until the channel is advertised again or the app comes up again.
   import { onDestroy, untrack } from "svelte";
   import { connection } from "../lib/connection";
+  import { decodeDetections, type Detection, type Detections } from "../lib/detections";
   import { decodeCompressed, decodeImage } from "../lib/image";
   import { H264Decoder, videoDecodeSupported } from "../lib/video";
   import { displayLabel, robotColor } from "../lib/robots";
   import { status } from "../lib/status.svelte";
-  import { aimDrag } from "../lib/aim";
+  import { create } from "@bufbuild/protobuf";
+  import { ImagePointSchema } from "../generated/msg/auto_battlebot/msg/common_pb";
+  import { aimDrag, type AimPoint } from "../lib/aim";
 
   let { showLabel = true }: { showLabel?: boolean } = $props();
 
@@ -36,23 +39,6 @@
   const overlapArea = (a: Rect, b: Rect) =>
     Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) *
     Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
-
-  interface Detection {
-    x1: number;
-    y1: number;
-    x2: number;
-    y2: number;
-    conf: number;
-    class_id: number;
-    label: string;
-    kps?: [number, number, number][];
-  }
-  interface Detections {
-    stamp: number;
-    w: number;
-    h: number;
-    dets: Detection[];
-  }
 
   let canvas: HTMLCanvasElement | undefined = $state();
   let source = $state<"video" | "jpeg">("jpeg");
@@ -82,8 +68,10 @@
     appWasUp = up;
   });
   const clock = setInterval(() => (now = Date.now()), 500);
-  const unsubDets = connection.subscribeJson<Detections>(DET_TOPIC, (m) => {
-    detections = m;
+  const unsubDets = connection.subscribeRaw(DET_TOPIC, (m) => {
+    const decoded = decodeDetections(m.data);
+    if (!decoded) return;
+    detections = decoded;
     queueDraw();
   });
 
@@ -198,10 +186,10 @@
       ctx.strokeStyle = color;
       ctx.lineWidth = 2 * px;
       ctx.strokeRect(rect.x, rect.y, rect.w, rect.h);
-      d.kps?.forEach(([kx, ky, kc], i) => {
-        if (kc < 0.3) return;
+      d.kps.forEach((kp, i) => {
+        if (kp.confidence < 0.3) return;
         ctx.beginPath();
-        ctx.arc(kx * sx, ky * sy, 3.5 * px, 0, Math.PI * 2);
+        ctx.arc(kp.x * sx, kp.y * sy, 3.5 * px, 0, Math.PI * 2);
         if (i === 0) {
           ctx.fillStyle = color;
           ctx.fill();
@@ -216,20 +204,20 @@
   }
 
   function drawOutline(ctx: CanvasRenderingContext2D, w: number, h: number, px: number) {
-    const outline = status.appUp ? status.tracks?.field_outline : undefined;
+    const outline = status.appUp ? status.tracks?.fieldOutline : undefined;
     if (!outline?.length) return;
     ctx.save();
     ctx.strokeStyle = OUTLINE_COLOR;
     ctx.lineWidth = 2 * px;
     ctx.setLineDash([6 * px, 4 * px]);
     ctx.lineJoin = "round";
-    for (const line of outline) {
+    for (const { points } of outline) {
       ctx.beginPath();
-      line.forEach((p, i) => (i ? ctx.lineTo(p.u * w, p.v * h) : ctx.moveTo(p.u * w, p.v * h)));
+      points.forEach((p, i) => (i ? ctx.lineTo(p.u * w, p.v * h) : ctx.moveTo(p.u * w, p.v * h)));
       ctx.stroke();
     }
     // The top-down view's camera triangle, at the same spot on the floor.
-    const marker = status.appUp ? status.tracks?.camera_marker : undefined;
+    const marker = status.appUp ? status.tracks?.cameraMarker : undefined;
     if (marker?.length === 3) {
       ctx.setLineDash([]);
       ctx.fillStyle = OUTLINE_COLOR;
@@ -275,7 +263,7 @@
     };
     ctx.save();
     ctx.lineCap = "round";
-    if (target.from_image) {
+    if (target.fromImage) {
       ctx.setLineDash([6 * px, 5 * px]);
       for (const [color, width] of [
         ["rgba(10, 10, 10, 0.7)", 4],
@@ -284,7 +272,7 @@
         ctx.strokeStyle = color;
         ctx.lineWidth = width * px;
         ctx.beginPath();
-        ctx.moveTo(target.from_image.u * w, target.from_image.v * h);
+        ctx.moveTo(target.fromImage.u * w, target.fromImage.v * h);
         ctx.lineTo(tx, ty);
         ctx.stroke();
       }
@@ -374,8 +362,8 @@
 
   // A tap or drag places the held target while auto tracking is off. The canvas draws the frame
   // with object-fit: contain, so the touch is mapped through the letterbox to a frame fraction.
-  const aiming = $derived(status.appUp && status.system?.auto_tracking === false);
-  function toImage(e: PointerEvent) {
+  const aiming = $derived(status.appUp && status.system?.autoTracking === false);
+  function toImage(e: PointerEvent): AimPoint | null {
     if (!canvas) return null;
     const rect = canvas.getBoundingClientRect();
     const [fw, fh] = frameSize;
@@ -385,7 +373,7 @@
     const u = (e.clientX - rect.left - (rect.width - dw) / 2) / dw;
     const v = (e.clientY - rect.top - (rect.height - dh) / 2) / dh;
     if (u < 0 || u > 1 || v < 0 || v > 1) return null;
-    return { image: { u, v } };
+    return { case: "image", value: create(ImagePointSchema, { u, v }) };
   }
 </script>
 

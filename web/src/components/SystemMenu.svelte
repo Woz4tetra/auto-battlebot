@@ -1,5 +1,7 @@
 <script lang="ts">
   // Reboot and power off, each behind an 800 ms hold.
+  import { SystemActionSchema } from "../generated/msg/auto_battlebot/msg/command/command_pb";
+  import { SystemAction } from "../generated/msg/auto_battlebot/msg/common_pb";
   import { status } from "../lib/status.svelte";
   import HoldButton from "./HoldButton.svelte";
 
@@ -7,11 +9,11 @@
 
   let busy = $state(false);
 
-  async function act(action: "reboot_host" | "poweroff_host") {
+  async function act(action: SystemAction) {
     if (busy) return;
     busy = true;
     try {
-      await status.command("/command/system_action", { action });
+      await status.command(SystemActionSchema, { action });
     } finally {
       busy = false;
     }
@@ -26,11 +28,13 @@
     >
   </span>
   <div class="buttons">
-    <HoldButton disabled={busy || !status.appUp} onconfirm={() => act("reboot_host")}
+    <HoldButton disabled={busy || !status.appUp} onconfirm={() => act(SystemAction.REBOOT_HOST)}
       >REBOOT</HoldButton
     >
-    <HoldButton danger disabled={busy || !status.appUp} onconfirm={() => act("poweroff_host")}
-      >POWER OFF</HoldButton
+    <HoldButton
+      danger
+      disabled={busy || !status.appUp}
+      onconfirm={() => act(SystemAction.POWEROFF_HOST)}>POWER OFF</HoldButton
     >
   </div>
 </section>

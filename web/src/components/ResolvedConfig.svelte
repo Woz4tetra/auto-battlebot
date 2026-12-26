@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { ResolvedConfigField } from "../generated/protocol";
+  import type { ResolvedConfigField } from "../generated/msg/auto_battlebot/msg/status/status_pb";
   import { status } from "../lib/status.svelte";
 
   let filter = $state("");

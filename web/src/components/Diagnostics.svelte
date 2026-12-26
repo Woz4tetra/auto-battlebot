@@ -1,6 +1,7 @@
 <script lang="ts">
   // Module list with worst level, and the selected module's plot and values.
-  import { LEVEL_NAMES, diagnostics, type DiagModule } from "../lib/diagnostics.svelte";
+  import { LEVEL_NAMES, type DiagModule } from "../lib/diagnostic_module";
+  import { diagnostics } from "../lib/diagnostics.svelte";
   import { status } from "../lib/status.svelte";
   import { ui } from "../lib/ui.svelte";
   import { formatDuration } from "../lib/time";
@@ -31,15 +32,15 @@
   const timers = $derived.by(() => {
     const sys = status.appUp ? status.system : null;
     return [
-      { label: "UPTIME", value: sys ? formatDuration(sys.uptime_s) : "--" },
+      { label: "UPTIME", value: sys ? formatDuration(sys.uptimeS) : "--" },
       {
         label: "RADIO SWITCH",
         value: !sys
           ? "--"
-          : sys.autonomy_switch_on === undefined
+          : sys.autonomySwitchOn === undefined
             ? "NONE"
-            : sys.autonomy_switch_on
-              ? formatDuration(sys.autonomy_on_s)
+            : sys.autonomySwitchOn
+              ? formatDuration(sys.autonomyOnS)
               : "OFF",
       },
     ];

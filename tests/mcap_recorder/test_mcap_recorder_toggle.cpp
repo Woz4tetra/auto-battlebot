@@ -23,6 +23,7 @@
 #include "../scratch_recordings.hpp"
 #include "logging/logging.hpp"
 #include "mcap_recorder/mcap_recorder.hpp"
+#include "remote/status_bus.hpp"
 
 namespace auto_battlebot {
 namespace {
@@ -298,6 +299,32 @@ TEST_F(McapRecorderToggleTest, FlushWaitsForQueuedWrites) {
     EXPECT_TRUE(contents.has_summary);
     EXPECT_EQ(contents.count_by_topic["/topic"], 100);
     recorder.close();
+}
+
+TEST_F(McapRecorderToggleTest, AMessageWithAnEmptyEncodingIsRecorded) {
+    auto recorder = std::make_shared<McapRecorder>("empty_message_test", dir_);
+    const std::filesystem::path path = recorder->file_path();
+    paths_.push_back(path);
+    remote::StatusBus bus(nullptr, recorder);
+    const msg::status::Sticks centred;
+    ASSERT_EQ(centred.ByteSizeLong(), 0U);
+    EXPECT_TRUE(bus.publish(centred));
+    recorder->close();
+
+    mcap::McapReader reader;
+    ASSERT_TRUE(reader.open(path.string()).ok());
+    int messages = 0;
+    for (const auto &view : reader.readMessages()) {
+        if (view.channel->topic != "/status/sticks") continue;
+        ++messages;
+        msg::status::Sticks decoded;
+        decoded.set_linear(1.0);
+        ASSERT_TRUE(
+            decoded.ParseFromArray(view.message.data, static_cast<int>(view.message.dataSize)));
+        EXPECT_EQ(decoded.linear(), 0.0);
+        EXPECT_EQ(decoded.angular(), 0.0);
+    }
+    EXPECT_EQ(messages, 1);
 }
 
 TEST_F(McapRecorderToggleTest, FileAgeRestartsWithEachFile) {

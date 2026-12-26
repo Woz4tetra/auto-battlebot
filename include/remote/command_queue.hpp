@@ -16,7 +16,8 @@ class CommandQueue {
         std::function<void()> interrupt;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (std::holds_alternative<SystemActionCommand>(command)) interrupt = on_system_action_;
+            if (std::holds_alternative<msg::command::SystemAction>(command))
+                interrupt = on_system_action_;
             pending_.push_back(std::move(command));
         }
         if (interrupt) interrupt();

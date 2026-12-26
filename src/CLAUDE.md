@@ -22,8 +22,9 @@ Interfaces live in `include/<module>/`, implementations in `src/<module>/`. Thes
 - A member shared between threads under a mutex uses `Mutex`, `MutexLock` and `GUARDED_BY` from
   `include/thread_safety/mutex.hpp`, not a bare `std::mutex`. Lint's clang-tidy pass enforces it
   (`docs/reference/tools/thread_safety.md`)
-- Remote UI status topics and commands are added in `include/remote/protocol.hpp` (one row each,
-  structs in `include/remote/messages.hpp`); `./scripts/lint` regenerates the web page's types
+- Remote UI status topics and commands are messages in `proto/auto_battlebot/msg/status/` and
+  `command/` with a topic option, listed in `include/remote/protocol.hpp`; `./scripts/lint`
+  regenerates the Python and web types (`docs/reference/remote/protocol.md`)
 - No blocking calls in the main perception loop. The latency budget is tight
 
 ## Formatting and lint

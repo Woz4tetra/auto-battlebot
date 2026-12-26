@@ -11,7 +11,7 @@
 #include <thread>
 #include <vector>
 
-#include "remote/messages.hpp"
+#include "auto_battlebot/msg/status/status.pb.h"
 
 namespace auto_battlebot {
 
@@ -40,7 +40,7 @@ class HostServices {
 
     bool wifi_access() const;
 
-    remote::NetworkMessage network() const;
+    msg::status::Network network() const;
 
     static std::filesystem::path default_state_file();
 
@@ -48,7 +48,7 @@ class HostServices {
                                                         const std::string& unit);
     static int run_systemctl_command(const std::string& verb, const std::string& unit);
 
-    static remote::NetworkMessage read_network();
+    static msg::status::Network read_network();
 
    private:
     void run();
@@ -64,7 +64,7 @@ class HostServices {
     std::condition_variable cv_;
     std::optional<bool> requested_;
     bool wifi_access_ = false;
-    remote::NetworkMessage network_;
+    msg::status::Network network_;
     bool stop_ = false;
     std::thread thread_;
 };

@@ -120,7 +120,7 @@ TEST(HostServicesSystemctlTest, PassesNoAskPasswordSoAMissingPolkitRuleFailsInst
 }
 
 TEST(HostServicesNetworkTest, ReadsHostname) {
-    EXPECT_FALSE(HostServices::read_network().hostname.empty());
+    EXPECT_FALSE(HostServices::read_network().hostname().empty());
 }
 
 }  // namespace

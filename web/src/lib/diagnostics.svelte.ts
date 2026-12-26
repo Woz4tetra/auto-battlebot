@@ -1,64 +1,13 @@
 import { connection } from "./connection";
-
-export type Level = 0 | 1 | 2 | 3;
-export const LEVEL_NAMES = ["OK", "WARN", "ERROR", "STALE"] as const;
-
-type Value = number | string | null;
-
-interface Subsection {
-  level: number;
-  message: string;
-  age_ms?: number;
-  held?: boolean;
-  values: Record<string, Value>;
-}
-type Payload = Record<string, Subsection>;
-
-export interface DiagValue {
-  key: string;
-  value: Value;
-  repeatedAgeMs: number | null;
-}
-
-export interface DiagModule {
-  id: string;
-  level: Level;
-  message: string;
-  updatedAt: number;
-  values: DiagValue[];
-}
+import { flatten, severity, type DiagModule } from "./diagnostic_module";
+import {
+  DiagnosticsSchema,
+  type Diagnostics,
+} from "../generated/msg/auto_battlebot/msg/diagnostics_pb";
 
 const PREFIX = "/diagnostics/";
 const HISTORY_MS = 60_000;
 const MODULES_REBUILD_HZ = 4;
-
-const SEVERITY_BY_LEVEL: Record<Level, number> = { 0: 0, 1: 2, 2: 3, 3: 1 };
-
-export function severity(level: Level): number {
-  return SEVERITY_BY_LEVEL[level];
-}
-
-function flatten(id: string, payload: Payload): Omit<DiagModule, "updatedAt"> {
-  let level: Level = 0;
-  let message = "";
-  const values: DiagValue[] = [];
-  for (const [name, sub] of Object.entries(payload)) {
-    if (!sub || typeof sub !== "object") continue;
-    const subLevel = Math.max(0, Math.min(3, sub.level | 0)) as Level;
-    if (severity(subLevel) > severity(level)) {
-      level = subLevel;
-      if (sub.message) message = sub.message;
-    } else if (!message && sub.message) {
-      message = sub.message;
-    }
-    const prefix = name === id ? "" : `${name}/`;
-    const repeatedAgeMs = sub.held ? (sub.age_ms ?? 0) : null;
-    for (const [key, value] of Object.entries(sub.values ?? {})) {
-      values.push({ key: prefix + key, value, repeatedAgeMs });
-    }
-  }
-  return { id, level, message, values };
-}
 
 class DiagnosticsStore {
   modules = $state.raw<DiagModule[]>([]);
@@ -79,7 +28,7 @@ class DiagnosticsStore {
           const id = topic.slice(PREFIX.length);
           this.#unsubs.set(
             topic,
-            connection.subscribeJson<Payload>(topic, (payload) => this.#onMessage(id, payload)),
+            connection.subscribeTopic(topic, DiagnosticsSchema, (m) => this.#onMessage(id, m)),
           );
         }
       }
@@ -101,9 +50,9 @@ class DiagnosticsStore {
     return this.#history.get(id)?.get(key);
   }
 
-  #onMessage(id: string, payload: Payload): void {
+  #onMessage(id: string, message: Diagnostics): void {
     const now = Date.now();
-    const module = { ...flatten(id, payload), updatedAt: now };
+    const module = { ...flatten(id, message), updatedAt: now };
     this.#latest.set(id, module);
     let perKey = this.#history.get(id);
     if (!perKey) {

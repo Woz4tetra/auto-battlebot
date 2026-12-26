@@ -60,8 +60,13 @@ struct SubscriptionEvent {
     int delta;
 };
 
-struct ClientMessage {
+struct ClientChannelInfo {
     std::string topic;
+    std::string encoding;
+};
+
+struct ClientMessage {
+    ClientChannelInfo channel;
     std::vector<std::byte> payload;
 };
 
@@ -201,21 +206,21 @@ class SdkEventQueue {
         events_.push_back({channel_id, delta});
     }
 
-    void client_advertise(uint32_t client_id, uint32_t channel_id, std::string topic) {
+    void client_advertise(uint32_t client_id, uint32_t channel_id, ClientChannelInfo channel) {
         std::lock_guard<std::mutex> lock(mutex_);
-        client_topics_[client_channel_key(client_id, channel_id)] = std::move(topic);
+        client_channels_[client_channel_key(client_id, channel_id)] = std::move(channel);
     }
 
     void client_unadvertise(uint32_t client_id, uint32_t channel_id) {
         std::lock_guard<std::mutex> lock(mutex_);
-        client_topics_.erase(client_channel_key(client_id, channel_id));
+        client_channels_.erase(client_channel_key(client_id, channel_id));
     }
 
     void client_message(uint32_t client_id, uint32_t channel_id, const std::byte* data,
                         size_t len) {
         std::lock_guard<std::mutex> lock(mutex_);
-        auto it = client_topics_.find(client_channel_key(client_id, channel_id));
-        if (it == client_topics_.end()) return;
+        auto it = client_channels_.find(client_channel_key(client_id, channel_id));
+        if (it == client_channels_.end()) return;
         client_messages_.push_back({it->second, std::vector<std::byte>(data, data + len)});
     }
 
@@ -232,7 +237,7 @@ class SdkEventQueue {
    private:
     std::mutex mutex_;
     std::deque<SubscriptionEvent> events_;
-    std::unordered_map<uint64_t, std::string> client_topics_;
+    std::unordered_map<uint64_t, ClientChannelInfo> client_channels_;
     std::deque<ClientMessage> client_messages_;
 };
 
@@ -272,10 +277,11 @@ class Relay {
             queue->subscribe(channel_id, -1);
         };
         options.capabilities = foxglove::WebSocketServerCapabilities::ClientPublish;
-        options.supported_encodings = {"json"};
+        options.supported_encodings = {"json", "protobuf"};
         options.callbacks.onClientAdvertise = [queue](uint32_t client_id,
                                                       const foxglove::ClientChannel& channel) {
-            queue->client_advertise(client_id, channel.id, std::string(channel.topic));
+            queue->client_advertise(client_id, channel.id,
+                                    {std::string(channel.topic), std::string(channel.encoding)});
         };
         options.callbacks.onClientUnadvertise = [queue](uint32_t client_id, uint32_t channel_id) {
             queue->client_unadvertise(client_id, channel_id);
@@ -426,13 +432,13 @@ class Relay {
         const std::deque<ClientMessage> messages = sdk_events_.take_client_messages();
         for (const auto& msg : messages) {
             if (!link_.connected()) {
-                spdlog::warn("Dropping client message on {}: no app connected", msg.topic);
+                spdlog::warn("Dropping client message on {}: no app connected", msg.channel.topic);
                 continue;
             }
-            spdlog::info("Forwarding client message on {} ({} bytes)", msg.topic,
-                         msg.payload.size());
-            link_.send(auto_battlebot::viz::encode_client_message(msg.topic, msg.payload.data(),
-                                                                  msg.payload.size()));
+            spdlog::info("Forwarding client message on {} ({}, {} bytes)", msg.channel.topic,
+                         msg.channel.encoding, msg.payload.size());
+            link_.send(auto_battlebot::viz::encode_client_message(
+                msg.channel.topic, msg.channel.encoding, msg.payload.data(), msg.payload.size()));
         }
     }
 

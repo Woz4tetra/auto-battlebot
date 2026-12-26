@@ -12,20 +12,27 @@ const uint8_t FRESH_STREAK_REQUIRED = 3;
 
 const uint32_t REACQUIRE_SILENCE_MS = 500;
 
+struct DriveCommand {
+    uint32_t seq;
+    uint32_t jetson_tx_us;
+    float channel_a;
+    float channel_b;
+};
+
 class CommandTracker {
    public:
     enum Result { ACCEPTED_NEW, ACCEPTED_REPEAT, DROPPED_OLD };
 
-    Result on_command(const CommandPayload &command, uint32_t now_ms);
+    Result on_command(const DriveCommand &command, uint32_t now_ms);
 
     bool fresh(uint32_t now_ms) const;
 
-    const CommandPayload &latest() const { return latest_; }
+    const DriveCommand &latest() const { return latest_; }
     bool has_command() const { return has_command_; }
     uint32_t age_ms(uint32_t now_ms) const;
 
    private:
-    CommandPayload latest_ = {0, 0, 0.0f, 0.0f};
+    DriveCommand latest_ = {0, 0, 0.0f, 0.0f};
     bool has_command_ = false;
     uint32_t last_rx_ms_ = 0;
     uint8_t streak_ = 0;

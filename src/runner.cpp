@@ -3,17 +3,36 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <future>
 #include <magic_enum.hpp>
 #include <opencv2/core.hpp>
 #include <stdexcept>
 
+#include "msg/camera_conversions.hpp"
+#include "msg/enum_conversions.hpp"
 #include "remote/field_projection.hpp"
 #include "time/loop_pacer.hpp"
 #include "time_utils.hpp"
 
 namespace auto_battlebot {
+namespace {
+
+std::string lowercase(std::string_view text) {
+    std::string out(text);
+    std::transform(out.begin(), out.end(), out.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return out;
+}
+
+void set_point(const remote::ImagePoint &point, msg::ImagePoint *out) {
+    out->set_u(point.u);
+    out->set_v(point.v);
+}
+
+}  // namespace
+
 Runner::Runner(
     const RunnerConfiguration &runner_config, std::shared_ptr<RgbdCameraInterface> camera,
     std::shared_ptr<HealthLogger> health_logger, std::shared_ptr<MaskModelInterface> field_model,
@@ -71,8 +90,8 @@ void Runner::quit_from_signal_handler() {
 }
 
 void Runner::publish_system_status(bool camera_ok, double loop_rate_hz) {
-    remote::SystemStatusMessage message = status_without_camera(camera_ok, loop_rate_hz);
-    message.camera_recording = camera_->is_recording_enabled();
+    msg::status::System message = status_without_camera(camera_ok, loop_rate_hz);
+    message.set_camera_recording(camera_->is_recording_enabled());
     send_system_status(message);
     publish_camera_settings(false);
 }
@@ -81,32 +100,37 @@ void Runner::publish_status_while_camera_opens() {
     send_system_status(status_without_camera(false, 0.0));
 }
 
-remote::SystemStatusMessage Runner::status_without_camera(bool camera_ok, double loop_rate_hz) {
+msg::status::System Runner::status_without_camera(bool camera_ok, double loop_rate_hz) {
     const TransmitterStatus transmitter = control_loop_->transmitter_status();
-    remote::SystemStatusMessage message;
-    message.camera_ok = camera_ok;
-    message.transmitter_connected = transmitter.connected;
-    message.transmitter_receiving = transmitter.receiving_channels;
-    message.loop_rate_hz = loop_rate_hz;
-    message.initialized = initialized_;
-    message.selected_opponent_count = runtime_opponent_count_;
-    message.autonomy_enabled = autonomy_enabled_;
-    message.mcap_recording = mcap_recorder_ ? mcap_recorder_->is_enabled() : true;
+    msg::status::System message;
+    message.set_camera_ok(camera_ok);
+    message.set_transmitter_connected(transmitter.connected);
+    message.set_transmitter_receiving(transmitter.receiving_channels);
+    message.set_loop_rate_hz(loop_rate_hz);
+    message.set_initialized(initialized_);
+    message.set_selected_opponent_count(runtime_opponent_count_);
+    message.set_autonomy_enabled(autonomy_enabled_);
+    message.set_mcap_recording(mcap_recorder_ ? mcap_recorder_->is_enabled() : true);
     if (health_logger_) {
-        message.jetson_temperature_c = health_logger_->soc_temperature_c();
-        message.compute_mode = health_logger_->get_last_compute_mode();
+        if (const auto temperature = health_logger_->soc_temperature_c()) {
+            message.set_jetson_temperature_c(*temperature);
+        }
+        message.set_compute_mode(health_logger_->get_last_compute_mode());
     }
-    message.uptime_s = uptime_s();
-    if (transmitter.has_trainer_autonomy_switch)
-        message.autonomy_switch_on = transmitter.autonomy_switch_on;
-    message.autonomy_on_s = autonomy_on_s();
-    if (mcap_recorder_) message.mcap_file_s = mcap_recorder_->file_age_s();
-    message.behavior_mode = behavior_mode_;
-    message.auto_tracking = auto_tracking_;
+    message.set_uptime_s(uptime_s());
+    if (transmitter.has_trainer_autonomy_switch) {
+        message.set_autonomy_switch_on(transmitter.autonomy_switch_on);
+    }
+    if (const auto on_s = autonomy_on_s()) message.set_autonomy_on_s(*on_s);
+    if (mcap_recorder_) {
+        if (const auto file_s = mcap_recorder_->file_age_s()) message.set_mcap_file_s(*file_s);
+    }
+    message.set_behavior_mode(to_msg(behavior_mode_));
+    message.set_auto_tracking(auto_tracking_);
     return message;
 }
 
-void Runner::send_system_status(const remote::SystemStatusMessage &message) {
+void Runner::send_system_status(const msg::status::System &message) {
     last_status_ = message;
     if (!remote_.status) return;
     remote_.status->publish(message);
@@ -142,41 +166,53 @@ void Runner::publish_tracks(const RobotDescriptionsStamped &robots, const FieldD
                             const CameraInfo &camera_info, const TargetSelection &target,
                             bool manual_target) const {
     if (!remote_.status) return;
-    remote::TracksMessage message;
-    message.field_x = field.size.size.x;
-    message.field_y = field.size.size.y;
-    message.field_outline = remote::project_field_outline(field, camera_info);
-    message.camera_marker = remote::project_camera_marker(field, camera_info);
+    msg::status::Tracks message;
+    message.set_field_x(field.size.size.x);
+    message.set_field_y(field.size.size.y);
+    for (const auto &line : remote::project_field_outline(field, camera_info)) {
+        msg::status::ImagePolyline *out = message.add_field_outline();
+        for (const remote::ImagePoint &point : line) set_point(point, out->add_points());
+    }
+    for (const remote::ImagePoint &corner : remote::project_camera_marker(field, camera_info)) {
+        set_point(corner, message.add_camera_marker());
+    }
     for (const auto &robot : robots.descriptions) {
-        if (robot.group == Group::OURS) message.our_robot_seen = true;
-        if (robot.group == Group::THEIRS) ++message.opponents_seen;
+        if (robot.group == Group::OURS) message.set_our_robot_seen(true);
+        if (robot.group == Group::THEIRS) message.set_opponents_seen(message.opponents_seen() + 1);
         const Rotation &q = robot.pose.rotation;
-        remote::TrackedRobot tracked;
-        tracked.id = remote::detail::lowercase(magic_enum::enum_name(robot.frame_id));
-        tracked.label = remote::detail::lowercase(magic_enum::enum_name(robot.label));
-        tracked.ours = robot.group == Group::OURS;
-        tracked.x = robot.pose.position.x;
-        tracked.y = robot.pose.position.y;
-        tracked.yaw =
-            std::atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z));
-        tracked.image = remote::project_field_point(field, camera_info, tracked.x, tracked.y);
-        message.robots.push_back(std::move(tracked));
+        msg::status::TrackedRobot *tracked = message.add_robots();
+        tracked->set_id(lowercase(magic_enum::enum_name(robot.frame_id)));
+        tracked->set_label(lowercase(magic_enum::enum_name(robot.label)));
+        tracked->set_ours(robot.group == Group::OURS);
+        tracked->set_x(robot.pose.position.x);
+        tracked->set_y(robot.pose.position.y);
+        tracked->set_yaw(
+            std::atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z)));
+        if (const auto image =
+                remote::project_field_point(field, camera_info, tracked->x(), tracked->y())) {
+            set_point(*image, tracked->mutable_image());
+        }
     }
     const NavigationVisualization visualization = control_loop_->last_visualization();
     if (const auto &path = visualization.path) {
-        remote::TargetMessage out;
-        out.from_x = path->our_x;
-        out.from_y = path->our_y;
-        out.from_image = remote::project_field_point(field, camera_info, out.from_x, out.from_y);
-        out.x = path->target_x;
-        out.y = path->target_y;
-        if (target.label != Label::EMPTY) {
-            out.label = remote::detail::lowercase(magic_enum::enum_name(target.label));
+        msg::status::Target *out = message.mutable_target();
+        out->set_from_x(path->our_x);
+        out->set_from_y(path->our_y);
+        if (const auto image =
+                remote::project_field_point(field, camera_info, path->our_x, path->our_y)) {
+            set_point(*image, out->mutable_from_image());
         }
-        out.mode = target.mode;
-        out.image = remote::project_field_point(field, camera_info, out.x, out.y);
-        out.manual = manual_target;
-        message.target = std::move(out);
+        out->set_x(path->target_x);
+        out->set_y(path->target_y);
+        if (target.label != Label::EMPTY) {
+            out->set_label(lowercase(magic_enum::enum_name(target.label)));
+        }
+        out->set_mode(to_msg(target.mode));
+        if (const auto image =
+                remote::project_field_point(field, camera_info, path->target_x, path->target_y)) {
+            set_point(*image, out->mutable_image());
+        }
+        out->set_manual(manual_target);
     }
     remote_.status->publish(message);
 }
@@ -239,20 +275,21 @@ void Runner::set_auto_tracking(bool enabled) {
     control_loop_->set_target_override(enabled ? std::nullopt : std::optional<Pose2D>(Pose2D{}));
 }
 
-std::string Runner::set_manual_target(const remote::SetManualTargetCommand &command,
+std::string Runner::set_manual_target(const msg::command::SetManualTarget &command,
                                       bool &accepted) {
     accepted = false;
     if (auto_tracking_) return "Turn auto tracking off to place the target";
-    if (command.field.has_value() == command.image.has_value()) {
+    if (command.point_case() == msg::command::SetManualTarget::POINT_NOT_SET) {
         return "Set exactly one of field or image";
     }
     remote::FieldPoint point;
-    if (command.field) {
-        point = *command.field;
+    if (command.has_field()) {
+        point = {.x = command.field().x(), .y = command.field().y()};
     } else {
         if (!projection_field_) return "The field is not initialized";
-        const auto hit = remote::unproject_image_point(*projection_field_, projection_camera_info_,
-                                                       *command.image);
+        const auto hit =
+            remote::unproject_image_point(*projection_field_, projection_camera_info_,
+                                          {.u = command.image().u(), .v = command.image().v()});
         if (!hit) return "That point is above the floor";
         point = *hit;
     }
@@ -302,10 +339,15 @@ void Runner::run_system_action(SystemAction action) {
     if (system_action_callback_) system_action_callback_(action);
 }
 
-std::string Runner::set_camera_settings(const CameraSettings &settings, bool &accepted) {
+std::string Runner::set_camera_settings(const msg::CameraSettings &message, bool &accepted) {
     if (!camera_->supports_camera_settings()) {
         accepted = false;
         return "This camera has no live controls";
+    }
+    const std::optional<CameraSettings> settings = from_msg(message);
+    if (!settings) {
+        accepted = false;
+        return "Anti-banding has no valid value";
     }
     camera_->request_camera_settings(settings);
     requested_camera_settings_ = settings;
@@ -384,30 +426,29 @@ void Runner::publish_camera_settings(bool now) {
     remote_.status->publish(camera_settings_status());
 }
 
-remote::CameraSettingsMessage Runner::camera_settings_status() const {
-    remote::CameraSettingsMessage message;
-    message.supported = camera_->supports_camera_settings();
-    message.profiles = remote_.camera_profiles
-                           ? remote_.camera_profiles->names()
-                           : std::vector<std::string>{CameraProfileStore::kDefaultName};
-    message.active_profile = active_camera_profile_;
-    message.modified = camera_settings_modified_;
-    if (auto state = camera_->camera_settings()) {
-        message.settings = state->settings;
-        message.limits = state->limits;
-    } else {
-        message.supported = false;
-    }
+msg::status::CameraSettings Runner::camera_settings_status() const {
+    msg::status::CameraSettings message;
+    const std::vector<std::string> profiles =
+        remote_.camera_profiles ? remote_.camera_profiles->names()
+                                : std::vector<std::string>{CameraProfileStore::kDefaultName};
+    message.mutable_profiles()->Assign(profiles.begin(), profiles.end());
+    message.set_active_profile(active_camera_profile_);
+    message.set_modified(camera_settings_modified_);
+    const std::optional<CameraSettingsState> live = camera_->camera_settings();
+    message.set_supported(live.has_value() && camera_->supports_camera_settings());
+    const CameraSettingsState state = live.value_or(CameraSettingsState{});
+    *message.mutable_settings() = to_msg(state.settings);
+    *message.mutable_limits() = to_msg(state.limits);
     return message;
 }
 
 void Runner::ack(std::string_view topic, bool accepted, std::string message) {
     if (!remote_.status) return;
-    remote::CommandAckMessage out;
-    out.seq = ++ack_seq_;
-    out.topic = std::string(topic);
-    out.accepted = accepted;
-    out.message = std::move(message);
+    msg::status::CommandAck out;
+    out.set_seq(++ack_seq_);
+    out.set_topic(topic);
+    out.set_accepted(accepted);
+    out.set_message(std::move(message));
     remote_.status->publish(out);
 }
 
@@ -415,7 +456,7 @@ bool Runner::handle_commands(bool &should_reinit_field) {
     bool keep_running = true;
     for (auto &command : remote_.commands->drain()) {
         const std::string_view topic = remote::command_topic_of(command);
-        if (std::holds_alternative<remote::SetManualTargetCommand>(command)) {
+        if (std::holds_alternative<msg::command::SetManualTarget>(command)) {
             spdlog::debug("Command: {}", topic);
         } else {
             spdlog::info("Command: {}", topic);
@@ -423,42 +464,50 @@ bool Runner::handle_commands(bool &should_reinit_field) {
         command_log_.record(command);
         bool accepted = true;
         std::string message;
+        const auto refuse = [&](std::string reason) {
+            accepted = false;
+            message = std::move(reason);
+        };
         std::visit(
             remote::overloaded{
-                [&](const remote::ReinitFieldCommand &) { should_reinit_field = true; },
-                [&](const remote::SetOpponentCountCommand &c) {
-                    if (c.count < 1 || c.count > 3) {
-                        accepted = false;
-                        message = "Opponent count must be 1 to 3";
-                        return;
+                [&](const msg::command::ReinitField &) { should_reinit_field = true; },
+                [&](const msg::command::SetOpponentCount &c) {
+                    if (c.count() < 1 || c.count() > 3) {
+                        return refuse("Opponent count must be 1 to 3");
                     }
-                    set_opponent_count(c.count);
+                    set_opponent_count(c.count());
                 },
-                [&](const remote::SetAutonomyCommand &c) { set_autonomy(c.enabled); },
-                [&](const remote::SetBehaviorModeCommand &c) { set_behavior_mode(c.mode); },
-                [&](const remote::SetAutoTrackingCommand &c) { set_auto_tracking(c.enabled); },
-                [&](const remote::SetManualTargetCommand &c) {
+                [&](const msg::command::SetAutonomy &c) { set_autonomy(c.enabled()); },
+                [&](const msg::command::SetBehaviorMode &c) {
+                    const auto mode = from_msg<BehaviorMode>(c.mode());
+                    if (!mode) return refuse("Unknown behavior mode");
+                    set_behavior_mode(*mode);
+                },
+                [&](const msg::command::SetAutoTracking &c) { set_auto_tracking(c.enabled()); },
+                [&](const msg::command::SetManualTarget &c) {
                     message = set_manual_target(c, accepted);
                 },
-                [&](const remote::SetRecordingCommand &c) { set_recording(c.enabled); },
-                [&](const remote::SelectProfileCommand &c) { message = select_profile(c.name); },
-                [&](const remote::SystemActionCommand &c) {
-                    run_system_action(c.action);
+                [&](const msg::command::SetRecording &c) { set_recording(c.enabled()); },
+                [&](const msg::command::SelectProfile &c) { message = select_profile(c.name()); },
+                [&](const msg::command::SystemAction &c) {
+                    const auto action = from_msg<SystemAction>(c.action());
+                    if (!action) return refuse("Unknown system action");
+                    run_system_action(*action);
                     keep_running = false;
                 },
-                [&](const remote::SetWifiAccessCommand &c) {
+                [&](const msg::command::SetWifiAccess &c) {
                     if (!remote_.host) {
-                        accepted = false;
-                        message = "No host services in this process";
-                        return;
+                        return refuse("No host services in this process");
                     }
-                    remote_.host->set_wifi_access(c.enabled);
+                    remote_.host->set_wifi_access(c.enabled());
                 },
-                [&](const remote::SetCameraSettingsCommand &c) {
-                    message = set_camera_settings(c.settings, accepted);
+                [&](const msg::command::SetCameraSettings &c) {
+                    message = set_camera_settings(c.settings(), accepted);
                 },
-                [&](const remote::CameraProfileCommand &c) {
-                    message = run_camera_profile(c.action, c.name, accepted);
+                [&](const msg::command::CameraProfile &c) {
+                    const auto action = from_msg<CameraProfileAction>(c.action());
+                    if (!action) return refuse("Unknown camera profile action");
+                    message = run_camera_profile(*action, c.name(), accepted);
                 },
             },
             command);
@@ -726,8 +775,10 @@ bool Runner::tick() {
     if (remote_.status) {
         const auto &sticks = control_output.command_feedback.stick_commands;
         if (auto it = sticks.find(FrameId::OUR_ROBOT_1); it != sticks.end()) {
-            remote_.status->publish(
-                remote::SticksMessage{.linear = it->second.forward, .angular = it->second.yaw});
+            msg::status::Sticks message;
+            message.set_linear(it->second.forward);
+            message.set_angular(it->second.yaw);
+            remote_.status->publish(message);
         }
     }
 

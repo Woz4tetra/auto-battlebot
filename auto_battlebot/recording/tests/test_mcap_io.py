@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import json
 import subprocess
+from dataclasses import asdict
 from pathlib import Path
 
 import cv2
 import numpy as np
 import pytest
 
+from auto_battlebot.msg import common_pb2
+from auto_battlebot.msg.status import status_pb2
 from auto_battlebot.recording import diag_io, mcap_io, mcap_write
 
 STAMP = 1788011445.339499712
@@ -146,19 +149,17 @@ def recording(tmp_path_factory: pytest.TempPathFactory) -> Path:
         writer.log_diagnostics(
             "pursuit_nav",
             {
-                "pursuit_nav": {
-                    "level": 0,
-                    "message": "",
-                    "values": {"distance": 0.75, "facing_target": 1, "mode": "chase"},
-                }
+                "pursuit_nav": mcap_io.DiagnosticSection(
+                    values={"distance": 0.75, "facing_target": 1, "mode": "chase"}
+                )
             },
             LOG_TIME,
         )
         writer.log_diagnostics(
             "runner",
             {
-                "navigation": {"level": 0, "message": "", "values": {"using_previous_robots": 0}},
-                "tick": {"level": 1, "message": "slow", "values": {"elapsed_ms": 12.5}},
+                "navigation": mcap_io.DiagnosticSection(values={"using_previous_robots": 0}),
+                "tick": mcap_io.DiagnosticSection(1, "slow", {"elapsed_ms": 12.5}),
             },
             LOG_TIME + 1,
         )
@@ -206,6 +207,53 @@ def test_camera_info(recording: Path) -> None:
     assert (
         mcap_io.decode_camera_info(_one(recording, "/field_mask/camera_info")).distortion.size == 0
     )
+
+
+def _tracks_message(payload: bytes, encoding: str) -> mcap_io.MessageBytes:
+    return mcap_io.MessageBytes(payload, encoding, "", mcap_io.TRACKS_TOPIC)
+
+
+def test_tracks_decode_the_same_from_json_and_protobuf() -> None:
+    image = common_pb2.ImagePoint(u=0.25, v=0.5)
+    ours = status_pb2.TrackedRobot(
+        id="our_robot_1", label="mr_stabs_mk2", ours=True, x=0.5, y=-1.0, yaw=0.25, image=image
+    )
+    theirs = status_pb2.TrackedRobot(id="their_robot_1", label="opponent", x=1.0)
+    message = status_pb2.Tracks(field_x=2.5, field_y=2.0, robots=[ours, theirs])
+    recorded = {
+        "field_x": 2.5,
+        "field_y": 2.0,
+        "field_outline": [[{"u": 0.0, "v": 0.0}, {"u": 1.0, "v": 1.0}]],
+        "robots": [
+            {
+                "id": "our_robot_1",
+                "label": "mr_stabs_mk2",
+                "ours": True,
+                "x": 0.5,
+                "y": -1.0,
+                "yaw": 0.25,
+                "image": {"u": 0.25, "v": 0.5},
+            },
+            {
+                "id": "their_robot_1",
+                "label": "opponent",
+                "ours": False,
+                "x": 1.0,
+                "y": 0.0,
+                "yaw": 0.0,
+            },
+        ],
+    }
+    from_proto = mcap_io.decode_tracks(_tracks_message(message.SerializeToString(), "protobuf"))
+    from_json = mcap_io.decode_tracks(_tracks_message(json.dumps(recorded).encode(), "json"))
+    assert from_proto == from_json
+    assert [r.image for r in from_proto.robots] == [(0.25, 0.5), None]
+
+
+def test_tracks_keep_the_stale_flag_of_older_recordings() -> None:
+    robot = {"id": "a", "label": "b", "ours": True, "x": 0, "y": 0, "yaw": 0, "stale": True}
+    payload = json.dumps({"robots": [robot]}).encode()
+    assert mcap_io.decode_tracks(_tracks_message(payload, "json")).robots[0].stale
 
 
 def test_frame_meta(recording: Path) -> None:
@@ -270,12 +318,12 @@ def test_robot_markers(recording: Path) -> None:
 def test_detections(recording: Path) -> None:
     dets = mcap_io.read_detections(recording, "/blob_detections")
     assert len(dets) == 1
-    assert dets[0].stamp_ns == round(STAMP * 1e9)
-    assert (dets[0].image_width, dets[0].image_height) == (1280, 720)
-    det = dets[0].detections[0]
+    assert mcap_io.detections_stamp_ns(dets[0]) == round(STAMP * 1e9)
+    assert (dets[0].w, dets[0].h) == (1280, 720)
+    det = dets[0].dets[0]
     assert (det.x1, det.y1, det.x2, det.y2) == (10.0, 20.0, 110.0, 120.0)
     assert det.label == "mr_stabs_mk1"
-    assert det.keypoints[0].confidence == 0.98
+    assert det.kps[0].confidence == 0.98
 
 
 def test_diagnostics(recording: Path) -> None:
@@ -294,6 +342,30 @@ def test_diagnostics(recording: Path) -> None:
     assert list(df["distance"]) == [0.75, None] or df["distance"].iloc[0] == 0.75
     assert df["nav/using_previous_robots"].iloc[1] == 0
     assert df["stage/tick/elapsed_ms"].iloc[1] == 12.5
+
+
+def test_both_diagnostics_encodings_decode_to_the_same_sections() -> None:
+    sections = {
+        "health": mcap_io.DiagnosticSection(
+            values={"count": 3, "gap": None, "mode": "auto", "rate": 59.5}, age_ms=3.5
+        ),
+        "tick": mcap_io.DiagnosticSection(3, "slow", {"elapsed_ms": 12.5}, 40.5, True),
+    }
+    text = json.dumps({name: asdict(section) for name, section in sections.items()}).encode()
+    binary = mcap_write.diagnostics_message(sections).SerializeToString()
+    topic = "/diagnostics/health"
+    for encoding, data in ((mcap_io.ENCODING_JSON, text), (mcap_io.ENCODING_PROTOBUF, binary)):
+        message = mcap_io.MessageBytes(data, encoding, "", topic)
+        assert mcap_io.decode_diagnostics(message) == sections
+        assert [s["name"] for s in mcap_io.decode_diagnostic_array(message)] == ["health"]
+
+
+def test_json_diagnostics_without_age_or_held_decode_as_fresh() -> None:
+    data = b'{"runner":{"level":0,"message":"","values":{"rate":60}}}'
+    message = mcap_io.MessageBytes(data, mcap_io.ENCODING_JSON, "", "/diagnostics/runner")
+    assert mcap_io.decode_diagnostics(message) == {
+        "runner": mcap_io.DiagnosticSection(values={"rate": 60})
+    }
 
 
 def test_legacy_diagnostics_topic_selects_per_module_channels(recording: Path) -> None:
@@ -350,7 +422,12 @@ def test_sysid_topics_round_trip_through_writer_and_sysid_io(tmp_path: Path) -> 
     }
     with mcap_write.McapWriter(path) as writer:
         writer.log_json(sysid_io.ROBOT_TAGS_TOPIC, tags, 10)
-        writer.log_json(sysid_io.ESPNOW_TELEMETRY_TOPIC, {"timestamp_ms": 7}, 20)
+        writer.log_json(
+            sysid_io.ESPNOW_TELEMETRY_TOPIC,
+            {"timestamp_ms": 7},
+            20,
+            schema=("auto_battlebot.EspNowTelemetry", "{}"),
+        )
     assert [f.image_stamp_ns for f in sysid_io.load_robot_tags(path)] == [5]
     telemetry = sysid_io.load_robot_telemetry(path)
     assert telemetry["timestamp_ms"].tolist() == [7]
