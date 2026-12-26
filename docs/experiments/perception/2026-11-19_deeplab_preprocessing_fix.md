@@ -200,11 +200,34 @@ Per-run sides: `field_fit_2026-11-20.csv`. Error is mean absolute side error aga
 - The 2026-11-19 reading of 2.09 m against 2.32 m mixed bad-view inits (frame 0 of 08-48-33,
   09-05-14, 09-50-47 and 11-17-26 is off the cage) with good ones.
 
+### Live ZED X One session (2026-12-04)
+
+Recording `auto_battlebot_row14_scratch_2026-12-04_04-10-00.mcap` comes from the ZED Box Mini (compute-2) on
+`mr_stabs_mk2_fid_zed_box` with `[mcap] ignored_topics = []`. It has 6 field inits 2.4 to 5.4 s apart, in a
+hallway with the fiducial board on a wood floor. Scored with
+`python -m auto_battlebot.segmentation.recorded_mask_agreement` (PR #65) against
+`field_deeplabv3p_r50_2026-07-29.pth`.
+
+| Arm | IoU vs recorded mask (6 inits) | Floor fraction |
+| --- | --- | --- |
+| `rgb, dataset, deployed` | 0.9966 | 0.507 |
+| `rgb, imagenet, deployed` | 0.9945 | 0.508 |
+| `rgb, dataset, training` | 0.9530 | 0.511 |
+| `bgr, dataset, deployed` | 0.7619 | 0.665 |
+| `bgr, imagenet, deployed` | 0.7505 | 0.674 |
+
+- `rgb, dataset, deployed` matches best on all 6 inits (0.9953 to 0.9980). The best BGR arm runs from 0.66
+  to 0.92 per init.
+- The BGR arms mark 16 points more of the frame as floor. In the overlays the extra area is walls,
+  doors, the chair and a blanket.
+- The `training` geometry arms score 0.95 because the deployed C++ path uses the `deployed` resize
+  and pad, as on the Jetson SVO check.
+
 ## Limitations
 
 - One checkpoint. A model trained on BGR by accident would show the opposite; this one was trained on
   RGB (`semantic_train.py` converts with `cv2.COLOR_BGR2RGB`).
-- The Jetson check (2026-11-20) is SVO playback of one recording, not a live camera session.
+- The live check (2026-12-04) is one indoor session with 6 inits, not a cage.
 - The field-fit comparison is 6 inits from 6 SVOs, with no ground-truth field pose.
 
 ## Next
