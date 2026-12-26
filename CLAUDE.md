@@ -97,6 +97,8 @@ All code is in namespace `auto_battlebot`. Interfaces live in `include/<module>/
 
 - No ROS. Live viz and recordings use Foxglove schemas over the Foxglove SDK
   (`docs/reference/recording/foxglove_recording_format.md`). Do not add ROS dependencies
+- Messages that cross a process, language, or device boundary are defined in `proto/`. Add a field
+  with the next free number; mark deleted numbers `reserved`
 - Prefer TOML config over compile-time switches for behavior changes
 
 ## Comments

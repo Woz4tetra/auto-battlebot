@@ -48,8 +48,7 @@ the wall clock.
 | `/keypoint_detections` | `protobuf` | `auto_battlebot.msg.Detections` | `protobuf` | yes |
 | `/keypoint_detections/annotations` | `protobuf` | `foxglove.ImageAnnotations` | `protobuf` | no, live only |
 | `/diagnostics/<module>` | `protobuf` | `auto_battlebot.msg.Diagnostics` | `protobuf` | yes |
-| `/robot/esp32_diagnostics` | `json` | `auto_battlebot.Esp32Diagnostics` | `jsonschema` | yes |
-| `/robot/espnow_telemetry` | `json` | `auto_battlebot.EspNowTelemetry` | `jsonschema` | yes |
+| `/robot/espnow_telemetry` | `protobuf` | `auto_battlebot.msg.RobotTelemetry` | `protobuf` | yes |
 | `/apriltag/robot_tags` | `protobuf` | `auto_battlebot.msg.AprilTagRobotTags` | `protobuf` | yes |
 | `/log` | `protobuf` | `foxglove.Log` | `protobuf` | yes |
 | `/status/system` | `protobuf` | `auto_battlebot.msg.status.System` | `protobuf` | yes |
@@ -61,10 +60,20 @@ the wall clock.
 | `/status/network` | `protobuf` | `auto_battlebot.msg.status.Network` | `protobuf` | yes |
 | `/command/<name>` | `protobuf` | `auto_battlebot.msg.command.<Name>` | `protobuf` | yes, recorder only |
 
-Protobuf schemas are the ones shipped with the Foxglove SDK (schema data is the serialized
-`FileDescriptorSet`, exactly what `foxglove::schemas::X::schema()` in C++ and
-`foxglove.schemas.X` in Python emit). The jsonschema texts left for older topics live in
-`auto_battlebot/recording/mcap_write.py`; the app writes none.
+Schema data is a serialized `FileDescriptorSet`. The `foxglove.*` schemas ship with the Foxglove
+SDK. The `auto_battlebot.msg.*` schemas are generated from `proto/auto_battlebot/msg/`:
+
+| Schema | File |
+| --- | --- |
+| `FrameMeta`, `Detections`, `AprilTagRobotTags` | `recording.proto` |
+| `Diagnostics` | `diagnostics.proto` |
+| `RobotTelemetry` | `telemetry.proto`, which holds a `link.Telemetry` from `link/link.proto` |
+| `status.*` | `status/status.proto` |
+| `command.*` | `command/command.proto` |
+| `calibration.*` | `calibration/calibration.proto` |
+
+Units, ranges, and when a field is absent are in the `.proto` field comments. The app writes no
+JSON channels. Older recordings hold these topics as JSON; see "Reading older files".
 
 Latched topics (the relay re-sends the last message to a newly subscribed client):
 `/field_mask`, `/field_mask/camera_info`, `/field_markers`, `/field_points`, `/hazard_markers`,
@@ -74,10 +83,9 @@ Latched topics (the relay re-sends the last message to a newly subscribed client
 
 The remote UI protocol. The messages are in `proto/auto_battlebot/msg/status/status.proto` and
 `command/command.proto`, and each names its topic, latch, and rate in a message option.
-Recordings from before protobuf carry the same topics as JSON named `auto_battlebot.status.*` and
-`auto_battlebot.command.*`. A message whose fields are all zero encodes to 0 bytes, which the
+A message whose fields are all zero encodes to 0 bytes, which the
 Foxglove SDK refuses to log. `OutputChannel::log_proto` sends one unknown field (number 536870911)
-in its place, which readers skip. `mcap_io.decode_tracks` and `verify_mcap` read both encodings.
+in its place, which readers skip.
 
 | Topic | Rate | Content |
 | --- | --- | --- |
@@ -148,18 +156,6 @@ Seeking into the middle of a GOP returns smeared frames; this is the same failur
 a `FileDescriptorSet`, so Foxglove and `mcap_protobuf` decode it without generated code.
 `image_stamp_ns` is a `uint64`.
 
-Recordings made before the protobuf change carry it as JSON with `auto_battlebot.FrameMeta` and a
-`jsonschema` schema. `image_stamp_ns` there is a string holding the decimal `uint64`, because it
-is above 2^53 and a JSON number would be rounded:
-
-```json
-{"image_stamp_ns": "1788011445339499712", "video_frame_index": 1234}
-```
-
-`mcap_io.decode_frame_meta` and `foxglove_adapters::decode_frame_meta` (which
-`VideoPlaybackCamera` uses) pick the decoder from the channel's `message_encoding` and return the
-same values from either form.
-
 `video_frame_index` is `-1` when video recording is off. It is the return value of
 `VideoEncoder::submit()`: the position of the frame's packet in the file (0, 1, 2... for exactly the frames that become packets), `-1` for a frame the
 encoder refused, and restarted from 0 each session. Playback reads it back as that position.
@@ -174,29 +170,12 @@ frame with the generation it read before `camera->get`, and `FoxglovePublisher` 
 frame_meta of a frame whose generation differs from the recorder's, so a frame taken before a
 toggle never lands in the next file with an index from the old encoder session.
 
-Recordings written before 2026-09-09 carry `svo_frame_index` and `svo_path` instead, from when
-the video lived in a separate `.svo2` file. `auto_battlebot.recording.mcap_io` reads the old
-names and reports the index as `video_frame_index`, which is what it always was.
-
 ## `/keypoint_detections`
 
 `auto_battlebot.msg.Detections` in `proto/auto_battlebot/msg/recording.proto`. `stamp` is the
 frame stamp in seconds, `w` and `h` are the image size, and each entry of `dets` has a box, a
 confidence, a class, and its keypoints in original-image pixels. `kps` is empty when the model
 emits no keypoints.
-
-JSON recordings carry the same field names in an `auto_battlebot.Detections` `jsonschema`
-channel, except that each `kps` entry is `[x, y, confidence]`. Boxes and keypoints there are
-rounded to 0.1 px and confidences to 4 decimals; protobuf carries the full doubles. Recordings
-made before the blob model was removed also carry `/blob_detections` in that format:
-
-```json
-{"stamp": 1788011445.339499712, "w": 1280, "h": 720,
- "dets": [{"x1": 10.0, "y1": 20.0, "x2": 110.0, "y2": 120.0, "conf": 0.9123,
-           "class_id": 0, "label": "mr_stabs_mk1", "kps": [[55.0, 70.0, 0.98]]}]}
-```
-
-`mcap_io.decode_detections` returns the generated class from either encoding.
 
 ## `/diagnostics/<module>` (protobuf)
 
@@ -232,62 +211,10 @@ them into `None` or `null`.
 
 `mcap_io.decode_diagnostics` returns every section by name, held ones included, from either
 encoding, with `level` as 0 OK, 1 WARN, 2 ERROR, 3 STALE. The proto enum is one higher, because its
-0 is `DIAGNOSTIC_LEVEL_UNSPECIFIED`. Recordings from before protobuf carry JSON named
-`auto_battlebot.Diagnostics`: one object keyed by subsection name, with the same five fields and
-levels 0 to 3.
+0 is `DIAGNOSTIC_LEVEL_UNSPECIFIED`.
 
 Foxglove plot path example:
 `/diagnostics/motion_profile_nav.sections[:]{key=="profile"}.value.values[:]{key=="angle_error_deg"}.value.number`.
-JSON recordings use `/diagnostics/motion_profile_nav.profile.values.angle_error_deg`.
-
-## `/robot/esp32_diagnostics` (JSON)
-
-Only recordings made before 2026-11-20 carry this topic; the app no longer has the WiFi client
-that wrote it. Those hold one message per 100 Hz record of the Mr Stabs Mk2 firmware's telemetry
-ring, polled over WiFi with `GET /telemetry`. The ring holds two minutes, so a link outage shorter
-than that delayed rows but lost none. `log_time` is `host_receive_ns`. The Python readers in
-`auto_battlebot/recording/sysid_io.py` still decode it.
-
-Recordings made before the ring (2026-10-13) hold one message per line of the firmware's event
-stream instead, every control loop in record mode, with `backfill` absent.
-
-```json
-{"host_receive_ns": 1788011445339499712, "timestamp_ms": 123457,
- "radio_connected": true, "armed": true, "a_percent": 50.0, "b_percent": 0.0,
- "button_state": false, "flip_switch": 0, "left_cmd": 48.0, "right_cmd": 52.0,
- "accel_x": 1.1, "accel_y": 0.0, "accel_z": 9.7, "is_upside_down": false,
- "loop_us": 905, "wifi_clients": 1, "orientation_x": 10.0, "orientation_y": 0.5,
- "orientation_z": -0.5, "pid_setpoint": 0.0, "pid_output": 0.0, "vbat": 15.842,
- "ibat": 3.12, "yaw_rate": 0.4, "yaw_rate_cmd": null, "seq": 88412, "backfill": true}
-```
-
-- `host_receive_ns`: app wall clock when the poll reply (or event-stream line) arrived, integer
-  nanoseconds. Every row of one poll shares it. A JSON integer
-  above 2^53, so a JavaScript consumer rounds it; Python reads it exactly.
-- `timestamp_ms`: the robot's `millis()`. The difference to `host_receive_ns` drifts with the two
-  clocks and jumps with WiFi latency; `esp32_diagnostics` diagnostics log it as `clock_offset_ms`.
-- `left_cmd`, `right_cmd`: per-motor commands after the heading PID and the mixer, percent. These
-  are the drivetrain's input.
-- `orientation_*`: BNO055 Euler angles in degrees. `accel_*`: BNO055 acceleration.
-- `vbat`: pack voltage from the INA228 in volts, `null` when the firmware predates the field or
-  prints `nan` (no INA228, or a failed read).
-- `ibat`: pack current from the INA228 in amps, positive while discharging, `null` under the same
-  conditions as `vbat`.
-- `yaw_rate`, `yaw_rate_cmd`: gyro yaw rate and the rate the yaw loop commands, deg/s clockwise.
-  `yaw_rate_cmd` is `null` when the loop is not running; both are `null` on older firmware.
-- `seq`: the ring's record number, +1 per 100 Hz record, starting at 0 on boot. A gap is records
-  the ring overwrote before a poll reached them. On event-stream recordings it counts sent lines
-  instead. `null` on older firmware.
-- `backfill`: true when the row waited in the ring, either for the next poll or for the link to
-  come back; only the newest row of a poll that caught up is false. A backfilled row's
-  `host_receive_ns` is late by that wait, so clock fits skip it. `null` on event-stream rows.
-- The motor guard fields (`motor_rise_left` through `erpm_crc_errors`) mean what they do on
-  `/robot/espnow_telemetry`, and are `null` on older firmware.
-- `wifi_clients` is not in the ring and reads 0.
-
-Link health (connected, rows per second, polls and failed polls, parse errors, backfilled and
-lost records, records still waiting in the ring, ring capacity, robot reboots, largest robot-clock
-gap, clock offset) goes to `/diagnostics/esp32_diagnostics` once a second.
 
 ## `/robot/espnow_telemetry` (`auto_battlebot.msg.RobotTelemetry`)
 
@@ -298,28 +225,7 @@ unchanged in `robot`. The host adds `host_receive_ns`, `transport`, and `round_t
 is `host_receive_ns`. The IMU, motor guard, and link fields sit in `robot.imu`, `robot.guard`, and
 `robot.espnow`, so a plot path is `/robot/espnow_telemetry.robot.guard.guard_scale`.
 
-Older recordings carry the same leaf names as one flat JSON object:
-
-```json
-{"host_receive_ns": 1788011445339499712, "timestamp_ms": 123457, "loop_us": 905,
- "a_percent": 50.0, "b_percent": 0.0, "left_cmd": 48.0, "right_cmd": 52.0,
- "accel_x": 1.1, "accel_y": 0.0, "accel_z": 9.7, "orientation_x": 10.0,
- "orientation_y": 0.5, "orientation_z": -0.5, "pid_setpoint": 0.0, "pid_output": 0.0,
- "vbat": 15.842, "ibat": 3.12, "yaw_rate": 0.4, "yaw_rate_cmd": null,
- "linear_accel_x": 0.42, "linear_accel_y": -0.05, "linear_accel_z": 0.11, "gyro_x": 1.2,
- "gyro_y": -0.8, "imu_calib_sys": 3, "imu_calib_gyro": 3, "imu_calib_accel": 1, "imu_calib_mag": 0,
- "radio_connected": true, "armed": true, "autonomy_enabled": true, "button_state": false,
- "flip_switch": 0, "is_upside_down": false, "espnow_active": false, "espnow_channel": 1,
- "espnow_age_ms": 3, "espnow_seq": 4211, "jetson_tx_us": 912034511, "espnow_lq": 100,
- "telemetry_seq": 30517, "motor_rise_left": 12.4, "motor_rise_right": 11.9,
- "motor_speed_left": 410.2, "motor_speed_right": -398.7, "motor_amps_left": 6.1,
- "motor_amps_right": 5.8, "guard_scale": 1.0, "guard_gain": 1.04, "guard_state": 1,
- "guard_sensors": 0, "stall_flags": 0, "erpm_crc_errors": 0, "round_trip_us": 6120}
-```
-
-- The fields shared with `/robot/esp32_diagnostics` mean the same thing. In JSON recordings
-  every float is `null` when the firmware sends NaN. In protobuf, `null` below means the field is
-  absent.
+- `null` below means the field is absent.
 - `vbat`, `ibat`: INA238 pack volts and amps, `ibat` positive while discharging. Both are `null`
   when the INA238 is absent. `yaw_rate`, `yaw_rate_cmd`: deg/s clockwise; `yaw_rate_cmd` is `null`
   when the yaw loop is not running.
@@ -363,23 +269,7 @@ detection so gaps are explicit. The corners are the measurement: the video is lo
 let PnP be re-solved offline with a revised tag size or intrinsics. `log_time` is
 `image_stamp_ns`.
 
-The message is `auto_battlebot.msg.AprilTagRobotTags`. JSON recordings carry it in an
-`auto_battlebot.AprilTagRobotTags` `jsonschema` channel with corners as `[u, v]`, `roi` as
-`[x, y, w, h]` or `null`, and `decision_margin` as `null`. `sysid_io.decode_robot_tags` reads
-both:
-
-```json
-{"image_stamp_ns": 1788011445339499776, "frame_id": "camera",
- "camera": {"fx": 665.0, "fy": 716.0, "cx": 960.0, "cy": 600.0, "width": 1920, "height": 1200},
- "tag_size_m": 0.064, "roi": [820, 410, 240, 236],
- "detections": [{"id": 76,
-                 "corners": [[900.1, 480.2], [960.3, 481.0], [959.8, 540.9], [899.7, 540.1]],
-                 "decision_margin": null,
-                 "solutions": [{"rvec": [3.1, 0.02, 0.1], "tvec": [-0.05, 0.02, 0.71],
-                                "reprojection_error_px": 0.12},
-                               {"rvec": [2.9, -0.3, 0.1], "tvec": [-0.05, 0.02, 0.71],
-                                "reprojection_error_px": 0.35}]}]}
-```
+The message is `auto_battlebot.msg.AprilTagRobotTags`.
 
 - `image_stamp_ns`: the frame's `Header.stamp` times 1e9, rounded. The stamp is a double, so this
   is within about 250 ns of `/camera/frame_meta`'s exact stamp, not equal to it; join on the
@@ -514,11 +404,10 @@ Every frame is `[u32 len][u8 kind][body]`, little-endian, `len` counting `kind` 
   (`u32 len` + bytes): topic, message encoding, schema name, schema encoding, schema data.
 - kind 1 `MESSAGE`: `u32 channel_id`, `u64 log_time_ns`, payload to end of frame.
 - kind 2 `SUBSCRIBER_COUNT` (relay to app): `u32 channel_id`, `u32 count`.
-- kind 3 `CLIENT_MESSAGE` (relay to app): length-prefixed topic, then the payload to the end of
-  the frame. A Foxglove client published it; the relay advertises `clientPublish` with the
-  `json` encoding and forwards every client message. The app decodes `/command/<name>` against
-  `RemoteTopics::commands` in `include/remote/protocol.hpp` and refuses a payload with a missing
-  field or a wrong type. `/command/reinit_field` takes `{}` (or an empty payload) and
+- kind 3 `CLIENT_MESSAGE` (relay to app): length-prefixed topic and encoding, then the payload to the
+  end of the frame. A Foxglove client published it; the relay advertises `clientPublish` with the
+  `json` and `protobuf` encodings and forwards every client message. The app decodes
+  `/command/<name>` with `decode_command`, whose rules are in `docs/reference/remote/protocol.md`. `/command/reinit_field` takes `{}` (or an empty payload) and
   reinitializes the field, same as the UI tile or the init button.
 
 A frame whose `len` exceeds `kMaxFrameBytes` (64 MiB, `include/viz/frame.hpp`) is a corrupt
@@ -532,6 +421,145 @@ second app connecting while one is attached is accepted and closed at once (the 
 retries quietly every second), so a dev replay next to a service instance cannot fight over the
 relay.
 
+## Reading older files
+
+Recordings from before the protobuf change (2026-12) hold the `auto_battlebot` topics as JSON with
+a `jsonschema` schema. Readers pick the decoder from each channel's `message_encoding` and return
+the same values from either form. Nothing in the app writes these layouts.
+
+| Topic | JSON schema name | Reader |
+| --- | --- | --- |
+| `/camera/frame_meta` | `auto_battlebot.FrameMeta` | `mcap_io.decode_frame_meta`, `foxglove_adapters::decode_frame_meta` |
+| `/keypoint_detections`, `/blob_detections` | `auto_battlebot.Detections` | `mcap_io.decode_detections` |
+| `/diagnostics/<module>` | `auto_battlebot.Diagnostics` | `mcap_io.decode_diagnostics` |
+| `/robot/espnow_telemetry`, `/robot/esp32_diagnostics` | `auto_battlebot.EspNowTelemetry`, `auto_battlebot.Esp32Diagnostics` | `sysid_io.load_robot_telemetry` |
+| `/apriltag/robot_tags` | `auto_battlebot.AprilTagRobotTags` | `sysid_io.decode_robot_tags` |
+| `/status/*`, `/command/*` | `auto_battlebot.status.*`, `auto_battlebot.command.*` | `mcap_io.decode_tracks`, `verify_mcap` |
+
+`McapWriter.log_json` stays for the legacy converters and for tests that write old files. The
+caller passes the schema.
+
+### `/camera/frame_meta`
+
+`image_stamp_ns` is a string holding the decimal `uint64`, because it is above 2^53 and a JSON
+number would be rounded:
+
+```json
+{"image_stamp_ns": "1788011445339499712", "video_frame_index": 1234}
+```
+
+Recordings written before 2026-09-09 carry `svo_frame_index` and `svo_path` instead, from when
+the video lived in a separate `.svo2` file. `auto_battlebot.recording.mcap_io` reads the old
+names and reports the index as `video_frame_index`, which is what it always was.
+
+### `/keypoint_detections` and `/blob_detections`
+
+The field names match `Detections`, except that each `kps` entry is `[x, y, confidence]`. Boxes and
+keypoints are rounded to 0.1 px and confidences to 4 decimals; protobuf carries the full doubles.
+Only recordings made before the blob model was removed carry `/blob_detections`:
+
+```json
+{"stamp": 1788011445.339499712, "w": 1280, "h": 720,
+ "dets": [{"x1": 10.0, "y1": 20.0, "x2": 110.0, "y2": 120.0, "conf": 0.9123,
+           "class_id": 0, "label": "mr_stabs_mk1", "kps": [[55.0, 70.0, 0.98]]}]}
+```
+
+`scripts/convert_ros1_mcap.py` writes both topics as protobuf.
+
+### `/diagnostics/<module>`
+
+One object keyed by subsection name, with the same five fields and levels 0 to 3. A plot path is
+`/diagnostics/motion_profile_nav.profile.values.angle_error_deg`.
+
+### `/robot/espnow_telemetry`
+
+The same leaf names as one flat JSON object. Every float is `null` when the firmware sends NaN:
+
+```json
+{"host_receive_ns": 1788011445339499712, "timestamp_ms": 123457, "loop_us": 905,
+ "a_percent": 50.0, "b_percent": 0.0, "left_cmd": 48.0, "right_cmd": 52.0,
+ "accel_x": 1.1, "accel_y": 0.0, "accel_z": 9.7, "orientation_x": 10.0,
+ "orientation_y": 0.5, "orientation_z": -0.5, "pid_setpoint": 0.0, "pid_output": 0.0,
+ "vbat": 15.842, "ibat": 3.12, "yaw_rate": 0.4, "yaw_rate_cmd": null,
+ "linear_accel_x": 0.42, "linear_accel_y": -0.05, "linear_accel_z": 0.11, "gyro_x": 1.2,
+ "gyro_y": -0.8, "imu_calib_sys": 3, "imu_calib_gyro": 3, "imu_calib_accel": 1, "imu_calib_mag": 0,
+ "radio_connected": true, "armed": true, "autonomy_enabled": true, "button_state": false,
+ "flip_switch": 0, "is_upside_down": false, "espnow_active": false, "espnow_channel": 1,
+ "espnow_age_ms": 3, "espnow_seq": 4211, "jetson_tx_us": 912034511, "espnow_lq": 100,
+ "telemetry_seq": 30517, "motor_rise_left": 12.4, "motor_rise_right": 11.9,
+ "motor_speed_left": 410.2, "motor_speed_right": -398.7, "motor_amps_left": 6.1,
+ "motor_amps_right": 5.8, "guard_scale": 1.0, "guard_gain": 1.04, "guard_state": 1,
+ "guard_sensors": 0, "stall_flags": 0, "erpm_crc_errors": 0, "round_trip_us": 6120}
+```
+
+The fields shared with `/robot/esp32_diagnostics` mean the same thing.
+
+### `/robot/esp32_diagnostics`
+
+Only recordings made before 2026-11-20 carry this topic; the app no longer has the WiFi client
+that wrote it. Those hold one message per 100 Hz record of the Mr Stabs Mk2 firmware's telemetry
+ring, polled over WiFi with `GET /telemetry`. The ring holds two minutes, so a link outage shorter
+than that delayed rows but lost none. `log_time` is `host_receive_ns`. The Python readers in
+`auto_battlebot/recording/sysid_io.py` still decode it.
+
+Recordings made before the ring (2026-10-13) hold one message per line of the firmware's event
+stream instead, every control loop in record mode, with `backfill` absent.
+
+```json
+{"host_receive_ns": 1788011445339499712, "timestamp_ms": 123457,
+ "radio_connected": true, "armed": true, "a_percent": 50.0, "b_percent": 0.0,
+ "button_state": false, "flip_switch": 0, "left_cmd": 48.0, "right_cmd": 52.0,
+ "accel_x": 1.1, "accel_y": 0.0, "accel_z": 9.7, "is_upside_down": false,
+ "loop_us": 905, "wifi_clients": 1, "orientation_x": 10.0, "orientation_y": 0.5,
+ "orientation_z": -0.5, "pid_setpoint": 0.0, "pid_output": 0.0, "vbat": 15.842,
+ "ibat": 3.12, "yaw_rate": 0.4, "yaw_rate_cmd": null, "seq": 88412, "backfill": true}
+```
+
+- `host_receive_ns`: app wall clock when the poll reply (or event-stream line) arrived, integer
+  nanoseconds. Every row of one poll shares it. A JSON integer
+  above 2^53, so a JavaScript consumer rounds it; Python reads it exactly.
+- `timestamp_ms`: the robot's `millis()`. The difference to `host_receive_ns` drifts with the two
+  clocks and jumps with WiFi latency; `esp32_diagnostics` diagnostics log it as `clock_offset_ms`.
+- `left_cmd`, `right_cmd`: per-motor commands after the heading PID and the mixer, percent. These
+  are the drivetrain's input.
+- `orientation_*`: BNO055 Euler angles in degrees. `accel_*`: BNO055 acceleration.
+- `vbat`: pack voltage from the INA228 in volts, `null` when the firmware predates the field or
+  prints `nan` (no INA228, or a failed read).
+- `ibat`: pack current from the INA228 in amps, positive while discharging, `null` under the same
+  conditions as `vbat`.
+- `yaw_rate`, `yaw_rate_cmd`: gyro yaw rate and the rate the yaw loop commands, deg/s clockwise.
+  `yaw_rate_cmd` is `null` when the loop is not running; both are `null` on older firmware.
+- `seq`: the ring's record number, +1 per 100 Hz record, starting at 0 on boot. A gap is records
+  the ring overwrote before a poll reached them. On event-stream recordings it counts sent lines
+  instead. `null` on older firmware.
+- `backfill`: true when the row waited in the ring, either for the next poll or for the link to
+  come back; only the newest row of a poll that caught up is false. A backfilled row's
+  `host_receive_ns` is late by that wait, so clock fits skip it. `null` on event-stream rows.
+- The motor guard fields (`motor_rise_left` through `erpm_crc_errors`) mean what they do on
+  `/robot/espnow_telemetry`, and are `null` on older firmware.
+- `wifi_clients` is not in the ring and reads 0.
+
+Link health (connected, rows per second, polls and failed polls, parse errors, backfilled and
+lost records, records still waiting in the ring, ring capacity, robot reboots, largest robot-clock
+gap, clock offset) goes to `/diagnostics/esp32_diagnostics` once a second.
+
+### `/apriltag/robot_tags`
+
+Corners are `[u, v]`, `roi` is `[x, y, w, h]` or `null`, and `decision_margin` is `null`:
+
+```json
+{"image_stamp_ns": 1788011445339499776, "frame_id": "camera",
+ "camera": {"fx": 665.0, "fy": 716.0, "cx": 960.0, "cy": 600.0, "width": 1920, "height": 1200},
+ "tag_size_m": 0.064, "roi": [820, 410, 240, 236],
+ "detections": [{"id": 76,
+                 "corners": [[900.1, 480.2], [960.3, 481.0], [959.8, 540.9], [899.7, 540.1]],
+                 "decision_margin": null,
+                 "solutions": [{"rvec": [3.1, 0.02, 0.1], "tvec": [-0.05, 0.02, 0.71],
+                                "reprojection_error_px": 0.12},
+                               {"rvec": [2.9, -0.3, 0.1], "tvec": [-0.05, 0.02, 0.71],
+                                "reprojection_error_px": 0.35}]}]}
+```
+
 ## Design notes
 
 ### Frame identity
@@ -540,7 +568,7 @@ relay.
 
 ### Detections
 
-Raw detector output (`/keypoint_detections`) is captured in original-image pixel coordinates before the keypoint collapse, so offline tools can score the model itself. The JSON payload is `{"stamp":<sec>,"w":<px>,"h":<px>,"dets":[{"x1","y1","x2","y2","conf","class_id","label","kps"}]}`.
+Raw detector output (`/keypoint_detections`) is captured in original-image pixel coordinates before the keypoint collapse, so offline tools can score the model itself.
 
 ### Behavior mode and targets
 

@@ -45,6 +45,7 @@ def _write_recording(path: Path, log_lines: list[str], frame_meta_paths: list[st
                 "/camera/frame_meta",
                 {"image_stamp_ns": "1", "video_frame_index": i, "svo_path": svo_path},
                 2_000 + i,
+                schema=("auto_battlebot.FrameMeta", "{}"),
             )
 
 

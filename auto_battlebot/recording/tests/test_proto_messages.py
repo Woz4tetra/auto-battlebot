@@ -49,6 +49,7 @@ def _write_both(path: Path) -> None:
             "/camera/frame_meta",
             {"image_stamp_ns": str(STAMP_ABOVE_2_POW_53), "video_frame_index": 42},
             1,
+            schema=("auto_battlebot.FrameMeta", "{}"),
         )
         writer.log_proto("/camera/frame_meta_pb", golden_frame_meta(), 2)
 
@@ -122,7 +123,9 @@ def test_detections_decode_the_same_from_both_encodings(tmp_path: Path) -> None:
     }
     path = tmp_path / "detections.mcap"
     with mcap_write.McapWriter(path) as writer:
-        writer.log_json(mcap_io.BLOB_DETECTIONS_TOPIC, legacy, 1)
+        writer.log_json(
+            mcap_io.BLOB_DETECTIONS_TOPIC, legacy, 1, schema=("auto_battlebot.Detections", "{}")
+        )
         writer.log_proto(mcap_io.KEYPOINT_DETECTIONS_TOPIC, golden, 2)
     assert mcap_io.read_detections(path, mcap_io.BLOB_DETECTIONS_TOPIC) == [golden]
     assert mcap_io.read_detections(path, mcap_io.KEYPOINT_DETECTIONS_TOPIC) == [golden]

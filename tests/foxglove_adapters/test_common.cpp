@@ -1,7 +1,5 @@
 #include <gtest/gtest.h>
 
-#include <cmath>
-
 #include "foxglove_adapters/common.hpp"
 
 namespace auto_battlebot {
@@ -27,18 +25,6 @@ TEST(FoxgloveCommonTest, TimestampZeroForUnstamped) {
 TEST(FoxgloveCommonTest, FrameIdIsLowerCaseEnumName) {
     EXPECT_EQ(foxglove_adapters::frame_id_string(FrameId::CAMERA_WORLD), "camera_world");
     EXPECT_EQ(foxglove_adapters::frame_id_string(FrameId::OUR_ROBOT_1), "our_robot_1");
-}
-
-TEST(FoxgloveCommonTest, JsonEscape) {
-    EXPECT_EQ(foxglove_adapters::json_escape("a\"b\\c\nd"), "a\\\"b\\\\c\\nd");
-    EXPECT_EQ(foxglove_adapters::json_escape("plain/path.svo2"), "plain/path.svo2");
-}
-
-TEST(FoxgloveCommonTest, JsonNumberRoundTripsAndNullsNonFinite) {
-    EXPECT_EQ(foxglove_adapters::json_number(12.5), "12.5");
-    EXPECT_EQ(foxglove_adapters::json_number(3.0), "3");
-    EXPECT_EQ(foxglove_adapters::json_number(std::nan("")), "null");
-    EXPECT_EQ(foxglove_adapters::json_number(INFINITY), "null");
 }
 
 }  // namespace auto_battlebot
