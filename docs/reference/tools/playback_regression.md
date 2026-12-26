@@ -106,12 +106,8 @@ Two lockstep runs of the same code on one machine class agree when:
   transmitter commands, rounded to 6 decimals.
 
 The machine class is `<arch>_sm<compute capability>_trt<major.minor>_zed<major.minor>`, for
-example `x86_64_sm89_trt10.14_zed5.5`. TensorRT engines and ZED depth are both tied to it.
-
-On x86 the engine builders use the pip TensorRT pinned in `pyproject.toml`. `run_clip` puts that
-wheel's `tensorrt_libs/` first on the app's `LD_LIBRARY_PATH`, and `trt<major.minor>` and the engine
-cache key name the wheel's version. A system or CUDA copy of `libnvinfer.so.10` then has no effect on
-a clip. The Jetson has no wheel, so the app and the builder both use the apt library there.
+example `x86_64_sm89_trt10.14_zed5.5`. TensorRT engines and ZED depth are both tied to it. `trt` is
+the TensorRT the app loads: the first `libnvinfer.so.10` in `ldconfig -p`.
 
 ### Remaining source of difference
 
@@ -138,6 +134,8 @@ The reference is `<dir>/<machine class>.json`: the last 7 runs, oldest first, ea
 checks and the first run's series, about 600 KB per run for 3 clips. The check appends this run
 after every run, pass or fail, so an intended change turns one run red and the next compares
 against it. With no stored run for the machine class or the clip, only the two-run check gates.
+Both CI nightlies run the lockstep tier, the Jetson and megamind, each against its own file, so
+the first x86 nightly gates on its two runs alone and writes the first x86 reference.
 Both CI nightlies run the lockstep tier, the Jetson and megamind, each against its own file, so
 the first x86 nightly gates on its two runs alone and writes the first x86 reference.
 

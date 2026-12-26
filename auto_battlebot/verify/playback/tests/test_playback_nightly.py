@@ -327,54 +327,26 @@ def test_one_run_per_clip_skips_the_determinism_check() -> None:
 def test_run_clip_runs_the_app_from_its_own_checkout(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    seen: list[tuple[list[str], Path, dict[str, str]]] = []
+    seen: list[tuple[list[str], Path]] = []
 
     def run(
         command: list[str],
         cwd: Path,
-        env: dict[str, str],
         stdout: IO[str],
         stderr: int,
         timeout: float,
         check: bool,
     ) -> subprocess.CompletedProcess[bytes]:
-        seen.append((command, cwd, env))
+        seen.append((command, cwd))
         (tmp_path / "out" / "x.mcap").write_bytes(b"")
         return subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setattr(clips.subprocess, "run", run)
-    monkeypatch.setattr(clips, "wheel_tensorrt_dir", lambda: Path("/wheel"))
-    monkeypatch.setenv("LD_LIBRARY_PATH", "/other")
     c = clips.Clip("clip", "rec", "mrs_buff_mk3", 10, 0, Path("/x.svo2"))
     clips.run_clip(c, "lockstep", tmp_path / "out", tmp_path / "side")
-    ((command, cwd, env),) = seen
+    ((command, cwd),) = seen
     assert command[0] == str(tmp_path / "side" / "build" / "auto_battlebot")
     assert cwd == tmp_path / "side"
-    assert env["LD_LIBRARY_PATH"] == "/wheel:/other"
-
-
-def test_tensorrt_tag_follows_the_wheel_that_builds_the_engines(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    wheel, system = tmp_path / "wheel", tmp_path / "system"
-    wheel.mkdir()
-    system.mkdir()
-    (wheel / "libnvinfer_builder_resource_sm86.so.10.14.1").touch()
-    (system / "libnvinfer.so.10.16.0").touch()
-    (system / "libnvinfer.so.10").symlink_to("libnvinfer.so.10.16.0")
-    monkeypatch.setattr(clips, "SYSTEM_LIB_DIRS", (system,))
-    monkeypatch.setattr(clips, "wheel_tensorrt_dir", lambda: wheel)
-    assert clips.tensorrt_tag() == "trt10.14"
-    monkeypatch.setattr(clips, "wheel_tensorrt_dir", lambda: None)
-    assert clips.tensorrt_tag() == "trt10.16"
-
-
-def test_app_environment_is_untouched_without_a_tensorrt_wheel(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(clips, "wheel_tensorrt_dir", lambda: None)
-    monkeypatch.setenv("LD_LIBRARY_PATH", "/other")
-    assert clips.app_environment()["LD_LIBRARY_PATH"] == "/other"
 
 
 def test_check_cli_takes_a_reference_runs_and_app_root() -> None:
