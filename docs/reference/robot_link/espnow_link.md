@@ -35,6 +35,8 @@ The app logs `robot sends telemetry but receives no commands` under `espnow_tran
   the dongle and for the EdgeTX handset, so the control loop keeps cycling. The transmitter reads as
   disconnected until the new port is ready, and commands from that time are dropped. Only the open at
   startup runs on the caller's thread.
+- `SerialPort::open()` sets `O_CLOEXEC`, so `tegrastats` and other child processes do not hold the
+  port. The kernel shuts the port down when the app closes it, and every open runs the full USB setup.
 - `reset_dongle()` in `espnow_diag.py` is the one deliberate reset: DTR low, then RTS low, then both high again.
 - The scripts import `auto_battlebot`, so they need the repo venv.
 
