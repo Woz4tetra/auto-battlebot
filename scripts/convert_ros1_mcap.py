@@ -129,19 +129,10 @@ def _convert_frame_meta(
     writer.log_proto(topic, meta, log_time)
 
 
-def _assert_contract_json(text: str) -> None:
-    """Raise if the payload is not valid JSON."""
-    json.loads(text)
-
-
 def _convert_string(writer: mcap_write.McapWriter, topic: str, data: bytes, log_time: int) -> None:
     text = _ros1_decode_string(data)
-    if topic == mcap_io.KEYPOINT_DETECTIONS_TOPIC:
+    if topic in (mcap_io.KEYPOINT_DETECTIONS_TOPIC, mcap_io.BLOB_DETECTIONS_TOPIC):
         writer.log_proto(topic, mcap_io.detections_from_json(json.loads(text)), log_time)
-        return
-    if topic in mcap_write.JSON_TOPIC_SCHEMAS:
-        _assert_contract_json(text)
-        writer.log_json(topic, text, log_time)
         return
     schema = SVO_FRAME_SCHEMA if topic == SVO_FRAME_TOPIC else GENERIC_JSON_SCHEMA
     try:

@@ -45,9 +45,5 @@ foxglove::schemas::Pose to_pose(const Pose &pose);
 foxglove::schemas::Pose identity_pose();
 foxglove::schemas::Pose pose_at(double x, double y, double z);
 
-std::string json_escape(const std::string &value);
-
-std::string json_number(double value);
-
 }  // namespace foxglove_adapters
 }  // namespace auto_battlebot

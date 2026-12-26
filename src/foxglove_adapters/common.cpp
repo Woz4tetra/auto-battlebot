@@ -1,9 +1,7 @@
 #include "foxglove_adapters/common.hpp"
 
 #include <algorithm>
-#include <charconv>
 #include <cmath>
-#include <cstdio>
 
 namespace auto_battlebot {
 namespace foxglove_adapters {
@@ -60,46 +58,6 @@ foxglove::schemas::Pose pose_at(double x, double y, double z) {
     out.position = to_vector3(x, y, z);
     out.orientation = to_quaternion(1.0, 0.0, 0.0, 0.0);
     return out;
-}
-
-std::string json_escape(const std::string &value) {
-    std::string escaped;
-    escaped.reserve(value.size() + 8);
-    for (const unsigned char c : value) {
-        switch (c) {
-            case '"':
-                escaped += "\\\"";
-                break;
-            case '\\':
-                escaped += "\\\\";
-                break;
-            case '\n':
-                escaped += "\\n";
-                break;
-            case '\r':
-                escaped += "\\r";
-                break;
-            case '\t':
-                escaped += "\\t";
-                break;
-            default:
-                if (c < 0x20) {
-                    char buf[8];
-                    std::snprintf(buf, sizeof(buf), "\\u%04x", c);
-                    escaped += buf;
-                } else {
-                    escaped += static_cast<char>(c);
-                }
-        }
-    }
-    return escaped;
-}
-
-std::string json_number(double value) {
-    if (!std::isfinite(value)) return "null";
-    char buf[32];
-    auto result = std::to_chars(buf, buf + sizeof(buf), value);
-    return std::string(buf, result.ptr);
 }
 
 }  // namespace foxglove_adapters

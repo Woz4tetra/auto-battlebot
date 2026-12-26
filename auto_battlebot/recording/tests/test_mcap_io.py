@@ -44,6 +44,7 @@ def recording(tmp_path_factory: pytest.TempPathFactory) -> Path:
             "/camera/frame_meta",
             {"image_stamp_ns": str(IMAGE_STAMP_NS_ABOVE_2_POW_53), "video_frame_index": 42},
             LOG_TIME,
+            schema=("auto_battlebot.FrameMeta", "{}"),
         )
         matrix = np.eye(4)
         matrix[:3, :3] = mcap_io.quaternion_to_rotation(0.0, 0.0, np.sin(0.3), np.cos(0.3))
@@ -145,6 +146,7 @@ def recording(tmp_path_factory: pytest.TempPathFactory) -> Path:
                 ],
             },
             LOG_TIME,
+            schema=("auto_battlebot.Detections", "{}"),
         )
         writer.log_diagnostics(
             "pursuit_nav",
@@ -421,7 +423,9 @@ def test_sysid_topics_round_trip_through_writer_and_sysid_io(tmp_path: Path) -> 
         "detections": [],
     }
     with mcap_write.McapWriter(path) as writer:
-        writer.log_json(sysid_io.ROBOT_TAGS_TOPIC, tags, 10)
+        writer.log_json(
+            sysid_io.ROBOT_TAGS_TOPIC, tags, 10, schema=("auto_battlebot.AprilTagRobotTags", "{}")
+        )
         writer.log_json(
             sysid_io.ESPNOW_TELEMETRY_TOPIC,
             {"timestamp_ms": 7},
@@ -434,7 +438,12 @@ def test_sysid_topics_round_trip_through_writer_and_sysid_io(tmp_path: Path) -> 
 
     diagnostics_path = tmp_path / "diag.mcap"
     with mcap_write.McapWriter(diagnostics_path) as writer:
-        writer.log_json(sysid_io.ESP32_DIAGNOSTICS_TOPIC, {"timestamp_ms": 9}, 30)
+        writer.log_json(
+            sysid_io.ESP32_DIAGNOSTICS_TOPIC,
+            {"timestamp_ms": 9},
+            30,
+            schema=("auto_battlebot.Esp32Diagnostics", "{}"),
+        )
     assert sysid_io.load_robot_telemetry(diagnostics_path)["timestamp_ms"].tolist() == [9]
 
 

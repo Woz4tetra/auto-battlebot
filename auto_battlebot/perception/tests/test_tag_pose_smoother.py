@@ -379,12 +379,18 @@ def write_mcap(session: Session, path: Path) -> Path:
                 stamp,
             )
         for payload, log_ns in zip(session.frames, session.frame_log_ns):
-            writer.log_json(sysid_io.ROBOT_TAGS_TOPIC, payload, log_ns)
+            writer.log_json(
+                sysid_io.ROBOT_TAGS_TOPIC,
+                payload,
+                log_ns,
+                schema=("auto_battlebot.AprilTagRobotTags", "{}"),
+            )
         for event in session.esp32:
             writer.log_json(
                 sysid_io.ESP32_DIAGNOSTICS_TOPIC,
                 event,
                 event["host_receive_ns"],
+                schema=("auto_battlebot.Esp32Diagnostics", "{}"),
             )
         for log_ns, ch in session.sticks:
             writer.log_diagnostics(
