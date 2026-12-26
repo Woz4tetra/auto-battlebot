@@ -85,12 +85,12 @@ def run_main_with_service(
     image = tmp_path / "firmware.bin"
     image.write_bytes(b"\x00")
 
-    def refuse_port(port: str, baud: int, timeout: float) -> None:
+    def refuse_port(port: str, timeout: float) -> None:
         raise serial.SerialException("busy")
 
     monkeypatch.setattr(ota, "service_active", lambda: active)
     monkeypatch.setattr(ota, "systemctl", calls.append)
-    monkeypatch.setattr(ota, "open_esp32_serial", refuse_port)
+    monkeypatch.setattr(ota, "open_dongle", refuse_port)
     monkeypatch.setattr(sys, "argv", ["espnow_ota.py", str(image), "--manage-service"])
     assert ota.main() == 1
     return calls

@@ -14,6 +14,7 @@ const size_t SERIAL_OVERHEAD = 6;
 static_assert(SERIAL_OVERHEAD == sizeof(SERIAL_MAGIC) + 1 + 1 + 2,
               "serial frame is magic, type, length, crc");
 const size_t SERIAL_MAX_FRAME = SERIAL_OVERHEAD + 255;
+const uint8_t SERIAL_PARSER_FLUSH[SERIAL_MAX_FRAME] = {};
 
 const uint8_t CHANNEL_OVERRIDE = 1;
 

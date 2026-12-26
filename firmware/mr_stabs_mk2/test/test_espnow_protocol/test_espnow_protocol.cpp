@@ -105,6 +105,26 @@ TEST(SerialFrameParser, CorruptFrameDoesNotHideTheNextOne) {
     EXPECT_GE(parser.crc_errors(), 1u);
 }
 
+TEST(SerialFrameParser, FlushFreesAPartialFrameOfAnyClaimedLength) {
+    const auto next = serial_frame(MSG_COMMAND, {1, 2, 3});
+    for (int claimed = 0; claimed <= 255; claimed++) {
+        const uint8_t length = static_cast<uint8_t>(claimed);
+        for (const std::vector<uint8_t> &partial :
+             {std::vector<uint8_t>{0x7B}, std::vector<uint8_t>{0x7B, 0xB0, MSG_TELEMETRY, length},
+              std::vector<uint8_t>{0x7B, 0xB0, MSG_TELEMETRY, 255, 0x7B, 0xB0, MSG_TELEMETRY,
+                                   length}}) {
+            SerialFrameParser parser;
+            std::vector<Received> got;
+            parser.feed(partial.data(), partial.size(), collect, &got);
+            parser.feed(SERIAL_PARSER_FLUSH, sizeof(SERIAL_PARSER_FLUSH), collect, &got);
+            EXPECT_EQ(parser.buffered(), 0u) << "claimed length " << claimed;
+            parser.feed(next.data(), next.size(), collect, &got);
+            ASSERT_EQ(got.size(), 1u) << "claimed length " << claimed;
+            EXPECT_EQ(got[0].payload, (std::vector<uint8_t>{1, 2, 3}));
+        }
+    }
+}
+
 TEST(AirFrame, RoundTripsAndRejectsForeignMagic) {
     uint8_t out[AIR_MAX_FRAME];
     const uint8_t payload[] = {1, 2, 3};

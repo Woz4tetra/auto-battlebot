@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 #include <pty.h>
 #include <sys/inotify.h>
+#include <termios.h>
 #include <unistd.h>
 
 #include <chrono>
@@ -74,6 +75,7 @@ TEST_F(EspNowTransmitterPtyTest, SendsProcessedCommandsWithIncreasingSeqOnlyWhil
     EspNowTransmitter transmitter(config, nullptr, nullptr);
     ASSERT_TRUE(transmitter.initialize());
 
+    read_master();
     transmitter.send({0.5, 0.0, 0.25});
     EXPECT_TRUE(read_master().empty());
 
@@ -96,6 +98,46 @@ TEST_F(EspNowTransmitterPtyTest, SendsProcessedCommandsWithIncreasingSeqOnlyWhil
     EXPECT_FLOAT_EQ(first.channel_a(), 0.5f);
     EXPECT_FLOAT_EQ(first.channel_b(), -0.25f) << "reversed, same as the OpenTX child";
     EXPECT_FLOAT_EQ(second.channel_a(), 0.25f);
+}
+
+TEST_F(EspNowTransmitterPtyTest, FirstCommandGetsPastADonglePartialFrame) {
+    const uint8_t echoed_header[] = {0x7B, 0xB0, espnow_protocol::MSG_TELEMETRY, 255};
+    espnow_protocol::SerialFrameParser dongle_parser;
+    std::vector<ParsedFrame> frames;
+    dongle_parser.feed(echoed_header, sizeof(echoed_header), collect_frame, &frames);
+
+    EspNowTransmitterConfiguration config;
+    config.dongle_serial_path = path_;
+    EspNowTransmitter transmitter(config, nullptr, nullptr);
+    ASSERT_TRUE(transmitter.initialize());
+    transmitter.enable();
+    transmitter.send({0.5, 0.0, 0.0});
+
+    const std::vector<uint8_t> bytes = read_master();
+    dongle_parser.feed(bytes.data(), bytes.size(), collect_frame, &frames);
+    ASSERT_EQ(frames.size(), 1u);
+    EXPECT_EQ(frames[0].type, espnow_protocol::MSG_COMMAND);
+}
+
+TEST_F(EspNowTransmitterPtyTest, ReopensUntilTheFlushIsWritten) {
+    const uint8_t echoed_header[] = {0x7B, 0xB0, espnow_protocol::MSG_TELEMETRY, 255};
+    espnow_protocol::SerialFrameParser dongle_parser;
+    std::vector<ParsedFrame> frames;
+    dongle_parser.feed(echoed_header, sizeof(echoed_header), collect_frame, &frames);
+
+    EspNowTransmitterConfiguration config;
+    config.dongle_serial_path = path_;
+    EspNowTransmitter transmitter(config, nullptr, nullptr);
+    transmitter.enable();
+    ASSERT_EQ(tcflow(slave_, TCOOFF), 0);
+    EXPECT_FALSE(transmitter.initialize());
+    ASSERT_EQ(tcflow(slave_, TCOON), 0);
+    transmitter.send({0.5, 0.0, 0.0});
+
+    const std::vector<uint8_t> bytes = read_master();
+    dongle_parser.feed(bytes.data(), bytes.size(), collect_frame, &frames);
+    ASSERT_EQ(frames.size(), 1u);
+    EXPECT_EQ(frames[0].type, espnow_protocol::MSG_COMMAND);
 }
 
 bool logged_silent_reconnect() {
