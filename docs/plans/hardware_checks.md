@@ -44,7 +44,6 @@ The Mk2 was flashed with `22562f89` on 2026-12-26 and the dongle has run `3ea0fb
 
 | # | Change | Commit | Check |
 | --- | --- | --- | --- |
-| 82 | SVO playback decodes up to the start frame after a seek; the sphinx clip now fits a 2.32 x 2.08 m field | `93d15b71` (#189) | compute-1, about 75 min: `playback baseline` re-records the real-time bounds in `baselines.json`, which still hold the 1.10 x 0.76 m sphinx field |
 
 ## Ledger rows that need a device
 
