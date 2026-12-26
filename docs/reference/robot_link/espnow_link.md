@@ -29,6 +29,7 @@ The app logs `robot sends telemetry but receives no commands` under `espnow_tran
   mode is echoed to the dongle, and an echoed frame header makes its `SerialFrameParser` hold up to
   261 bytes of what follows. `open_dongle()` and `EspNowTransmitter::reconnect_if_needed()` write
   `SERIAL_MAX_FRAME` (261) zero bytes on every open, which completes and rejects any partial frame.
+  If the app cannot write them, it closes the port and tries again on the next cycle.
 - `reset_dongle()` in `espnow_diag.py` is the one deliberate reset: DTR low, then RTS low, then both high again.
 - The scripts import `auto_battlebot`, so they need the repo venv.
 

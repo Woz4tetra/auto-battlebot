@@ -43,7 +43,6 @@ class EspNowTransmitter : public TransmitterInterface {
     void log_health();
     bool robot_ignored_commands_for(double seconds) const;
     bool reconnect_if_needed();
-    void flush_dongle_parser();
     bool write_command(const msg::link::Command &command);
     double limit_linear_acceleration(double linear_command);
 

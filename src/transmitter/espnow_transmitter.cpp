@@ -358,20 +358,19 @@ bool EspNowTransmitter::reconnect_if_needed() {
         logger_->debug("dongle_not_found", {{"path", config_.dongle_serial_path}});
         return false;
     }
+    if (!dongle_.write(espnow_protocol::SERIAL_PARSER_FLUSH,
+                       sizeof(espnow_protocol::SERIAL_PARSER_FLUSH))) {
+        logger_->warning("dongle_flush_failed", {{"path", config_.dongle_serial_path}});
+        dongle_.close();
+        next_reconnect_attempt_ = now;
+        return false;
+    }
     logger_->info("dongle_opened", {{"path", config_.dongle_serial_path}});
     last_dongle_frame_time_ = now;
     parser_ = espnow_protocol::SerialFrameParser();
     link_stats_.reset();
     link_stats_at_last_log_.reset();
-    flush_dongle_parser();
-    return dongle_.is_open();
-}
-
-void EspNowTransmitter::flush_dongle_parser() {
-    if (dongle_.write(espnow_protocol::SERIAL_PARSER_FLUSH,
-                      sizeof(espnow_protocol::SERIAL_PARSER_FLUSH)))
-        return;
-    logger_->warning("dongle_flush_failed", {{"path", config_.dongle_serial_path}});
+    return true;
 }
 
 bool EspNowTransmitter::write_command(const msg::link::Command &command) {
