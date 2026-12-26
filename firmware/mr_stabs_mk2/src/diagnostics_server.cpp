@@ -68,6 +68,7 @@ static void espnow_json(JsonObject out, const espnow_status_t &e, uint32_t snaps
     out["rx_rejected"] = e.rx_unpaired_mac;
     out["rejected_mac"] = mac_string(e.rejected_mac);
     out["rx_queue_full"] = e.rx_queue_full_drops;
+    out["rx_recoveries"] = e.rx_recoveries;
     out["tx_telemetry"] = e.tx_telemetry;
     out["tx_ok"] = e.tx_acked;
     out["tx_fail"] = e.tx_no_ack;

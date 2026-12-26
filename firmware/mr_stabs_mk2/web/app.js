@@ -836,6 +836,7 @@ function renderEspNow(e, snapshotMs) {
       e.rx_size_errors > 0,
     ],
     ["Receive queue overflows", String(e.rx_queue_full), e.rx_queue_full > 0],
+    ["Receive restarts", String(e.rx_recoveries), e.rx_recoveries > 0],
     ["Telemetry sent", e.tx_telemetry + " (" + perS(r ? r.tlm : 0) + ")"],
     [
       "Send ACK, last poll",
