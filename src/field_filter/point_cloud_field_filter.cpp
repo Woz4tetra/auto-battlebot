@@ -128,8 +128,9 @@ std::shared_ptr<FieldDescriptionWithInlierPoints> PointCloudFieldFilter::compute
     }
 
     if (rectangle_extents.minCoeff() < min_field_side_m_) {
-        spdlog::warn("Rejected a {:.2f} x {:.2f} m field: a side is under min_field_side_m = {:.2f}",
-                     field_size.x, field_size.y, min_field_side_m_);
+        spdlog::warn(
+            "Rejected a {:.2f} x {:.2f} m field: a side is under min_field_side_m = {:.2f}",
+            field_size.x, field_size.y, min_field_side_m_);
         return std::make_shared<FieldDescriptionWithInlierPoints>();
     }
 

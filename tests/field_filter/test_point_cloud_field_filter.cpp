@@ -18,7 +18,8 @@ std::shared_ptr<FieldDescriptionWithInlierPoints> fit_flat_field(
     const PointCloudFieldFilterConfiguration &config, double width_m, double height_m) {
     CameraData camera_data;
     camera_data.depth.header.stamp = 1.0;
-    camera_data.depth.image = cv::Mat(kImageHeight, kImageWidth, CV_32FC1, cv::Scalar(kPlaneDepthM));
+    camera_data.depth.image =
+        cv::Mat(kImageHeight, kImageWidth, CV_32FC1, cv::Scalar(kPlaneDepthM));
     camera_data.camera_info.intrinsics =
         (cv::Mat_<double>(3, 3) << kFocalPx, 0.0, kImageWidth / 2.0, 0.0, kFocalPx,
          kImageHeight / 2.0, 0.0, 0.0, 1.0);
