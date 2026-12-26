@@ -48,6 +48,7 @@ install_unit() {
     rm -f "$staged_file"
 }
 
+install_unit wall-clock
 install_unit viz-relay
 install_unit "$SERVICE_NAME"
 if boots_a_desktop; then
@@ -72,7 +73,8 @@ EOF
     sudo systemctl restart systemd-journald
 fi
 
-echo "Restarting viz-relay and $SERVICE_NAME services..."
+echo "Restarting wall-clock, viz-relay and $SERVICE_NAME services..."
+sudo systemctl restart wall-clock
 sudo systemctl restart viz-relay
 sudo systemctl restart "$SERVICE_NAME"
 if systemctl is-enabled --quiet dashboard-kiosk 2>/dev/null; then

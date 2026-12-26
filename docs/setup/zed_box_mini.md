@@ -111,6 +111,25 @@ rebuilt on the box. The deployed tree is a copy with no `.git`.
   packages are held (open issue 4).
 - `config/_zed_box.toml` runs a ZED X One S on a GMSL2 port (see open issue 2).
 
+## Clock
+
+The box takes its boot time from `rtc0` (`nvvrs-pseq-rtc`), which registers about 10 s into the
+boot. With a flat or missing RTC battery it reads 1970, and the clock stays there until chrony
+reaches a server. On 2026-12-24 that took 23 s, and the first recording was already named
+`1970-01-01`.
+
+`wall-clock.service` (`service/wall_clock.py`) saves the time to `/var/lib/auto-battlebot/wall_clock`
+every minute and on shutdown. At boot it waits up to 5 s for `rtc0`, moves the clock forward to the
+saved time when it is behind, and only then lets `auto-battlebot.service` start. If the RTC driver
+sets the clock back to 1970 later, it puts the time back within 1 s. It needs no network.
+
+- A restored clock is behind by the time the box was off, plus up to 1 min after a power cut.
+  Recordings stay in order after the last session until chrony corrects the clock.
+- The first boot after the install has no saved time until chrony sets the clock once.
+- The RTC cell is a CR1220 (3 V) under the carrier board, + face up. Replacement steps:
+  [Stereolabs troubleshooting](https://docs.stereolabs.com/docs/products/embedded/zed-box-series/zed-box-mini/troubleshooting).
+  To check it, unplug the box for a few minutes and read `/sys/class/rtc/rtc0/date` after boot.
+
 ## Display
 
 The box runs headless: it boots `multi-user.target`, no X server runs, and HDMI is unplugged.

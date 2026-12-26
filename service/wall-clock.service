@@ -1,0 +1,16 @@
+[Unit]
+Description=Restore and save the wall clock for a box whose RTC battery is flat
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/python3 -I /home/__USER__/auto-battlebot/service/wall_clock.py /var/lib/auto-battlebot/wall_clock
+User=__USER__
+AmbientCapabilities=CAP_SYS_TIME
+StateDirectory=auto-battlebot
+TimeoutStartSec=10
+Restart=on-failure
+RestartSec=5
+SyslogIdentifier=wall_clock
+
+[Install]
+WantedBy=multi-user.target
