@@ -64,7 +64,7 @@ found so far:
 | Setting | Why |
 | --- | --- |
 | `svo_real_time_mode = false` | the SDK hands over every frame instead of skipping when the pipeline is slow |
-| `svo_decode_to_start = true` | grabs with depth off up to the start frame; a seek lands on a non-keyframe and the next frames decode with garbage depth |
+| `svo_decode_to_start = true` | grabs with depth off from frame 0 up to the start frame, so no seek is involved. The real-time tier seeks 60 frames short instead (`svo_seek_lead_in_frames`) |
 | `position_tracking = false` | ZED positional tracking drifts apart between runs (first difference at frame 108 of `clyde`); with it on, depth differs too |
 | `rebase_stamps = false` | stamps stay on the recording clock instead of a wall-clock offset |
 | `[clock] type = "SteppedClock"` | the clock follows frame stamps until the control loop steps it |

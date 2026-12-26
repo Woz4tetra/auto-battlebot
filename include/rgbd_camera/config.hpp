@@ -58,6 +58,7 @@ struct ZedSvoPlaybackCameraConfiguration : public RgbdCameraConfiguration {
     int svo_start_frame = 0;
     int svo_max_frames = 0;
     bool svo_decode_to_start = false;
+    int svo_seek_lead_in_frames = 60;
     bool svo_real_time_mode = true;
     bool position_tracking = true;
     bool rebase_stamps = true;
@@ -73,6 +74,7 @@ struct ZedSvoPlaybackCameraConfiguration : public RgbdCameraConfiguration {
             PARSE_FIELD(svo_start_frame)
             PARSE_FIELD(svo_max_frames)
             PARSE_FIELD_BOOL(svo_decode_to_start)
+            PARSE_FIELD(svo_seek_lead_in_frames)
             PARSE_FIELD_BOOL(svo_real_time_mode)
             PARSE_FIELD_BOOL(position_tracking)
             PARSE_FIELD_BOOL(rebase_stamps)
