@@ -24,7 +24,7 @@ import serial
 from auto_battlebot.json_types import ParsedValue, as_float, as_int, as_str, to_int
 from auto_battlebot.msg.link import link_pb2
 from auto_battlebot.recording.robot_telemetry import flat_row
-from auto_battlebot.robot_link.esp32_serial import open_esp32_serial
+from auto_battlebot.robot_link.esp32_serial import open_dongle
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 WEB_DIR = SCRIPT_DIR / "espnow_diag_web"
@@ -35,7 +35,6 @@ SERVICE = "auto-battlebot"
 
 SERIAL_MAGIC = b"\x7b\xb0"
 SERIAL_OVERHEAD = 6
-BAUD = 921600
 
 MSG_COMMAND = 0x21
 MSG_TELEMETRY = 0x22
@@ -952,7 +951,7 @@ class Diagnostics:
 
 
 def open_port(path: str) -> serial.Serial:
-    return open_esp32_serial(path, BAUD, timeout=0.002)
+    return open_dongle(path, timeout=0.002)
 
 
 def reset_dongle(port: serial.Serial) -> None:

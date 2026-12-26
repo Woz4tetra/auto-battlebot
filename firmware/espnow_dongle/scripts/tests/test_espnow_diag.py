@@ -9,6 +9,7 @@ from types import ModuleType
 import pytest
 
 from auto_battlebot.paths import REPO_ROOT
+from auto_battlebot.robot_link.esp32_serial import SERIAL_MAX_FRAME
 
 ROOT = REPO_ROOT
 FIRMWARE = ROOT / "firmware"
@@ -41,6 +42,7 @@ def firmware_constant(path: Path, name: str) -> int:
 def test_diag_constants_match_header(diag: ModuleType) -> None:
     assert int.from_bytes(diag.SERIAL_MAGIC, "little") == header_constant("SERIAL_MAGIC")
     assert diag.SERIAL_OVERHEAD == header_constant("SERIAL_OVERHEAD")
+    assert SERIAL_MAX_FRAME == header_constant("SERIAL_OVERHEAD") + 255
     for name in (
         "MSG_COMMAND",
         "MSG_TELEMETRY",

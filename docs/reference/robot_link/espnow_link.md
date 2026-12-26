@@ -18,12 +18,17 @@ The app logs `robot sends telemetry but receives no commands` under `espnow_tran
 
 ## Opening the USB port
 
-`auto_battlebot/robot_link/esp32_serial.py` `open_esp32_serial()` opens the dongle and robot USB ports for `espnow_ota.py`, `espnow_diag.py` and `usb_dashboard.py`.
+`auto_battlebot/robot_link/esp32_serial.py` opens the ports: `open_dongle()` for `espnow_ota.py` and
+`espnow_diag.py`, and `open_esp32_serial()` for the robot port in `usb_dashboard.py`.
 
 - The ESP32-S3 USB-Serial/JTAG unit resets the chip when DTR goes low while RTS is high. Two resets within about 500 ms drop an Adafruit board into its TinyUF2 bootloader.
 - Linux raises DTR and RTS together when the device node opens. pyserial 3.5 (`serialposix.Serial.open`) then applies its stored DTR state and RTS state with one ioctl each, DTR first. Both default to high.
 - The helper sets `dtr = True` and `rts = True` before `open()`, so the lines never leave the kernel's high/high state. Setting either low before `open()` makes pyserial clear it after the kernel raised both.
 - `usb_dashboard.py` opens the robot port the same way, with `exclusive=False`. That path has not been checked on hardware.
+- Linux starts a newly attached port with echo on. Telemetry that arrives before the opener sets raw
+  mode is echoed to the dongle, and an echoed frame header makes its `SerialFrameParser` hold up to
+  261 bytes of what follows. `open_dongle()` and `EspNowTransmitter::reconnect_if_needed()` write
+  `SERIAL_MAX_FRAME` (261) zero bytes on every open, which completes and rejects any partial frame.
 - `reset_dongle()` in `espnow_diag.py` is the one deliberate reset: DTR low, then RTS low, then both high again.
 - The scripts import `auto_battlebot`, so they need the repo venv.
 

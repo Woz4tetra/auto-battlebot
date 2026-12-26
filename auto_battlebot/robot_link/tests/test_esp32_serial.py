@@ -28,6 +28,10 @@ class FakeSerial:
     def open(self) -> None:
         self.events.append(("open", None))
 
+    def write(self, data: bytes) -> int:
+        self.events.append(("write", data.hex()))
+        return len(data)
+
 
 @pytest.fixture(autouse=True)
 def fake_serial(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -52,3 +56,15 @@ def test_the_port_is_not_opened_by_the_constructor() -> None:
 def test_timeout_and_exclusivity_are_passed_through() -> None:
     esp32_serial.open_esp32_serial("/dev/ttyACM0", 115200, 0.05, exclusive=False)
     assert FakeSerial.instances[0].kwargs == {"timeout": 0.05, "exclusive": False}
+
+
+def test_opening_the_dongle_writes_one_max_frame_of_zeros_first() -> None:
+    esp32_serial.open_dongle("/dev/espnow_dongle", 0.01)
+    events = FakeSerial.instances[0].events
+    assert events[-2:] == [("open", None), ("write", "00" * esp32_serial.SERIAL_MAX_FRAME)]
+    assert ("baudrate", esp32_serial.DONGLE_BAUD) in events
+
+
+def test_opening_the_robot_port_writes_nothing() -> None:
+    esp32_serial.open_esp32_serial("/dev/ttyACM0", 115200, 0.05)
+    assert "write" not in [name for name, _ in FakeSerial.instances[0].events]
