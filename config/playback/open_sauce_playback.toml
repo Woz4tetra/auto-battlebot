@@ -1,5 +1,8 @@
 extends = "playback/_playback"
 
+[field_filter]
+min_field_side_m = 0.0
+
 [field_model]
 type = "FreeRoamMaskModel"
 roi_fraction = 1.0
