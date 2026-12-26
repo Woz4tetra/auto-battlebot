@@ -314,6 +314,7 @@ Replay of an SVO file. It is a separate type from `ZedRgbdCamera` so recording, 
 | --- | --- |
 | `rebase_stamps` | Shift frame stamps to the current wall clock. Turn off to compare recordings between builds, where the offset otherwise makes every payload differ. Off leaves stamps on the recording's clock, which does not match the control clock, so latency compensation and stamp-difference diagnostics are invalid |
 | `svo_real_time_mode` | `false` decodes frames as fast as the pipeline allows, so the wall-clock gap between shutter and control tick belongs to the machine, not the robot. Field timing, including latency compensation, is not reproduced |
+| `svo_seek_lead_in_frames` | How far short of `svo_start_frame` the seek lands. The first `get()` grabs and discards frames up to the start frame, so the decoder passes a keyframe first. Must be at least the recording's keyframe interval (30 frames in `2026-05-02T11-45-08`). Default 60. Unused with `svo_decode_to_start` |
 | `svo_start_frame` | Must lie inside the recording. A config that overrides `svo_file_path` must set it too, or it inherits the value from the config it extends |
 
 ### `ZedOneRgbCamera`
