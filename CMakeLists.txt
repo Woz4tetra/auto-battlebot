@@ -553,11 +553,10 @@ if(BUILD_TESTING)
     endif()
 
     include(GoogleTest)
-    if(NOT AUTO_BATTLEBOT_SANITIZER STREQUAL "none")
-        gtest_discover_tests(auto_battlebot_test DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 300)
-    else()
-        gtest_discover_tests(auto_battlebot_test PROPERTIES TIMEOUT 300)
-    endif()
+    gtest_discover_tests(auto_battlebot_test
+        DISCOVERY_MODE PRE_TEST
+        DISCOVERY_TIMEOUT 60
+        PROPERTIES TIMEOUT 300)
 
     add_test(NAME ZedForcedWithoutSdkFailsAtConfigure
         COMMAND ${CMAKE_COMMAND}
