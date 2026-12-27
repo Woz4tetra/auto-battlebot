@@ -28,7 +28,7 @@ drive processor. `SimTransmitter` sends it unmixed. Saturation happens before ei
 | `drive_processor` | `TankDriveProcessor` sends left and right motor commands; `DifferentialDriveProcessor` sends linear and angular for a radio-side mixer. On ESP-NOW the firmware puts the two values where ch0/ch1 land, so it must match how the handset model mixes |
 | `zero_deadzone_percent` | Input magnitude below which the output is forced to zero |
 | `lifted_deadzone_percent` | Smallest non-zero output magnitude once the zero deadzone is exceeded |
-| `max_motor_rpm`, `max_motor_rpm_per_s` | Linear slew limit: the normalized linear command changes by at most `max_motor_rpm_per_s / max_motor_rpm` per second. The limit applies only while the autonomy switch (SA) is on; with SA off the command passes through, so the robot never lags the sticks. The ramp baseline is the last tick SA was off; on ESP-NOW, enabling autonomy while SA is already on also starts the ramp from standstill. Unset means no limit |
+| `max_motor_rpm`, `max_motor_rpm_per_s` | Linear slew limit: the normalized linear command changes by at most `max_motor_rpm_per_s / max_motor_rpm` per second. The ramp starts from standstill when the autonomy switch (SA) turns on. With SA off the robot drives from the sticks. ESP-NOW sends zero linear while SA is off, because the robot acts on SA before telemetry reports it, and it keeps ramping from the last reported SA state when telemetry goes stale. Enabling autonomy with SA already on also ramps from standstill on ESP-NOW. OpenTX passes the command through while SA is off. Unset means no limit |
 
 ### `OpenTxTransmitter`
 
