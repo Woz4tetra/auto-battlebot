@@ -47,6 +47,7 @@ CLI_MODULES = (
     "auto_battlebot.rl.fit_provisional_ekf_error",
     "auto_battlebot.rl.fit_sensing_model",
     "auto_battlebot.rl.lockstep_eval",
+    "auto_battlebot.rl.rename_policy_bundles",
     "auto_battlebot.rl.score_field_session",
 )
 SCRIPT_GLOBS = (

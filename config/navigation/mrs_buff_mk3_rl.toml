@@ -2,4 +2,4 @@
 type = "RlPolicyNavigation"
 
 [navigation.policy]
-bundle = "data/models/nav_policies/rl_nav_mk3_c_near"
+bundle = "data/models/nav_policies/mrs_buff_mk3_nav_v1.03_hole_edge_penalty"

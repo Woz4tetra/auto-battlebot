@@ -174,9 +174,9 @@ live-vs-replay tag comparison shows the 15 Mbps default loses nothing.
   with aarch64 engines; the stereo path (`ZedRgbdCamera`, `PointCloudFieldFilter`, `HeightGate`)
   is still built and reached by `mr_stabs_mk2_desktop`.
 - `mr_stabs_mk2_fid_zed_box`, `mr_stabs_mk2_aer_zed_box`: ESP-NOW transmitter, fiducial and AER
-  fields, `RlPolicyNavigation` from `navigation/mr_stabs_mk2_rl.toml` on bundle `rl_nav_p4`.
-  It trained in the sim's 2.4 m arena; this field is 1.5 m. It has no
-  HazardAvoidance layer: walls and hazards reach it only through its observation.
+  fields, `RlPolicyNavigation` from `navigation/mr_stabs_mk2_rl.toml` on bundle
+  `mr_stabs_mk2_nav_v1.09_mostly_pursuit`. It trained in the sim's 2.4 m arena; this field is
+  1.5 m. It has no HazardAvoidance layer: walls and hazards reach it only through its observation.
 - `mr_stabs_mk2_sysid_zed_box`: system identification sessions (`docs/guides/sysid_guide.md`). The
   driver drives by hand in the 1.52 m test box under a tripod-mounted ZED X One S; the app records
   the AprilTag poses and ESP-NOW telemetry. The dongle pings the robot every 10 ms on its own, which
@@ -193,9 +193,9 @@ live-vs-replay tag comparison shows the 15 Mbps default loses nothing.
 - `mrs_buff_mk3_zed_box`, `mrs_buff_mk3_aer_zed_box`: `RlPolicyNavigation` from
   `navigation/mrs_buff_mk3_rl.toml`, commands through
   the OpenTX transmitter (the handset relays them over ELRS through the trainer port), plant from
-  `robots/mrs_buff_mk3`. Bundle `rl_nav_mk3_c_near` (queue job 58 on megamind, 2026-10-25), exported
-  from `runs/rl_nav/rl_nav_mk3_c_near_s15_2026-10-25_18-11-33`. It trained with the weapon off,
-  against a MuJoCo plant fitted to the jig plant rather than to Mk3 recordings, and has no
+  `robots/mrs_buff_mk3`. Bundle `mrs_buff_mk3_nav_v1.03_hole_edge_penalty` (queue job 58 on
+  megamind, 2026-10-25), exported from
+  `runs/rl_nav/rl_nav_mk3_c_near_s15_2026-10-25_18-11-33`. It trained with the weapon off, against a MuJoCo plant fitted to the jig plant rather than to Mk3 recordings, and has no
   HazardAvoidance layer.
 - `field_filters/fiducial_1p5m.toml`: `accumulate_frames = 1` because the AprilTag corner fit lands
   at 0.55 px from one frame and its error is bias, so stacking frames buys nothing.
@@ -272,8 +272,9 @@ All pair with a sim-side config under `simulation/` and run through `./scripts/r
 - `mrs_buff_mk3_kinematic_sim`: `MotionProfileNavigation`, which Mrs Buff ships with. It runs the hazard
   tangent and goal-legality layers.
 - `mr_stabs_mk2_rl_sim`, `mrs_buff_mk3_rl_sim`: `RlPolicyNavigation`. Swap the bundle for any export
-  under `data/models/nav_policies/` (`auto_battlebot/rl/export_checkpoint.py`). The Mk3 bundle is queue
-  job 64's 07:17 checkpoint (`rl_nav_mk3_c_margin2`, weapon off). With the hazard barrier on and its
+  under `data/models/nav_policies/` (`auto_battlebot/rl/export_checkpoint.py`). The Mk3 bundle is
+  `mrs_buff_mk3_nav_v1.06_wide_hole_margin_2602m`, queue job 64's 07:17 checkpoint, trained with
+  the weapon off. With the hazard barrier on and its
   own `[plant]`, it scored 0.706 hits per hit taken over the 128 Mk3 lockstep scenarios against
   `MotionProfileNavigation`'s 0.011, with no holes (`data/rl/mk3`). That `[plant]` is the
   jig plant from before `cd5d2ba7` zeroed the lags, deadzones and coupling. The barrier's stopping

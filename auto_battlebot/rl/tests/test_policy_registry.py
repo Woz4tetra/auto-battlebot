@@ -9,6 +9,7 @@ from auto_battlebot.rl.policy_registry import (
     PolicyName,
     bundle_name,
     bundle_values,
+    changed_slug,
     check_registry,
     config_bundles,
     describe,
@@ -87,6 +88,30 @@ def test_name_parts() -> None:
 def test_bad_name_is_rejected(name: str) -> None:
     with pytest.raises(ValueError, match="nav"):
         PolicyName.parse(name)
+
+
+def test_policy_name_round_trips() -> None:
+    for name in load_registry():
+        assert str(PolicyName.parse(name)) == name
+
+
+def test_changed_words_become_the_end_of_the_name() -> None:
+    assert changed_slug(" Wide hole-margin ") == "wide_hole_margin"
+
+
+@pytest.mark.parametrize(
+    "changed", ["", "final", "hole fix", "a b c d e", "hole/edge", "margin 616m"]
+)
+def test_bad_changed_words_are_rejected(changed: str) -> None:
+    with pytest.raises(ValueError, match="changed|may hold|step count"):
+        changed_slug(changed)
+
+
+def test_entries_round_trip_through_toml(tmp_path: Path) -> None:
+    child = replace(CHILD, changed='Says "why".', git_hash="abc", unconfirmed="not read yet")
+    path = tmp_path / "policies.toml"
+    path.write_text(f"{PARENT.to_toml()}\n{child.to_toml()}")
+    assert load_registry(path) == {PARENT.name: PARENT, child.name: child}
 
 
 def test_valid_pair_passes() -> None:

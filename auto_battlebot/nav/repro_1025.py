@@ -17,7 +17,7 @@ RECORDINGS = tuple(
     REPO / f"data/recordings/auto_battlebot_mr_stabs_mk2_fid_rl_zed_box_{stamp}.mcap"
     for stamp in ("2026-10-25_22-09-22", "2026-10-26_00-28-40", "2026-10-26_00-49-06")
 )
-BUNDLE = REPO / "data/models/nav_policies/rl_nav_p4"
+BUNDLE = REPO / "data/models/nav_policies/mr_stabs_mk2_nav_v1.09_mostly_pursuit"
 FIELD_SLEW_PER_S = 2000.0 / 1500.0
 FIELD_GUARD_SCALE = 0.48
 TICK_S = 0.02

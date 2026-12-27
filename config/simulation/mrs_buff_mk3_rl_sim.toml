@@ -11,7 +11,7 @@ type = "RlPolicyNavigation"
 hazard_barrier_enable = true
 
 [navigation.policy]
-bundle = "runs/rl_nav/rl_nav_mk3_c_margin2_s21_2026-10-26_04-56-46/checkpoint_0717/bundle"
+bundle = "data/models/nav_policies/mrs_buff_mk3_nav_v1.06_wide_hole_margin_2602m"
 
 [plant]
 dz_lin_fwd = 0.0109768

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import torch
@@ -30,7 +31,9 @@ def main() -> None:
         policy.norm.var.copy_(torch.tensor([4.0, 0.25, 1.0, 9.0]))
     obs = torch.randn(16, 4) * 2.0
     bundle = spec_from_policy(policy, "tiny_mlp", 0, obs)
-    out = write_bundle(bundle, REPO / "tests/rl_policy/bundles/tiny_mlp", REPO)
+    out = REPO / "tests/rl_policy/bundles/tiny_mlp"
+    shutil.rmtree(out, ignore_errors=True)
+    write_bundle(bundle, out, REPO)
     print(f"wrote {out}")
 
 

@@ -9,20 +9,21 @@
 
 ## Output
 
-Output goes to `runs/rl_nav/<name>_<timestamp>/`:
+Output goes to `runs/rl_nav/<robot>_nav_<what changed>_s<seed>_<timestamp>/`. `--changed` gives one to four
+words for what differs from the run it resumes:
 
 - `metrics.jsonl`
 - `checkpoint.pt`, rewritten every `--checkpoint-every-s`
 - `stage_<X>.pt` at each stage transition
-- `bundle/`, the exported model bundle written at the end (`docs/reference/control/rl_policy_bundle.md`)
+- `bundle/`, a bundle written at the end under the run's name. Export a checkpoint to give a policy its version and registry entry (`docs/reference/control/rl_policy_bundle.md`)
 
 ## Commands
 
 ```bash
 source scripts/activate_python.sh
-python training/rl/train_nav_policy.py --hours 3
-python training/rl/train_nav_policy.py --resume runs/rl_nav/<run>/checkpoint.pt --hours 2
-python training/rl/train_nav_policy.py --robot mrs_buff_mk3 --name rl_nav_mk3 --hours 6
+python training/rl/train_nav_policy.py --changed "first run" --hours 3
+python training/rl/train_nav_policy.py --changed "longer" --resume runs/rl_nav/<run>/checkpoint.pt --hours 2
+python training/rl/train_nav_policy.py --robot mrs_buff_mk3 --changed "first run" --hours 6
 ```
 
 ## Robot and self-play

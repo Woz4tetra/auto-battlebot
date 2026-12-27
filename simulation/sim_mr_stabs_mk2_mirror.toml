@@ -52,7 +52,7 @@ keypoint_height = 0.06
 
 [[opponents]]
 behavior = "policy"
-policy_bundle = "data/models/nav_policies/rl_nav_p4"
+policy_bundle = "data/models/nav_policies/mr_stabs_mk2_nav_v1.09_mostly_pursuit"
 start_pos = [0.9, -0.9]
 heading_deg = 135.0
 sprite = "mr_stabs_mk2"
