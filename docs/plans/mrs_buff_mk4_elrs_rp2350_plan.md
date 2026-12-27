@@ -193,11 +193,40 @@ Lay it out with the pcba-design skill, the same flow as `hardware/mr_stabs_mk2_p
   shadowed (see the Mr Stabs Mk2 `platformio.ini` comment).
 - New directory `firmware/mrs_buff_mk4/`.
 
+### Motor stall bench test
+
+Mr Stabs Mk2's stall flag and eRPM read back both failed their bench checks on `22562f89` (rows 8 and
+10 in `docs/plans/hardware_checks.md`). I will fix both on Mk4 with a proper stall bench test, not on
+Mk2.
+
+What the Mk2 runs on 2026-12-26 and 27 showed:
+
+- **The stall flag never set.** It needs over 30% duty and a motor speed of exactly 0 for 0.1 s. With
+  one wheel wedged, the right motor stayed over 30% duty for 0.4 s, but both
+  blocked motors kept reporting a small speed (median about 40 rad/s, against about 1,150 on the free
+  wheel). I can't tell whether the wheel crept under the block or the ESC reported a false speed.
+- **Current limiting worked without the flag.** Current peaked at 24 A and the guard cut duty to 26%,
+  then 8%, at full stick. The modelled rise reached 48 °C, so the 70 °C trip is still untested.
+- **eRPM decode errors ran at about 90/s**, both ESCs summed, spinning or at rest. The firmware does
+  not count good replies, so the error percentage is unknown.
+
+The Mk4 bench test:
+
+1. Lock the rotor in a fixture so it cannot creep, and mark the shaft to prove it.
+2. Log raw eRPM replies, duty, current and winding temperature at several duties, locked and free.
+3. Count replies sent, decoded and rejected for each ESC, at rest and spinning. Set the pass limit as
+   an error percentage.
+4. Pick the stall speed threshold from the locked and free data instead of requiring exactly 0.
+5. Hold a stall long enough to reach the thermal trip, and compare the modelled rise with the
+   measured temperature.
+
 ### Stage 2 exit criteria
 
 - The failsafe test passes through the board: receiver power pulled, every ESC stops.
 - Forced-hang test: stall the main loop with the weapon spinning on a stand, and every ESC stops.
 - A brownout during weapon spin-up is visible in telemetry as a reset reason or link drop.
+- The motor stall bench test passes: the stall flag sets on a locked rotor on each motor, never sets
+  on a free one, and eRPM errors stay under the limit it sets.
 
 ## Tests on the handset path
 
