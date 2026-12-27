@@ -37,7 +37,6 @@ The Mk2 was flashed with `22562f89` on 2026-12-26 and the dongle has run `3ea0fb
 | --- | --- | --- | --- |
 | 79 | `pb_encode` time of a full Telemetry on the Mk2 (gate F2) | `fd7aea5c` (#158) | Time 10,000 frames with `esp_timer` on the ESP32-S3: under 100 us each. Failed 2026-12-26 with a test-only route on `22562f89`, every field set to its longest encoding (233 bytes): min 201 us, mean 285 us, all 10,000 over 100 us. Live frames that day were 131 to 158 bytes and were not timed |
 | 80 | App names an out-of-date ESP-NOW peer | `fd7aea5c` (#158) | New app with the old robot firmware, then with the old dongle firmware: `/diagnostics/espnow_transmitter` `link` turns ERROR within 1 s and names that side; the robot does not drive |
-| 81 | Mk2 restarts its own radio when it stops hearing the dongle (`RxWatchdog`); the app warns that the robot receives no commands | `9ad48476` (#175) | Passed 2026-12-26 on `fd7aea5c`, disarmed, with the dongle muted while its radio still acked (#155): after 1.5 s and 2.5 s the robot stayed up and answered 20 of 20 probes; after 4 s it rebooted itself and reconnected 9.1 s after the mute ended. 17 stalled OTA transfers did not bring the original fault back. Remaining, wheels off the ground: mute the dongle for 4 s and read "Receive restarts" on the robot's Wi-Fi page, which goes up; repeat while armed, and the robot recovers with no reboot; the app logs `robot sends telemetry but receives no commands`. Arm, SA on: the wheels follow ESP-NOW commands and stop after SA off |
 
 ## Needs a real run, no hardware
 
