@@ -1,6 +1,6 @@
 # Navigation policy naming plan
 
-Written 2026-12-26. Nothing here is built and no file has been renamed.
+Written 2026-12-26. Step 1, the registry and lookup, is built. No policy file has been renamed.
 
 `rl_nav_p4` becomes `mr_stabs_mk2_nav_v1.09_mostly_pursuit`. New policies get their name from the
 exporter, and every old name stays searchable in one tracked file.
@@ -62,10 +62,11 @@ parent = "mr_stabs_mk2_nav_v1.08_half_pursuit_anchored"
 | `parent` | The policy it was fine-tuned from |
 | `changed` | One sentence |
 | `result` | The lockstep score and the report that holds it, or "not scored" |
-| `status` | `deployed`, `baseline`, `superseded` or `rejected` |
+| `unconfirmed` | Present only when something about the policy still has to be checked |
 
 `python -m auto_battlebot.rl.policy_registry rl_nav_p4` prints the entry for any old or new name, so
-an old recording or report still leads to the right policy.
+an old recording or report still leads to the right policy. It also prints the configs that use the
+policy, read from the config files, so nobody has to keep a status up to date by hand.
 
 ## New names for the old policies
 
@@ -100,7 +101,7 @@ Box is read, because `rl_nav_mk3_c_near_1912` would take one of them.
 | Old | New | Steps | What changed |
 | --- | --- | --- | --- |
 | `rl_nav_mk3_c_holes` | `mrs_buff_mk3_nav_v1.01_hole_penalty` | 0.95B | Larger penalty for driving into a hole |
-| `rl_nav_mk3_c_near_1912` | `mrs_buff_mk3_nav_v1.02_hole_edge_penalty_<steps>` | unknown | Probably a 19:12 checkpoint of the next row |
+| `rl_nav_mk3_c_near_1912` | `mrs_buff_mk3_nav_v1.02_hole_edge_penalty_1175m` | 1.18B, assumed | Probably the 19:12 checkpoint of the next row |
 | `rl_nav_mk3_c_near` | `mrs_buff_mk3_nav_v1.03_hole_edge_penalty` | 1.40B | Penalty for driving near a hole's edge. In the Mk3 field config today |
 | `rl_nav_mk3_c_near2` | `mrs_buff_mk3_nav_v1.04_hole_edge_penalty_x3` | 1.85B | Edge penalty raised from 5 to 15 |
 | `rl_nav_mk3_c_side2` | `mrs_buff_mk3_nav_v1.05_strike_bonus` | 2.07B | From v1.03, strike reward raised |
@@ -119,7 +120,7 @@ Box is read, because `rl_nav_mk3_c_near_1912` would take one of them.
 
 Each step is one PR unless noted.
 
-1. **Registry and lookup.** Add the registry with every row above, the lookup command, and a test
+1. **Registry and lookup (done).** Add the registry with every row above, the lookup command, and a test
    that names fit the format, no version or old name appears twice, and every bundle a config names
    is in the registry.
 2. **Exporter.** `export_checkpoint.py` takes `--changed "<words>"` in place of a free `--out` name,
