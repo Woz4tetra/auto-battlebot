@@ -27,12 +27,6 @@ The Mk2 was flashed with `22562f89` on 2026-12-26 and the dongle has run `3ea0fb
 | 8 | Mk2 `MotorGuard::update` split into six helpers | `e96d4512` | Bench, wheels off: wedge one wheel so it cannot turn, full throttle for 0.5 s; the stall flag sets on that side. Guard scale and HOT passed; thermal trip (70 °C modelled rise) unchecked. Failed 2026-12-27 on `22562f89`, one wheel blocked at a time: the stall flag never set on either side. Left: 48 to 73% stick forward. Right: an 8.4 s push in reverse, about 6.5 s of it at full stick. The flag needs over 30% duty and a reported speed of exactly 0 for 0.1 s. The right motor stayed over 30% duty for 0.4 s, but both blocked motors kept reporting a small speed (median about 40, against about 1,150 on the free wheel in the left test). The guard's LIMITING state worked: current peaked at 24 A and duty at full stick fell to 26%, then to 8%. Modelled rise peaked at 42 C left and 48 C right, so the 70 C trip is still unchecked. Deferred to the Mk4 motor stall bench test in `mrs_buff_mk4_elrs_rp2350_plan.md` |
 | 10 | DShot: `dshot_bit_ns()`, derived `TICK_NS`, `build_packet` in `erpm_decode`, `Esc::deinit` | `c5cd01d5`, `e96d4512` | Arm, spin both ESCs low, read eRPM, disarm; no CRC errors, stop on deinit. Failed 2026-12-26 on `22562f89`: `erpm_crc_errors` rose by 88/s with both motors spinning and 96/s armed at rest. Both motors reported speed and stopped on disarm and on radio loss. Deferred to the Mk4 motor stall bench test in `mrs_buff_mk4_elrs_rp2350_plan.md` |
 
-## Host tools and install
-
-| # | Change | Commit | Check (device, steps, pass) |
-| --- | --- | --- | --- |
-| 79 | `pb_encode` time of a full Telemetry on the Mk2 (gate F2) | `fd7aea5c` (#158) | Time 10,000 frames with `esp_timer` on the ESP32-S3: under 100 us each. Failed 2026-12-26 with a test-only route on `22562f89`, every field set to its longest encoding (233 bytes): min 201 us, mean 285 us, all 10,000 over 100 us. Live frames that day were 131 to 158 bytes and were not timed. Tracked in #212 |
-
 ## Won't do
 
 Except for the first group, there was no access to this hardware as of 2026-12-03. Move a row back when

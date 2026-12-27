@@ -7,8 +7,7 @@ usage() {
 gen_proto.sh: regenerate the committed Python and TypeScript code for proto/.
 
 Writes auto_battlebot/msg/**/*_pb2.py(i) with protoc and web/src/generated/msg/**/*_pb.ts with
-protoc-gen-es, then formats the TypeScript with prettier. hello.proto is skipped: only the
-firmware tests read it.
+protoc-gen-es, then formats the TypeScript with prettier.
 
 Options:
   --check    Change nothing; exit 1 when the committed files differ from a fresh generation.
@@ -54,7 +53,7 @@ if [ ! -x "$PROTOC_GEN_ES" ] || [ ! -x "$PRETTIER" ]; then
     exit 3
 fi
 
-mapfile -t PROTOS < <(cd "$PROTO_DIR" && find auto_battlebot -name '*.proto' ! -name hello.proto | sort)
+mapfile -t PROTOS < <(cd "$PROTO_DIR" && find auto_battlebot -name '*.proto' | sort)
 
 OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
