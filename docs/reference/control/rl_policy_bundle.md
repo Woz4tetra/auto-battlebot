@@ -26,6 +26,24 @@ action = [0.3, 0.0]
 
 The action is linear then angular, normalized to [-1, 1].
 
+## Policy names
+
+`config/navigation/policies.toml` lists every exported policy. Each table is named
+`<robot>_nav_v<spec>.<number>_<what changed>`, where `spec` is the observation spec version and
+`number` counts exports for that robot and spec. Look a policy up by its name, an old name, or the
+training run it came from:
+
+```bash
+python -m auto_battlebot.rl.policy_registry rl_nav_p4   # one policy, and the configs that use it
+python -m auto_battlebot.rl.policy_registry             # every policy
+```
+
+- `old_names` holds earlier folder names and `run_id`s, which recordings and reports still use.
+- `actor_sha256` is the hash of `actor.rtneural.json`. Two entries cannot share one.
+- `parent` is the exported policy that training continued from.
+- `unconfirmed` says what still has to be checked. An entry without a hash must have it.
+- `auto_battlebot/rl/tests/test_policy_registry.py` fails when a config names an unlisted bundle.
+
 ## Observation spec versions
 
 One observation spec version maps robots, field, target and history to named tensors. The output depends on the context and nothing else. A new spec version is a new builder; old bundles keep loading because each bundle names the version it was trained on.
