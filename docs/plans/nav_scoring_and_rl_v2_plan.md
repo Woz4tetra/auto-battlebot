@@ -23,6 +23,10 @@ The work is split into packages that separate agents can pick up. See
 2026-11-14 status for the other packages was "not started". The order of work is in [Order of work](#order-of-work): bench checks, then cheap
 field fixes.
 
+2026-12-26: added the imported Mk2 model ([4.1](#41-imported-mk2-model)) and the recurrent rung R1b
+([5.9](#59-recurrent-policy)). Neither is started. The reasons are rows A21 to A24 of
+[Review amendments](#review-amendments).
+
 ## What went wrong on 2026-10-25
 
 Three Mr Stabs Mk2 recordings from that evening ran `RlPolicyNavigation` with bundle
@@ -485,6 +489,80 @@ fit residual dynamics and perception models from flight logs.
   noise. Contact stays domain-randomized: wall and floor friction, restitution, the edge-gap
   geometry (5.5).
 
+### 4.1 Imported Mk2 model
+
+ChatGPT Astra builds a physics model of Mk2 by matching Isaac Sim renders of a USD scene to our
+test box footage, in its own environment. We inherit the result and fold it into MuJoCo Warp.
+Isaac Sim is not installed here and is not a dependency of this repo. Training, lockstep and CI run
+without it.
+
+**What we send.** Drive footage of Mk2 in the 1.5 m test box, exported from MCAPs that hold
+`/camera/video`, `/camera/frame_meta`, `/camera/camera_info` and `/robot/espnow_telemetry`:
+
+- video with per-frame timestamps, and the camera intrinsics from the recording
+- telemetry on the same clock: sticks, `left_cmd`, `right_cmd`, `yaw_rate`, `vbat`,
+  `motor_speed_left/right`, `guard_scale`
+- the slew limit and firmware build each session ran
+- test box dimensions, and the fiducial board pose
+- the robot: `simulation/assets/robots/mr_stabs_mk2/` (mass properties, collision hulls, chassis
+  mesh) and `training/data/models/MR STABS MK2.gltf`. We have no Mk2 USD, so Astra converts one
+
+**What we hold back.** At least three AprilTag sysid sessions, chosen before anything is sent and
+never sent. They are the only independent check on the model. The existing holdout,
+`2026-10-15_00-20-58`, has 22 one-second windows, too few to judge a tail.
+
+**What the package must contain:**
+
+| Item | Content |
+| --- | --- |
+| Plant parameters | A value for each field of `PlantParams` (`auto_battlebot/mujoco_sim/actuator.py`) it can support, in SI units, marked measured, fitted, bounded or unknown |
+| Parameter draws | Correlated samples, so randomization follows the fit's uncertainty |
+| Mass and geometry changes | Any mass, center of mass, inertia or collision shape that differs from what we sent, with the reason |
+| Trajectories | Fitted pose per frame for each clip, with timestamps, uncertainty and rejected spans |
+| Conventions | Body axes, yaw sign, pose origin, command sign and where in the command chain the input is applied |
+| Manifest | Clips used, file hashes, tool versions, and the PhysX timestep and contact settings |
+
+**How it goes in:**
+
+1. Check conventions first: one forward, one reverse and one spin tape give the same signs in the
+   package and in our MJCF.
+2. An importer writes the package as a `fit.json` that `load_fit_params` reads, under
+   `training/rl/plant_fits/<name>/`. `train_nav_policy.py --fit-file` selects it. A field marked
+   unknown keeps the installed fit's value, and the importer lists it.
+3. PhysX friction, restitution and contact stiffness do not carry over to MuJoCo by value. Treat
+   them as starting points.
+4. Build two candidates: the parameters mapped directly, and a `fit_mujoco_plant.py` refit against
+   the package's trajectories. The refit covers what the direct map loses between solvers.
+5. Replace the hand-set ranges in `WarpNavEnv._randomize_plant` with the package's draws only if
+   the candidate passes below.
+
+**Acceptance.** Score both candidates and the installed `fit_2026-10-15_yolo_brake` on the withheld
+sessions with the closed-loop replay (`check7_closed_loop`), with each session's logged
+`guard_scale` applied. `closed_loop_replay` does not apply it today, so WP-24 adds that. Open-loop replay does not decide it: it turns the firmware's heading-hold
+corrections into yaw the robot never had
+(`docs/experiments/sysid/2026-10-15_mujoco_open_loop_heading_hold.md`).
+
+- Median position and heading error at 0.4 s and 1.0 s both beat the installed fit. The paired
+  bootstrap CI over windows excludes 0, and every withheld session improves on its own. Three
+  sessions are too few to resample by session.
+- The p90 of either error rises by no more than 5%.
+- Forward, reverse and spin are reported separately, and none has a CI on the worse side of 0.
+- The response-fidelity check (phase 4, item 2) does not get worse.
+
+These thresholds are proposed. Freeze them before the package is opened. If neither candidate
+passes, the installed fit stays and the report says which maneuver failed.
+
+An accepted model changes `sim_hash`, so `rl_nav_p4` is rerun on it. Swap the plant between rungs,
+never inside one.
+
+If the package also measures perception error against its fitted poses, WP-16 may use it for the
+sensing model. The fitted poses come from the same video as the detections, so check them against
+AprilTag poses before calling the difference sensor noise.
+
+**Mrs Buff later.** The same route applies to Mk3, which already has a `Cage2` USD scene and NHRL
+footage. That work starts after Mk2's package is accepted or rejected, and needs disk speed
+measurements that Mk2 does not.
+
 ## Phase 5: sim changes and retrain ladder
 
 ### 5.0 The ladder
@@ -498,11 +576,13 @@ already overwritten learned behaviours, stalled at curriculum 0.4 and collapsed 
 | Rung | Adds | Passes when |
 | --- | --- | --- |
 | R1 | Obs spec v2 (5.3) and `drive_mode` (5.4) on the **old** world: mocap opponent, flat walls | Matches `rl_nav_p4` on the suite: no headline CI on the worse side of 0. This isolates the spec, the C++ mirror and the mode plumbing from every behaviour change |
+| R1b | Recurrent actor and mid-episode plant changes (5.9), on R1's spec and drive mode | The GRU beats both controls in 5.9 with the CI above 0, and is not worse than R1 on any gated bucket |
 | R2 | Physics opponent, pin reward, hit impulse (5.1) | Back-wedge and pin seconds beat R1 with the CI above 0; arc time not worse |
 | R3 | Edge gap, arena weighting, dropout, battery sag (5.5, 5.6) | `wedge_in_edge_gap` bucket stuck time beats R2; no gated bucket regresses |
 | R4 | Mk3 hunter in the league (5.2) | Arc time beats R3 on the held-out human-replay bucket |
 
-- The `drive_mode` bake-off (5.4) runs at R1, where it is cheapest. R2-R4 train only the winner.
+- The `drive_mode` bake-off (5.4) runs at R1, where it is cheapest. R1b-R4 train only the winner.
+- R1b decides the actor for R2-R4. If the GRU fails its row, R2 continues from R1's MLP.
 - Each rung fine-tunes from the previous one with the anchor (`anchor_coef` in
   `auto_battlebot/rl/learners/ppo.py`) on the behaviours it must keep, and resets log-std first.
   An earlier run showed 0.08 held the old behaviours where 0.03 drifted and 0.5 erased the new
@@ -548,16 +628,24 @@ already overwritten learned behaviours, stalled at curriculum 0.4 and collapsed 
 One spec change, so it means one retrain:
 - the IMU gyro yaw rate replaces the filter yaw rate, in the observation and in its history. In
   sim it comes from MuJoCo's gyro with matched noise and delay
-- `pack_volts` moves from critic-only to the actor's observation
+- `pack_volts` moves from critic-only to the actor's observation, with a validity flag, since
+  `vbat` is absent when the INA238 read fails
 - per-wheel speed from eRPM (`motor_speed_left/right`), with the telemetry rate, delay and
-  quantization measured on the robot
+  quantization measured on the robot, and a validity flag. The Mk2 bench test on 2026-12-26 logged
+  about 90 eRPM CRC errors per second, so U6 has to show the signal is usable before it goes in
+- the last command actually sent, after the slew limit and any override, and a flag for when it
+  differs from the policy's action
 - the history grows from 8 steps (160 ms) to 0.5-1 s
 - `our_age`, `our_stale`, `opp_age` and `opp_stale` come out. The estimator no longer tracks
-  measurement age or staleness, so `observation_v1` writes the constants the policy trained on
-  (0, false). A track now drops when its position sigma passes `max_position_sigma_m`, and past
-  `max_coast_s` it reports zero velocity and yaw rate; train on that
+  measurement age or staleness, so `observation_v1` writes 0 and false. `rl_nav_p4` trained on real
+  ages, so its inputs do not match (#218). A track now drops when its position sigma passes
+  `max_position_sigma_m`, and past `max_coast_s` it reports zero velocity and yaw rate; train on
+  that
 - the three opponent sigma inputs have the same zero-in-training problem: v2 either trains on
   real values or drops them
+- left out: lateral speed, because our filter's state has no lateral velocity and the C++ value is
+  always 0; the firmware stall flags, which never set in the Mk2 bench test; and any disk input
+- this is the only v2. The recurrent actor (5.9) reads the same spec as the MLP
 - bump the spec version in `auto_battlebot/rl/obs_spec.py` and the C++ mirror; the bundle
   self-test covers the parity
 
@@ -631,8 +719,53 @@ One spec change, so it means one retrain:
 ### 5.8 Gate and field session
 
 Every rung has to pass its row in 5.0 and the sim gate (3.4) against `rl_nav_p4` on the current
-suite. R3 is the first that goes to a field session; R1 and R2 go to the field only for the
+suite. R3 is the first that goes to a field session; R1, R1b and R2 go to the field only for the
 `drive_mode` bake-off pairs.
+
+### 5.9 Recurrent policy
+
+The policy sees 160 ms of history today and 0.5-1 s after 5.3. Grip loss, a weak side or a sagging
+battery last longer than that. R1b tests whether a GRU that carries memory across the bout adapts
+better than an MLP with the longer history.
+
+**Changes to the sim.** `WarpNavEnv` draws friction and left/right strength once per episode. R1b
+also changes them inside the episode, at random times the actor is not told: a grip step, and one
+side losing strength. Ranges stay inside the per-episode randomization until 4.1 or the field data
+supports wider ones. The critic sees the current values and never the schedule.
+
+**What exists.** PPO already has a privileged critic. The C++ RTNeural runtime loads a GRU, and
+`NetworkPolicyTest.ResetClearsRecurrentState` covers its reset.
+
+**What to build:**
+
+- A `gru_gaussian` policy: Linear 128, ELU, one GRU layer of 128, Linear 64, ELU, Linear 2.
+- Recurrent PPO: contiguous sequence chunks, stored initial hidden states, per-world reset at
+  episode starts, and state carried across rollout boundaries. It first has to solve a small memory
+  task that the MLP cannot.
+- A GRU layer in `auto_battlebot/rl/export/rtneural.py`, which handles Linear layers only.
+- A sequence self-test. `run_selftest` resets the runtime before every pair, so it never checks
+  memory. Old bundles keep the independent-pair test.
+- Reset rules that match training. `RlPolicyNavigation` resets the policy when the target's frame
+  id changes, so a short opponent dropout can wipe the memory. It keeps the action history on that
+  reset and keeps the GRU state when our own robot is missing. Decide each case and train on it.
+
+Export a GRU with random weights through the C++ self-test before spending training time.
+
+**Controls.** Same world, observation spec, seeds, environment steps and anchor for all:
+
+1. The MLP on obs v2, trained on the same mid-episode changes.
+2. The trained GRU with its memory cleared every 0.5 s, which separates memory from network shape.
+
+The GRU trains from scratch with the anchor (`anchor_coef`) on R1's MLP, since the MLP's weights
+cannot load into it.
+
+**Measurement.** Lockstep, on a `mid_episode_change` scenario set plus the same scenarios with no
+change. Score both headlines (2.2) from the change to the end of the episode, paired by scenario,
+over at least three training seeds per arm. This set decides R1b only. It is not a seventh gated
+bucket (3.4). Report the unchanged scenarios too: memory that helps after a change and hurts
+ordinary driving fails.
+
+Policy step time on the box must stay inside the 250 Hz control tick at p99 with perception running.
 
 ## Acceptance
 
@@ -658,6 +791,7 @@ Human-driven Mk2 is not used as a reference bar.
 - MPPI, hierarchical controllers, and classical controllers as bake-off candidates. One classical
   controller does run in the baseline session as a calibration point for rank agreement (1.5).
 - A learned contact residual (phase 4).
+- Isaac Sim, Isaac Lab or PhysX in this repo. The imported model (4.1) arrives as files.
 - Mrs Buff Mk3 and Mk4 navigation work beyond keeping the metric library robot-agnostic.
 - Hardware other than the new compute enclosure and power delivery, unless a navigation test is
   blocked by it.
@@ -671,7 +805,10 @@ Human-driven Mk2 is not used as a reference bar.
   10/26, and the ZED Box was unreachable on 2026-11-14.
 - Confirm which firmware build was flashed for 10/25, and the ESP-NOW staleness timeout before
   control falls back to the sticks.
-- Measure the eRPM telemetry rate, delay and quantization on the robot before modelling them.
+- Measure the eRPM telemetry rate, delay and quantization on the robot before modelling them, and
+  find the source of the CRC errors.
+- Fix or measure the age input mismatch (#218) before the baseline field session.
+- Agree on the package format in 4.1 with Astra before the first export.
 - Confirm Mrs Buff Mk3's front/back keypoint convention matches the direction her weapon faces in
   the tracks, before the weapon arc is calibrated.
 - Measure Mk3's and Mk2's stall push force (5.1).
@@ -732,23 +869,28 @@ else is assumed.
 | WP-18 | `drive_mode`, both arms | 5.4 | `include/enums/drive_mode.hpp`, `firmware/shared/espnow_protocol/`, Mk2 firmware mixer path, ESC floor in the sim | WP-02 merged (same firmware), U7 | Both modes drive in lockstep; ESC floor reproduces the 280 rad/s step; yaw-loop wall fault explained |
 | WP-19 | Physics opponent, pin reward, hit impulse | 5.1 | `auto_battlebot/rl/envs/` opponent bodies and controllers, reward terms | U8 for push force | Mk2 pushes and pins the opponent in a scripted lockstep episode; idle Mk2 is not flipped by the opponent |
 | WP-20 | Edge gap, arena weighting, dropout, battery sag | 5.5, 5.6 | MJCF wall geometry, start samplers, `simulation/sensing_models/` | U9, U10 | Scripted "turn in place" sticks in the gap and "back off then turn" escapes, in lockstep; dropout matches the measured gap histogram |
-| WP-21 | Training ladder R1-R4 | 5.0, 5.7 | GPU queue submissions, `data/models/nav_policies/` exports, rung reports | WP-14, then WP-17 to WP-20 per rung | Each rung's row in 5.0 passes, or a report says which check failed |
+| WP-21 | Training ladder R1-R4 | 5.0, 5.7, 5.9 | GPU queue submissions, `data/models/nav_policies/` exports, rung reports | WP-14, then WP-17 to WP-20, WP-25 and WP-26 per rung | Each rung's row in 5.0 passes, or a report says which check failed |
 | WP-22 | Mk3 hunter policy | 5.2 | `auto_battlebot/rl/envs/policy_opponents.py`, hunter training config | WP-19, R3 done, only if R3 misses its arc-time target | Hunter beats the R3 Mk2 on hits landed with the CI above 0 |
+| WP-23 | Astra input export and package importer | 4.1 | `auto_battlebot/mujoco_sim/` importer and export modules | U13 | Export writes synchronized video and telemetry and refuses a withheld session; a synthetic package round-trips through `load_fit_params`; unknown fields are listed |
+| WP-24 | Accept or reject the imported model | 4.1 | `training/rl/plant_fits/<name>/`, guard scale in `auto_battlebot/mujoco_sim/validate.py`, randomization draws in `warp_nav.py`, report | WP-23, U14 | Both candidates scored against the installed fit on the withheld sessions, with a verdict |
+| WP-25 | GRU policy, recurrent PPO, export and sequence self-test | 5.9 | `auto_battlebot/rl/policies/`, `auto_battlebot/rl/learners/`, `auto_battlebot/rl/export/`, `src/rl_policy/selftest.cpp`, reset rules in `src/navigation/rl_policy_navigation.cpp` | none | Memory task solved; a random-weight GRU passes the C++ sequence self-test; v1 bundles still load |
+| WP-26 | Mid-episode plant changes and the `mid_episode_change` set | 5.9 | change schedule in `warp_nav.py` and `lockstep_world.py` | WP-12 | The same seed gives the same change in Warp and lockstep; changes off reproduces the old world |
 
 WP-17 to WP-20 all edit `auto_battlebot/rl/envs/warp_nav.py` and `lockstep_world.py`. They can be
-built at the same time, but they merge in ladder order (17, 18, 19, 20), each rebased on the one
-before. WP-01 touches `lockstep_world.py` first and merges before any of them.
+built at the same time, but they merge in ladder order (17, 18, 26, 19, 20), each rebased on the one
+before. WP-26 edits the same two files. WP-24 also edits `warp_nav.py` and merges between rungs,
+whenever its verdict lands. WP-01 touches `lockstep_world.py` first and merges before any of them.
 
 ### Waves
 
 | Wave | Start when | Packages |
 | --- | --- | --- |
-| A | now | WP-01, WP-02, WP-05, WP-07, WP-08, WP-12, WP-13 |
-| B | their dependencies merge | WP-03, WP-04, WP-06, WP-09, WP-11, WP-14, and the builds of WP-17 to WP-20 |
-| C | baseline session scored | WP-10, WP-15, WP-16, WP-21 rung R1 |
+| A | now | WP-01, WP-02, WP-05, WP-07, WP-08, WP-12, WP-13, WP-25 |
+| B | their dependencies merge | WP-03, WP-04, WP-06, WP-09, WP-11, WP-14, WP-23, WP-24, WP-26, and the builds of WP-17 to WP-20 |
+| C | baseline session scored | WP-10, WP-15, WP-16, WP-21 rungs R1 and R1b |
 | D | each rung passes | WP-21 R2 to R3, the field session, then WP-22 and R4 if needed |
 
-Wave A is seven agents with no shared files except `auto_battlebot/eval/nav/`, where WP-08 owns
+Wave A is eight agents with no shared files except `auto_battlebot/eval/nav/`, where WP-08 owns
 the package root and WP-12 and WP-13 own their own subpaths.
 
 ### User tasks
@@ -762,13 +904,15 @@ These cannot be delegated. Each one unblocks the packages listed.
 | U3 | Label 00-49, then 00-28, in the labeler (about an hour each) | WP-10 |
 | U4 | Record and label a short session of human-driven Mk2 pinning Mk3 | WP-10 pin detector |
 | U5 | Baseline field session: `rl_nav_p4` and two calibration controllers, interleaved, rated | WP-15, k and the floors, every later comparison |
-| U6 | Run the eRPM telemetry capture script on the robot (rate, delay, quantization) | WP-17 |
+| U6 | Run the eRPM telemetry capture script on the robot (rate, delay, quantization, CRC error rate) | WP-17 |
 | U7 | Bench-reproduce the yaw loop at the wall with the diagnostics page open | WP-18 |
 | U8 | Measure Mk3 and Mk2 stall push force | WP-19 |
 | U9 | Measure the test box edge gap and photograph the wedge in it | WP-20 |
 | U10 | Bring the ZED Box online so the newest recordings can be pulled for the dropout distribution | WP-20 |
 | U11 | Record one Mk3 driving session for the held-out split | WP-12 holdout, R4 |
 | U12 | Field sessions for the `drive_mode` bake-off and for R3 | acceptance |
+| U13 | Pick the Mk2 test box footage for Astra, and record and set aside at least three AprilTag sysid sessions that are never sent | WP-23, WP-24 |
+| U14 | Send the export to Astra and bring back the package | WP-24 |
 
 U1, U2 and U5 gate the most work. U3 is the longest single sitting.
 
@@ -834,6 +978,17 @@ next grilling session overwrites; this table is the durable record.
 | Q52 | Keep direct wheel commands? | Yes, with an easy toggle back to the firmware yaw loop. |
 | Q53 | How the toggle works? | Config enum, per-mode bundles, hash-checked. Remove the enum and toggle once the bake-off picks a winner. |
 
+Decisions from 2026-12-26, after a review of a proposed Isaac Sim and recurrent PPO study:
+
+| Q | Question | Answer |
+| --- | --- | --- |
+| Q54 | Add the GRU as a rung of this plan? | Yes, after R1, with an MLP and a reset GRU as controls. |
+| Q55 | What footage calibrates Mk2? | Our own test box drive footage. |
+| Q56 | Who builds the pixel-matched physics model? | ChatGPT Astra, from USD and Isaac Sim in its own environment. We inherit the model and fold it into the MuJoCo Warp sim. |
+
+Still open: the proposed study kept wheel speed out of the observation. Q10 and Q16 stand, so 5.3
+keeps eRPM, subject to U6.
+
 ## Review amendments
 
 Changes from the 2026-11-14 review of this plan. The grill answers above stand as recorded; this
@@ -861,3 +1016,12 @@ table says where the plan now differs from them and why. Strike any row to resto
 | A18 | Q21, Q52, Q53 | The bake-off models the ESC floor, randomizes latency for direct wheels, and repairs the yaw loop first | Racing the broken 10/25 loop decides the result before it runs |
 | A19 | Q26 | "Scripted demonstrations" means the PPO anchor term on scripted teachers, decayed to 0 | PPO has no replay buffer to seed |
 | A20 | Q37 | A dedicated Mk3 driving session supplies the held-out split | Three sessions from one evening is not a holdout |
+
+Changes from 2026-12-26:
+
+| # | Touches | Change | Why |
+| --- | --- | --- | --- |
+| A21 | Q10, Q28 | Rung R1b tests a recurrent actor against the longer history | Grip and strength changes can outlast a 0.5-1 s history; memory stays inside the policy, so Q28 holds |
+| A22 | Q49, Q56 | Phase 4 takes in an outside plant model, scored on sessions Astra never sees | A model matched to our footage can look right on that footage and still predict new driving badly |
+| A23 | Q22 | Obs v2 gains validity flags and the last sent command; lateral speed, stall flags and disk inputs stay out | On Mk2 those three carry no information, and a second v2 spec would mean a second retrain |
+| A24 | A15 | The plant swap happens between rungs | A new plant inside a rung leaves two suspects when it fails |
