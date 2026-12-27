@@ -28,10 +28,36 @@ The action is linear then angular, normalized to [-1, 1].
 
 ## Policy names
 
-`config/navigation/policies.toml` lists every exported policy. Each table is named
-`<robot>_nav_v<spec>.<number>_<what changed>`, where `spec` is the observation spec version and
-`number` counts exports for that robot and spec. Look a policy up by its name, an old name, or the
-training run it came from:
+```
+<robot>_nav_v<spec>.<number>_<what changed>
+mr_stabs_mk2_nav_v1.09_mostly_pursuit
+```
+
+| Part | Rule |
+| --- | --- |
+| `robot` | A key in `warp_nav.ROBOTS` |
+| `spec` | The observation spec version, so it says which builds can load the policy |
+| `number` | Two digits. Counts exports for that robot and spec and is never reused. Higher means newer, not better |
+| `what changed` | One to four words for what differs from the parent. `final`, `interim`, `fix`, `new` and `v2` are refused |
+
+- An export from partway through a run ends in its step count: `_616m`.
+- The bundle folder and the manifest's `run_id` are the same string.
+- Training runs are named `<robot>_nav_<what changed>_s<seed>_<timestamp>`, with no version, because
+  most runs are never exported.
+
+Export a checkpoint with:
+
+```bash
+python -m auto_battlebot.rl.export_checkpoint runs/rl_nav/<run>/checkpoint.pt --changed "wide hole margin"
+```
+
+It picks the next number, writes the bundle to `data/models/nav_policies/`, and adds the entry to
+`config/navigation/policies.toml`, which you commit. The parent is the newest earlier export of the
+same run or of the runs it resumed from. It refuses to replace a bundle or to register the same
+weights twice. Fill in `result` once the policy is scored.
+
+`policies.toml` lists every exported policy. Look one up by its name, an old name, or the training
+run it came from:
 
 ```bash
 python -m auto_battlebot.rl.policy_registry rl_nav_p4   # one policy, and the configs that use it
@@ -41,8 +67,14 @@ python -m auto_battlebot.rl.policy_registry             # every policy
 - `old_names` holds earlier folder names and `run_id`s, which recordings and reports still use.
 - `actor_sha256` is the hash of `actor.rtneural.json`. Two entries cannot share one.
 - `parent` is the exported policy that training continued from.
+- Recordings, dated reports and training runs from before 2026-12-26 keep their old names.
 - `unconfirmed` says what still has to be checked. An entry without a hash must have it.
 - `auto_battlebot/rl/tests/test_policy_registry.py` fails when a config names an unlisted bundle.
+
+`python -m auto_battlebot.rl.rename_policy_bundles` finds the bundles on a machine by their weights,
+prints which would be copied to their registered name, and lists any the registry does not know.
+`--apply` copies them and checks each copy. It never deletes. `scripts/deploy_to_jetson.sh` syncs
+`data/models/`, so a deploy carries the bundles to the box.
 
 ## Observation spec versions
 

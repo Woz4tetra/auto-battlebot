@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
@@ -13,7 +14,8 @@ from auto_battlebot.json_types import ParsedTable, ParsedValue, as_dict, as_int,
 from auto_battlebot.paths import REPO_ROOT
 
 REGISTRY_PATH = REPO_ROOT / "config" / "navigation" / "policies.toml"
-BUNDLE_ROOTS = ("data/models/nav_policies/", "runs/rl_nav/")
+POLICY_ROOT = "data/models/nav_policies"
+BUNDLE_ROOTS = (f"{POLICY_ROOT}/", "runs/rl_nav/")
 BUNDLE_KEYS = ("bundle", "policy_bundle")
 CONFIG_DIRS = ("config", "simulation")
 
@@ -24,6 +26,26 @@ STEP_COUNT = re.compile(r"\d+m")
 VAGUE_WORD = re.compile(r"final|interim|fix|new|v\d+")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 MAX_WORDS = 4
+NOT_SCORED = "No score recorded."
+
+
+def check_words(words: list[str], source: str) -> None:
+    if not 1 <= len(words) <= MAX_WORDS or "" in words:
+        raise ValueError(f"{source!r} needs 1 to {MAX_WORDS} words for what changed")
+    vague = [word for word in words if VAGUE_WORD.fullmatch(word)]
+    if vague:
+        raise ValueError(f"{source!r} uses {vague}, which do not say what changed")
+
+
+def changed_slug(changed: str) -> str:
+    """'Wide hole margin' as it appears in a policy or run name: wide_hole_margin."""
+    words = re.split(r"[\s_-]+", changed.strip().lower())
+    check_words(words, changed)
+    if not all(re.fullmatch(r"[a-z0-9]+", word) for word in words):
+        raise ValueError(f"{changed!r} may hold only letters, digits and spaces")
+    if STEP_COUNT.fullmatch(words[-1]):
+        raise ValueError(f"{changed!r} ends in a step count, which the exporter adds")
+    return "_".join(words)
 
 
 @dataclass(frozen=True)
@@ -41,16 +63,15 @@ class PolicyName:
         words = match["changed"].split("_")
         if STEP_COUNT.fullmatch(words[-1]):
             words = words[:-1]
-        if not 1 <= len(words) <= MAX_WORDS or "" in words:
-            raise ValueError(f"{name!r} needs 1 to {MAX_WORDS} words for what changed")
-        vague = [word for word in words if VAGUE_WORD.fullmatch(word)]
-        if vague:
-            raise ValueError(f"{name!r} uses {vague}, which do not say what changed")
+        check_words(words, name)
         return cls(match["robot"], int(match["spec"]), int(match["number"]), match["changed"])
 
     @property
     def version(self) -> tuple[str, int, int]:
         return self.robot, self.spec, self.number
+
+    def __str__(self) -> str:
+        return f"{self.robot}_nav_v{self.spec}.{self.number:02d}_{self.changed}"
 
 
 @dataclass(frozen=True)
@@ -93,6 +114,25 @@ class Policy:
             parent=optional("parent"),
             unconfirmed=optional("unconfirmed"),
         )
+
+    def to_toml(self) -> str:
+        fields: list[tuple[str, str | int | list[str] | None]] = [
+            ("old_names", list(self.old_names)),
+            ("actor_sha256", self.actor_sha256),
+            ("run", self.run),
+            ("env_steps", self.env_steps),
+            ("git_hash", self.git_hash),
+            ("parent", self.parent),
+            ("changed", self.changed),
+            ("result", self.result),
+            ("unconfirmed", self.unconfirmed),
+        ]
+        rows = [
+            f"{key} = {json.dumps(value, ensure_ascii=False)}"
+            for key, value in fields
+            if value is not None
+        ]
+        return "\n".join([f'["{self.name}"]', *rows, ""])
 
 
 def check_versions(registry: Mapping[str, Policy]) -> None:
@@ -154,6 +194,18 @@ def load_registry(path: Path = REGISTRY_PATH) -> dict[str, Policy]:
     }
     check_registry(registry)
     return registry
+
+
+def next_number(registry: Mapping[str, Policy], robot: str, spec: int) -> int:
+    versions = [PolicyName.parse(name).version for name in registry]
+    return max((n for r, s, n in versions if (r, s) == (robot, spec)), default=0) + 1
+
+
+def append_policy(policy: Policy, path: Path = REGISTRY_PATH) -> None:
+    """Add a policy to the registry file, whose hand-written entries stay as they are."""
+    check_registry({**load_registry(path), policy.name: policy})
+    with path.open("a") as registry_file:
+        registry_file.write(f"\n{policy.to_toml()}")
 
 
 def find(registry: Mapping[str, Policy], name: str) -> list[Policy]:

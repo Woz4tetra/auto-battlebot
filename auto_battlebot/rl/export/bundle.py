@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import struct
 import subprocess
@@ -53,6 +54,12 @@ class BundleSpec:
                 raise ValueError(
                     f"{name} must be float32 [N, {width}], got {array.dtype} {array.shape}"
                 )
+
+    def actor_json(self) -> str:
+        return json.dumps(self.model)
+
+    def actor_sha256(self) -> str:
+        return hashlib.sha256(self.actor_json().encode()).hexdigest()
 
 
 def git_hash(repo: Path) -> str:
@@ -106,8 +113,9 @@ def format_command_chain(chain: dict[str, str]) -> str:
 
 
 def write_bundle(spec: BundleSpec, out_dir: Path, repo: Path) -> Path:
-    out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "actor.rtneural.json").write_text(json.dumps(spec.model))
+    """Write a new bundle directory. Raises FileExistsError rather than replace one."""
+    out_dir.mkdir(parents=True)
+    (out_dir / "actor.rtneural.json").write_text(spec.actor_json())
     with open(out_dir / "selftest.bin", "wb") as f:
         n = spec.selftest_obs.shape[0]
         f.write(SELFTEST_MAGIC)

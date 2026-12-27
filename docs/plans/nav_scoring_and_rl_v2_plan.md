@@ -30,7 +30,8 @@ field fixes.
 ## What went wrong on 2026-10-25
 
 Three Mr Stabs Mk2 recordings from that evening ran `RlPolicyNavigation` with bundle
-`rl_nav_p4` on profile `mr_stabs_mk2_fid_rl_zed_box`. All three are in `data/recordings/`; the
+`mr_stabs_mk2_nav_v1.09_mostly_pursuit` (`v1.09` below, logged as `rl_nav_p4`)
+on profile `mr_stabs_mk2_fid_rl_zed_box`. All three are in `data/recordings/`; the
 filenames are in UTC.
 
 | File | Length | Autonomous |
@@ -104,7 +105,7 @@ Crossfire as the failsafe. Mk3 and Mk4 use ELRS only.
 0. [Phase 0: bench checks](#phase-0-bench-checks). Reproduce 10/25 in lockstep, run the step
    test, add the thermal trip. No driver time.
 1. [Phase 1: cheap field fixes](#phase-1-cheap-field-fixes), then one baseline field session with
-   `rl_nav_p4` unchanged plus two calibration controllers.
+   `v1.09` unchanged plus two calibration controllers.
 2. [Phase 2: measurement](#phase-2-measurement). k, tolerances and gated buckets are frozen here,
    before any candidate exists.
 3. [Phase 3: sim gate](#phase-3-sim-gate).
@@ -122,7 +123,7 @@ too; only the training runs wait for the gate.
 The phase 1 session changes four things at once (slew, guard, yaw rate, monitor), so it cannot
 say which one caused the reverse freezes. Lockstep can.
 
-- Run `rl_nav_p4` in lockstep in four arms on the same seeds: slew 2000 with a guard scale of
+- Run `v1.09` in lockstep in four arms on the same seeds: slew 2000 with a guard scale of
   0.48, slew 2000 alone, guard 0.48 alone, neither. If the lockstep command path skips either
   stage, add it to `auto_battlebot/rl/lockstep_world.py` behind a scenario parameter.
 - Measure the 10/25 statistic: median delivered duty in windows where the policy commands below
@@ -158,7 +159,7 @@ session.
 
 ## Phase 1: cheap field fixes
 
-No retraining. `rl_nav_p4` stays as it is.
+No retraining. `v1.09` stays as it is.
 
 ### 1.1 Slew limit off for RL
 
@@ -184,14 +185,14 @@ No retraining. `rl_nav_p4` stays as it is.
 Two fixes, landed separately:
 - **IMU fusion (first).** Fuse the telemetry `yaw_rate` (deg/s clockwise, about 100 Hz over
   ESP-NOW) into the our-robot filter as a measurement, with its transport delay handled. This
-  fixes the number `rl_nav_p4` observes (normalized by /15) and moves its input closer to
+  fixes the number `v1.09` observes (normalized by /15) and moves its input closer to
   training, so it goes into the baseline session.
   - Check: the filter yaw rate correlates with the tracked heading derivative at least as well
     as the IMU (0.7-0.8 on the 10/25 sessions), and its p99 is within the IMU's range.
 - **Fitted plant (second, its own A/B).** Replace the geometry-only plant (k_ang 60 rad/s) with
   the fitted grey-box plant. This also changes the filter's position and heading error through
   dropouts, and the training EKF error table was built on the old filter. Run a paired lockstep
-  A/B of `rl_nav_p4` with and without it. It ships into the baseline session only if the A/B is
+  A/B of `v1.09` with and without it. It ships into the baseline session only if the A/B is
   not worse; otherwise it waits for phase 5, where the error table gets refit
   (`fit_provisional_ekf_error.py --lockstep`).
 - Any change to the C++ filter needs the Python mirror and golden fixture regenerated.
@@ -247,7 +248,7 @@ A configured link silent past its max age is red, not a warning.
 
 - The command chain hashed at load is `transmitter`, `drive_processor`, `max_motor_rpm_per_s` and
   `protocol_version`. `drive_mode` and a guard mode join it when 5.4 and WP-02 add them. A bundle
-  with a differing `[command_chain]` does not load and the error lists each key; `rl_nav_p4` has no
+  with a differing `[command_chain]` does not load and the error lists each key; `v1.09` has no
   table, so it loads with an "unchecked" warning.
 - The firmware sends its build hash and protocol version in a new `MSG_FIRMWARE_INFO` frame once a
   second; a protocol mismatch is red.
@@ -256,14 +257,13 @@ A configured link silent past its max age is red, not a warning.
 
 ### 1.5 Baseline field session
 
-Run a session with `rl_nav_p4` and the fixes above. Score it with the existing
+Run a session with `v1.09` and the fixes above. Score it with the existing
 `score_field_session.py` until phase 2's scorer exists, then rescore it. The result becomes the
-`rl_nav_p4` field baseline that phase 5 must beat.
+`v1.09` field baseline that phase 5 must beat.
 
-The same session also runs two **calibration controllers**, interleaved with `rl_nav_p4`:
-`rl_nav_d_v2_8k` and one classical navigation (MotionProfile), each on the command chain it was
-built for. They are not
-candidates. Phase 4 needs at least three controllers with both a sim score and a field score to
+The same session also runs two **calibration controllers**, interleaved with `v1.09`:
+`mr_stabs_mk2_nav_v1.05_no_idling` and one classical navigation (MotionProfile), each on the
+command chain it was built for. They are not candidates. Phase 4 needs at least three controllers with both a sim score and a field score to
 check that the sim ranks them the way the field does; two points cannot show that.
 
 Collect as many bouts as the driver has patience for. The baseline is reused in every later
@@ -301,7 +301,7 @@ comparison, so its bout count sets the width of every later interval.
 - **Headlines, both must pass:**
   - **Net exchange per minute** = (back-wedge seconds + pin seconds per minute) − k × (hits
     taken per minute). k starts so that one hit taken cancels about 3 s of control.
-  - **Weapon-arc time share.** Q1 asked for the weapon avoided 99% of the time, and `rl_nav_p4`
+  - **Weapon-arc time share.** Q1 asked for the weapon avoided 99% of the time, and `v1.09`
     sat at 14.0%. A composite can hide arc time behind wedge seconds, so arc time gets its own
     gate and its own absolute target.
 - **Guardrails** (must not regress beyond a tolerance): stuck seconds per minute, flips, hazard
@@ -470,7 +470,7 @@ whenever firmware, the plant fit or the config chain changes.
    speed, yaw rate, time in the weapon arc, wall contact and stuck time. A large gap means the
    sim gate is not predicting the field.
 4. **Rank agreement.** The gate's job is to rank controllers, so test that directly. Score every
-   controller that has field bouts (`rl_nav_p4`, the two calibration controllers from 1.5, then
+   controller that has field bouts (`v1.09`, the two calibration controllers from 1.5, then
    each candidate) on both headlines in sim and in the field. Pass: the sim order matches the
    field order wherever the field CIs separate. A sim that matches distributions but ranks
    controllers wrongly is useless as a gate, and the reverse is tolerable.
@@ -552,7 +552,7 @@ corrections into yaw the robot never had
 These thresholds are proposed. Freeze them before the package is opened. If neither candidate
 passes, the installed fit stays and the report says which maneuver failed.
 
-An accepted model changes `sim_hash`, so `rl_nav_p4` is rerun on it. Swap the plant between rungs,
+An accepted model changes `sim_hash`, so `v1.09` is rerun on it. Swap the plant between rungs,
 never inside one.
 
 If the package also measures perception error against its fitted poses, WP-16 may use it for the
@@ -575,7 +575,7 @@ already overwritten learned behaviours, stalled at curriculum 0.4 and collapsed 
 
 | Rung | Adds | Passes when |
 | --- | --- | --- |
-| R1 | Obs spec v2 (5.3) and `drive_mode` (5.4) on the **old** world: mocap opponent, flat walls | Matches `rl_nav_p4` on the suite: no headline CI on the worse side of 0. This isolates the spec, the C++ mirror and the mode plumbing from every behaviour change |
+| R1 | Obs spec v2 (5.3) and `drive_mode` (5.4) on the **old** world: mocap opponent, flat walls | Matches `v1.09` on the suite: no headline CI on the worse side of 0. This isolates the spec, the C++ mirror and the mode plumbing from every behaviour change |
 | R1b | Recurrent actor and mid-episode plant changes (5.9), on R1's spec and drive mode | The GRU beats both controls in 5.9 with the CI above 0, and is not worse than R1 on any gated bucket |
 | R2 | Physics opponent, pin reward, hit impulse (5.1) | Back-wedge and pin seconds beat R1 with the CI above 0; arc time not worse |
 | R3 | Edge gap, arena weighting, dropout, battery sag (5.5, 5.6) | `wedge_in_edge_gap` bucket stuck time beats R2; no gated bucket regresses |
@@ -634,7 +634,7 @@ One spec change, so it means one retrain:
   differs from the policy's action
 - the history grows from 8 steps (160 ms) to 0.5-1 s
 - `our_age`, `our_stale`, `opp_age` and `opp_stale` come out. The estimator no longer tracks
-  measurement age or staleness, so `observation_v1` writes 0 and false. `rl_nav_p4` trained on real
+  measurement age or staleness, so `observation_v1` writes 0 and false. `v1.09` trained on real
   ages, so its inputs do not match (#218). A track now drops when its position sigma passes
   `max_position_sigma_m`, and past `max_coast_s` it reports zero velocity and yaw rate; train on
   that
@@ -717,7 +717,7 @@ One spec change, so it means one retrain:
 
 ### 5.8 Gate and field session
 
-Every rung has to pass its row in 5.0 and the sim gate (3.4) against `rl_nav_p4` on the current
+Every rung has to pass its row in 5.0 and the sim gate (3.4) against `v1.09` on the current
 suite. R3 is the first that goes to a field session; R1, R1b and R2 go to the field only for the
 `drive_mode` bake-off pairs.
 
@@ -771,11 +771,11 @@ Policy step time on the box must stay inside the 250 Hz control tick at p99 with
 **Sim gate (per candidate):** see 3.4 and the rung table in 5.0.
 
 **Final Mk2 demo:** over at least 10 blind interleaved bout pairs, pooled across sessions:
-- net exchange per minute beats `rl_nav_p4` with the paired CI above 0
-- weapon-arc time share beats `rl_nav_p4` with the paired CI below 0, and is under an absolute
+- net exchange per minute beats `v1.09` with the paired CI above 0
+- weapon-arc time share beats `v1.09` with the paired CI below 0, and is under an absolute
   ceiling. Q1's goal is 1%. The ceiling used for acceptance is fixed after the baseline session
-  shows what `rl_nav_p4` does with the command path fixed, and before any candidate is tested
-- hits taken per minute and stuck seconds per minute are at or below `rl_nav_p4`
+  shows what `v1.09` does with the command path fixed, and before any candidate is tested
+- hits taken per minute and stuck seconds per minute are at or below `v1.09`
 - absolute floors (e.g. stuck under 5% of the bout, hits per minute at most X) are fixed from the
   numbers of the phase 1 baseline session, before any candidate is tested
 - the driver's median rating is at least 4, and the driver prefers the candidate in more than
@@ -853,7 +853,7 @@ else is assumed.
 | WP-03 | Step-test analysis and armature refit | 0.2 | `auto_battlebot/nav/step_test.py`, armature in `auto_battlebot/mujoco_sim/` | U1 | Pitch response per step size, refit armature, a keep-or-remove verdict on the slew limit |
 | WP-04 | RL profile slew setting | 1.1 | profiles loading `navigation/*_rl.toml` | WP-03 | Value set per the WP-03 verdict; sim matches it |
 | WP-05 | IMU yaw-rate fusion in the our-robot filter | 1.3 | `include/robot_filter/`, `src/robot_filter/`, the filter's Python mirror and fixture, tests | none | Correlation at least 0.7 on the three 10/25 MCAPs replayed; p99 inside the IMU's range; tests pass |
-| WP-06 | Fitted plant in the our-robot filter | 1.3 | same as WP-05, `include/plant/` | WP-05 merged, WP-14 | Paired lockstep A/B of `rl_nav_p4` with a ship or wait verdict |
+| WP-06 | Fitted plant in the our-robot filter | 1.3 | same as WP-05, `include/plant/` | WP-05 merged, WP-14 | Paired lockstep A/B of `v1.09` with a ship or wait verdict |
 | WP-07 | PerformanceMonitor | 1.4 | new component (check `include/health/` first and extend it if it fits), `include/remote/protocol.hpp` rows, bundle hash in `auto_battlebot/rl/export/` | none | Mismatch blocks policy load and lists keys; both 10/25 setup problems fire in replay; warnings land in `/diagnostics` |
 | WP-08 | Metric library and Mk2 profile | 2.1, 2.2 | `auto_battlebot/eval/nav/`; `auto_battlebot/rl/metrics.py` and `auto_battlebot/rl/score_field_session.py` become callers | none | One function scores a lockstep episode and an MCAP bout; old callers give the same numbers through it; mypy clean |
 | WP-09 | Event labeler | 2.3 | `auto_battlebot/nav/labeler/` | WP-08 event schema | 00-49 loads with synced video, tracks and timeline; proposals editable; per-segment pass gate persists across restart |
@@ -861,8 +861,8 @@ else is assumed.
 | WP-11 | Field session app and bout splitter | 2.5 | `auto_battlebot/nav/field_session/` | WP-08, WP-13 | The three 10/25 MCAPs split into bouts and land in the store; pair scheduler and "no verdict" rule work on synthetic bouts |
 | WP-12 | Scenario manifest `nav_suite_v1` | 3.1, 3.4 | `auto_battlebot/eval/nav/suite/`, the manifest file | none | Manifest with tags, content hash, gated bucket list, held-out split marked |
 | WP-13 | Results store, statistics, report generator | 3.2, 3.4, 3.5 | `auto_battlebot/eval/nav/store.py`, `stats.py`, `docs/experiments/control/nav_eval/results.md` generator | none | Append and query round-trip; pairing refuses mismatched `sim_hash`; bootstrap reuses `auto_battlebot/eval/significance.py` |
-| WP-14 | Lockstep runner on the manifest, A/A, smoke tier | 3.3, 3.5 | `auto_battlebot/rl/lockstep_eval.py`, smoke script | WP-08, WP-12, WP-13 | `rl_nav_p4` scored on `nav_suite_v1`; A/A half-width recorded; smoke tier under 5 min |
-| WP-15 | Fidelity checks and rank agreement | phase 4 | `auto_battlebot/nav/fidelity/`, report | WP-14, WP-11, U5 | Four checks reported for `rl_nav_p4` and both calibration controllers |
+| WP-14 | Lockstep runner on the manifest, A/A, smoke tier | 3.3, 3.5 | `auto_battlebot/rl/lockstep_eval.py`, smoke script | WP-08, WP-12, WP-13 | `v1.09` scored on `nav_suite_v1`; A/A half-width recorded; smoke tier under 5 min |
+| WP-15 | Fidelity checks and rank agreement | phase 4 | `auto_battlebot/nav/fidelity/`, report | WP-14, WP-11, U5 | Four checks reported for `v1.09` and both calibration controllers |
 | WP-16 | Residual model: wheel response and perception | phase 4 | `auto_battlebot/rl/` residual module, sensing model TOML | WP-15, U6 | Residual cuts the response-fidelity error on a held-out MCAP; `sim_hash` changes; baseline rerun |
 | WP-17 | Observation spec v2 | 5.3 | `auto_battlebot/rl/obs_spec.py`, `include/rl_policy/`, `src/rl_policy/`, sim gyro model | none | Bundle self-test passes parity on v2; v1 bundles still load |
 | WP-18 | `drive_mode`, both arms | 5.4 | `include/enums/drive_mode.hpp`, `firmware/shared/espnow_protocol/`, Mk2 firmware mixer path, ESC floor in the sim | WP-02 merged (same firmware), U7 | Both modes drive in lockstep; ESC floor reproduces the 280 rad/s step; yaw-loop wall fault explained |
@@ -902,7 +902,7 @@ These cannot be delegated. Each one unblocks the packages listed.
 | U2 | Flash the WP-02 firmware; measure motor can temperature after a 3 minute driven session | WP-02 threshold, the baseline session |
 | U3 | Label 00-49, then 00-28, in the labeler (about an hour each) | WP-10 |
 | U4 | Record and label a short session of human-driven Mk2 pinning Mk3 | WP-10 pin detector |
-| U5 | Baseline field session: `rl_nav_p4` and two calibration controllers, interleaved, rated | WP-15, k and the floors, every later comparison |
+| U5 | Baseline field session: `v1.09` and two calibration controllers, interleaved, rated | WP-15, k and the floors, every later comparison |
 | U6 | Run the eRPM telemetry capture script on the robot (rate, delay, quantization, CRC error rate) | WP-16 |
 | U7 | Bench-reproduce the yaw loop at the wall with the diagnostics page open | WP-18 |
 | U8 | Measure Mk3 and Mk2 stall push force | WP-19 |
@@ -958,13 +958,13 @@ next grilling session overwrites; this table is the durable record.
 | Q33 | Three tiers, one metric library? | Yes. The user must be in the loop building the scorer's data, the way they reviewed every detector GT image. |
 | Q34 | Hand-labeled field events? | Yes, in-repo labeler, starting with 10/25. |
 | Q35 | Headline metric? | Net exchange headline plus guardrails plus diagnostics. |
-| Q36 | Human-driven Mk2 as the bar? | No, only `rl_nav_p4` as the baseline. |
+| Q36 | Human-driven Mk2 as the bar? | No, only `v1.09` as the baseline. |
 | Q37 | Versioned scenario suite? | Yes, with buckets and a held-out split, but not as named directories of blob files. Became Q45. |
 | Q38 | Statistics? | Paired bootstrap, per-bucket and pooled acceptance. |
 | Q39 | Fidelity checks? | All three. |
 | Q40 | Field bout protocol? | Standardized blind interleaved bouts, with a separate web app to set up and score the runs. |
 | Q41 | Regression tiers? | Smoke per commit, full on demand, results table. |
-| Q42 | Final acceptance? | Beat `rl_nav_p4` with CI, floors fixed from the baseline session, median rating at least 4. |
+| Q42 | Final acceptance? | Beat `v1.09` with CI, floors fixed from the baseline session, median rating at least 4. |
 | Q43 | Runtime warnings? | Yes, named `PerformanceMonitor`. A command-chain mismatch blocks the RL policy from loading; the rest warn. |
 | Q44 | Labeler coverage? | Full coverage with a per-segment pass gate. |
 | Q45 | Scenario and results management? | Tagged manifest plus a DuckDB/Parquet results store. |

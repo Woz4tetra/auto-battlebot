@@ -15,6 +15,7 @@ from auto_battlebot.rl.envs.warp_nav import ROBOTS, STAGES, WarpNavConfig, WarpN
 from auto_battlebot.rl.export.bundle import spec_from_policy, write_bundle
 from auto_battlebot.rl.learners.ppo import Ppo, PpoConfig
 from auto_battlebot.rl.policies.mlp import MlpGaussianPolicy
+from auto_battlebot.rl.policy_registry import changed_slug
 
 REPO = Path(__file__).resolve().parents[2]
 LEGACY_CHECKPOINT_ROBOT = "mr_stabs_mk2"
@@ -92,7 +93,9 @@ def reward_weights(overrides: list[str]) -> dict[str, float]:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
-    ap.add_argument("--name", default="rl_nav_ppo")
+    ap.add_argument(
+        "--changed", required=True, help='1 to 4 words for what changed, e.g. "wide hole margin"'
+    )
     ap.add_argument("--robot", default="mr_stabs_mk2", choices=list(ROBOTS))
     ap.add_argument("--fit-file", default="", help="MuJoCo plant fit; default: the robot's own")
     ap.add_argument("--worlds", type=int, default=8192)
@@ -161,7 +164,8 @@ def main() -> None:
     args = ap.parse_args()
 
     stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-    out = args.out / f"{args.name}_s{args.seed}_{stamp}"
+    run_name = f"{args.robot}_nav_{changed_slug(args.changed)}_s{args.seed}_{stamp}"
+    out = args.out / run_name
     out.mkdir(parents=True, exist_ok=True)
     torch.manual_seed(args.seed)
     resume, stage = load_resume(args)
@@ -265,9 +269,7 @@ def main() -> None:
 
     save(out / "checkpoint.pt")
     sample, _ = env.reset(args.seed + 999)
-    bundle = spec_from_policy(
-        policy, f"{args.name}_s{args.seed}_{stamp}", env.spec.obs_spec_version, sample[:64]
-    )
+    bundle = spec_from_policy(policy, run_name, env.spec.obs_spec_version, sample[:64])
     write_bundle(bundle, out / "bundle", REPO)
     print(f"run directory: {out}")
 
