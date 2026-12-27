@@ -24,7 +24,7 @@ The work is split into packages that separate agents can pick up. See
 field fixes.
 
 2026-12-26: added the imported Mk2 model ([4.1](#41-imported-mk2-model)) and the recurrent rung R1b
-([5.9](#59-recurrent-policy)). Neither is started. The reasons are rows A21 to A24 of
+([5.9](#59-recurrent-policy)). Neither is started. The reasons are rows A21 to A25 of
 [Review amendments](#review-amendments).
 
 ## What went wrong on 2026-10-25
@@ -630,9 +630,6 @@ One spec change, so it means one retrain:
   sim it comes from MuJoCo's gyro with matched noise and delay
 - `pack_volts` moves from critic-only to the actor's observation, with a validity flag, since
   `vbat` is absent when the INA238 read fails
-- per-wheel speed from eRPM (`motor_speed_left/right`), with the telemetry rate, delay and
-  quantization measured on the robot, and a validity flag. The Mk2 bench test on 2026-12-26 logged
-  about 90 eRPM CRC errors per second, so U6 has to show the signal is usable before it goes in
 - the last command actually sent, after the slew limit and any override, and a flag for when it
   differs from the policy's action
 - the history grows from 8 steps (160 ms) to 0.5-1 s
@@ -643,7 +640,9 @@ One spec change, so it means one retrain:
   that
 - the three opponent sigma inputs have the same zero-in-training problem: v2 either trains on
   real values or drops them
-- left out: lateral speed, because our filter's state has no lateral velocity and the C++ value is
+- left out: wheel speed (Q57). The policy infers slip and a weak side from its commands, the gyro
+  and its own motion. eRPM stays in the offline sim checks (phase 4)
+- also left out: lateral speed, because our filter's state has no lateral velocity and the C++ value is
   always 0; the firmware stall flags, which never set in the Mk2 bench test; and any disk input
 - this is the only v2. The recurrent actor (5.9) reads the same spec as the MLP
 - bump the spec version in `auto_battlebot/rl/obs_spec.py` and the C++ mirror; the bundle
@@ -805,8 +804,8 @@ Human-driven Mk2 is not used as a reference bar.
   10/26, and the ZED Box was unreachable on 2026-11-14.
 - Confirm which firmware build was flashed for 10/25, and the ESP-NOW staleness timeout before
   control falls back to the sticks.
-- Measure the eRPM telemetry rate, delay and quantization on the robot before modelling them, and
-  find the source of the CRC errors.
+- Measure the eRPM telemetry rate, delay and quantization on the robot before phase 4 scores wheel
+  response with it, and find the source of the CRC errors (about 90 per second on the Mk2 bench).
 - Fix or measure the age input mismatch (#218) before the baseline field session.
 - Agree on the package format in 4.1 with Astra before the first export.
 - Confirm Mrs Buff Mk3's front/back keypoint convention matches the direction her weapon faces in
@@ -864,8 +863,8 @@ else is assumed.
 | WP-13 | Results store, statistics, report generator | 3.2, 3.4, 3.5 | `auto_battlebot/eval/nav/store.py`, `stats.py`, `docs/experiments/control/nav_eval/results.md` generator | none | Append and query round-trip; pairing refuses mismatched `sim_hash`; bootstrap reuses `auto_battlebot/eval/significance.py` |
 | WP-14 | Lockstep runner on the manifest, A/A, smoke tier | 3.3, 3.5 | `auto_battlebot/rl/lockstep_eval.py`, smoke script | WP-08, WP-12, WP-13 | `rl_nav_p4` scored on `nav_suite_v1`; A/A half-width recorded; smoke tier under 5 min |
 | WP-15 | Fidelity checks and rank agreement | phase 4 | `auto_battlebot/nav/fidelity/`, report | WP-14, WP-11, U5 | Four checks reported for `rl_nav_p4` and both calibration controllers |
-| WP-16 | Residual model: wheel response and perception | phase 4 | `auto_battlebot/rl/` residual module, sensing model TOML | WP-15 | Residual cuts the response-fidelity error on a held-out MCAP; `sim_hash` changes; baseline rerun |
-| WP-17 | Observation spec v2 | 5.3 | `auto_battlebot/rl/obs_spec.py`, `include/rl_policy/`, `src/rl_policy/`, sim gyro and eRPM models | U6 for telemetry timing | Bundle self-test passes parity on v2; v1 bundles still load |
+| WP-16 | Residual model: wheel response and perception | phase 4 | `auto_battlebot/rl/` residual module, sensing model TOML | WP-15, U6 | Residual cuts the response-fidelity error on a held-out MCAP; `sim_hash` changes; baseline rerun |
+| WP-17 | Observation spec v2 | 5.3 | `auto_battlebot/rl/obs_spec.py`, `include/rl_policy/`, `src/rl_policy/`, sim gyro model | none | Bundle self-test passes parity on v2; v1 bundles still load |
 | WP-18 | `drive_mode`, both arms | 5.4 | `include/enums/drive_mode.hpp`, `firmware/shared/espnow_protocol/`, Mk2 firmware mixer path, ESC floor in the sim | WP-02 merged (same firmware), U7 | Both modes drive in lockstep; ESC floor reproduces the 280 rad/s step; yaw-loop wall fault explained |
 | WP-19 | Physics opponent, pin reward, hit impulse | 5.1 | `auto_battlebot/rl/envs/` opponent bodies and controllers, reward terms | U8 for push force | Mk2 pushes and pins the opponent in a scripted lockstep episode; idle Mk2 is not flipped by the opponent |
 | WP-20 | Edge gap, arena weighting, dropout, battery sag | 5.5, 5.6 | MJCF wall geometry, start samplers, `simulation/sensing_models/` | U9, U10 | Scripted "turn in place" sticks in the gap and "back off then turn" escapes, in lockstep; dropout matches the measured gap histogram |
@@ -904,7 +903,7 @@ These cannot be delegated. Each one unblocks the packages listed.
 | U3 | Label 00-49, then 00-28, in the labeler (about an hour each) | WP-10 |
 | U4 | Record and label a short session of human-driven Mk2 pinning Mk3 | WP-10 pin detector |
 | U5 | Baseline field session: `rl_nav_p4` and two calibration controllers, interleaved, rated | WP-15, k and the floors, every later comparison |
-| U6 | Run the eRPM telemetry capture script on the robot (rate, delay, quantization, CRC error rate) | WP-17 |
+| U6 | Run the eRPM telemetry capture script on the robot (rate, delay, quantization, CRC error rate) | WP-16 |
 | U7 | Bench-reproduce the yaw loop at the wall with the diagnostics page open | WP-18 |
 | U8 | Measure Mk3 and Mk2 stall push force | WP-19 |
 | U9 | Measure the test box edge gap and photograph the wedge in it | WP-20 |
@@ -985,9 +984,7 @@ Decisions from 2026-12-26, after a review of a proposed Isaac Sim and recurrent 
 | Q54 | Add the GRU as a rung of this plan? | Yes, after R1, with an MLP and a reset GRU as controls. |
 | Q55 | What footage calibrates Mk2? | Our own test box drive footage. |
 | Q56 | Who builds the pixel-matched physics model? | ChatGPT Astra, from USD and Isaac Sim in its own environment. We inherit the model and fold it into the MuJoCo Warp sim. |
-
-Still open: the proposed study kept wheel speed out of the observation. Q10 and Q16 stand, so 5.3
-keeps eRPM, subject to U6.
+| Q57 | Does the policy see wheel speed? | No. This replaces the eRPM part of Q10 and Q16. Battery voltage stays. |
 
 ## Review amendments
 
@@ -1025,3 +1022,4 @@ Changes from 2026-12-26:
 | A22 | Q49, Q56 | Phase 4 takes in an outside plant model, scored on sessions Astra never sees | A model matched to our footage can look right on that footage and still predict new driving badly |
 | A23 | Q22 | Obs v2 gains validity flags and the last sent command; lateral speed, stall flags and disk inputs stay out | On Mk2 those three carry no information, and a second v2 spec would mean a second retrain |
 | A24 | A15 | The plant swap happens between rungs | A new plant inside a rung leaves two suspects when it fails |
+| A25 | Q10, Q16, Q57 | Wheel speed comes out of obs v2; U6 moves from WP-17 to WP-16 | User decision on 2026-12-26. Phase 4 still compares sim and robot wheel speed |
