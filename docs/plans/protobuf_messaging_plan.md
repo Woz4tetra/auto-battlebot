@@ -19,9 +19,9 @@ hoping a parity test covers it.
 ## Status, 2026-12-26
 
 Phases 0 to 6 are in `main`. Phases 2 to 5 merged together in #158, after gates L1 and F3 passed on
-compute-2 (`docs/experiments/protobuf/2026-12-26_gates_l1_f3_w1.md`). W1 passed except for the
-reboot command's ack, which nobody captured. Phase 7 is on #193. Gate F2 and the out-of-date peer
-check are open in `hardware_checks.md`.
+compute-2 (`docs/experiments/protobuf/2026-12-26_gates_l1_f3_w1.md`). W1 passed; the reboot
+command's ack was captured later that day (#208). Phase 7 is on #193. Gate F2 failed (#212), and the
+out-of-date peer check will not be run on Mk2 (`hardware_checks.md`).
 
 Phase 0 is done and gate T1 passed (#37, PR #134). `proto/auto_battlebot/msg/hello.proto`
 round-trips the same 55 golden bytes in C++, Python, TS, and nanopb, and `auto_battlebot_msg` is
@@ -1521,10 +1521,10 @@ rate for that reason.
 | T1 | 0 | Passed 2026-12-21. The hello message round-trips in C++, Python, TS, and native firmware on dev x86 (22.04 and 24.04) and the JP6 Jetsons (the CI Jetson and the ZED Box Mini), and on the dongle. With hello compiled into `auto_battlebot_lib`, `./scripts/build_and_test.sh` passes and one playback replay runs to the end. `ldd` on the app, the test binary, `remote_protocol_dump`, and `verify_mcap` shows one libprotobuf, and `viz_relay` shows none. The Python runtime installs in the 3.10 and 3.12 venvs with the pin. The playback Docker image builds. JetPack 7 and the protobuf build time on the ZED Box Mini are out of scope |
 | R1 | 1 | A new C++-written MCAP decodes in Python and in the Foxglove app. Every typed decoder returns identical results before and after the change on the NHRL May replay set and the four `nhrl_keypoints_eval_test` recordings. `scripts/verify_mcap` gives the same verdicts on those recordings and on one new protobuf recording of the same SVO |
 | D1 | 3 | In Foxglove, a diagnostics value plots from a message path a person can type, e.g. `/diagnostics/nav.sections[:]{key=="nav"}.value.values[:]{key=="speed"}.value.number`. If that is the best Foxglove offers and it is unusable in practice, diagnostics stays JSON |
-| W1 | 4 | Passed 2026-12-26 except for the reboot command's ack, which nobody captured. On the ZED Box, every dashboard panel renders and every command is acked against the live app. A command with an `UNSPECIFIED` enum is refused. A Foxglove Publish panel sending `{}` on `/command/reinit_field` inits the field |
+| W1 | 4 | Passed 2026-12-26. The reboot command's ack arrived 0.08 s after the command (#208). On the ZED Box, every dashboard panel renders and every command is acked against the live app. A command with an `UNSPECIFIED` enum is refused. A Foxglove Publish panel sending `{}` on `/command/reinit_field` inits the field |
 | L1 | 1, 2, 3, 4 | Passed 2026-12-26 for Phases 2 to 4: p99 15.76 ms. Loop time p99 (`runner.tick`) on the Jetson regresses by no more than 0.5 ms against a `main` baseline from the same box, with the field initialized. One run on a build that holds Phases 2 to 5, with every diagnostics module publishing, covers Phases 2, 3 and 4. The 2026-12-24 baseline (p99 16.00 ms) stands. A result between 0.4 and 0.6 ms over it needs a baseline and a run taken the same day |
 | F1 | 5 | Passed 2026-12-23 on x86, in `test_link_proto` (native) and `LinkGoldenTest`. The nanopb `*_size` `static_assert`s hold, and the macro values are written into the Link size budget table. Golden bytes encoded by nanopb decode identically in libprotobuf and Python, and the reverse for Command |
-| F2 | 5 | Does not block the merge, open in `hardware_checks.md`. `pb_encode` of a full Telemetry on the ESP32-S3 takes under 100 us, measured with `esp_timer` over 10,000 frames. No firmware measures it yet |
+| F2 | 5 | Does not block the merge, open in `hardware_checks.md`. `pb_encode` of a full Telemetry on the ESP32-S3 takes under 100 us, measured with `esp_timer` over 10,000 frames. Failed 2026-12-26: at least 201 us for a worst-case 233-byte frame, mean 285 us (#212) |
 | F3 | 5 | Passed 2026-12-26: p50 7.954 ms, and commands drove the robot under SA. Over a 5-minute bench session, `round_trip_us` p50 is within 0.2 ms of the 2026-12-24 baseline (p50 7.93 ms), and commands drive the robot under SA. p99 is recorded and has no limit, because two recordings on the old firmware differed by 12 ms at p99. The host naming an out-of-date robot or dongle within 1 s does not block the merge and stays open in `hardware_checks.md` |
 | S1 | 6 | The lockstep smoke test (Mr Stabs Mk2, MotionProfile, 450 ticks, `config/simulation/mr_stabs_mk2_kinematic_sim_sensing.toml`) gives the same result as before: the same tick count to first command and the same final distance. Its wall-clock tick rate is within 5% of a baseline taken the same day |
 
@@ -1595,5 +1595,4 @@ rate for that reason.
 1. One bench session on compute-2 with the Mk2 on `benw/157-protobuf-integration-test`, which holds
    Phases 2 to 6: gate L1, gate W1, the F3 round trip, and driving under SA.
 2. `scripts/verify --playback` on the same branch.
-3. After the merge: F2 and the out-of-date peer check, both in `hardware_checks.md`. Phase 5 step 8
-   waits for F2.
+3. After the merge: F2, which failed and is tracked in #212. Phase 5 step 8 waits for it.
