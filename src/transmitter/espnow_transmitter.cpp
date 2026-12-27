@@ -139,19 +139,17 @@ double EspNowTransmitter::limit_linear_acceleration(double linear_command) {
     if (max_normalized_linear_rate_per_s_ <= 0.0) return linear_command;
 
     const auto now = std::chrono::steady_clock::now();
-    if (!get_status().autonomy_switch_on) {
+    const bool robot_accepts_commands = latest_telemetry_ && latest_telemetry_->radio_connected() &&
+                                        latest_telemetry_->autonomy_enabled();
+    if (!robot_accepts_commands || !last_send_time_) {
         prev_linear_command_ = 0.0;
-        last_send_time_ = now;
-        return linear_command;
-    }
-    if (!last_send_time_) {
         last_send_time_ = now;
         return prev_linear_command_;
     }
 
     const double dt = std::chrono::duration<double>(now - *last_send_time_).count();
     last_send_time_ = now;
-    if (dt <= 0.0) return linear_command;
+    if (dt <= 0.0) return prev_linear_command_;
 
     const double max_delta = max_normalized_linear_rate_per_s_ * dt;
     prev_linear_command_ = std::clamp(linear_command, prev_linear_command_ - max_delta,

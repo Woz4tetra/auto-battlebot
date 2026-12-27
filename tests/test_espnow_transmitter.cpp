@@ -339,7 +339,7 @@ std::vector<msg::link::Command> read_commands(const std::vector<uint8_t> &bytes)
     return commands;
 }
 
-TEST_F(EspNowTransmitterPtyTest, SlewLimitsLinearOnlyWhileAutonomyIsOn) {
+TEST_F(EspNowTransmitterPtyTest, TurningSaOnRampsFromStandstill) {
     EspNowTransmitterConfiguration config;
     config.dongle_serial_path = path_;
     config.max_motor_rpm = 1500.0;
@@ -358,7 +358,9 @@ TEST_F(EspNowTransmitterPtyTest, SlewLimitsLinearOnlyWhileAutonomyIsOn) {
     transmitter.send({0.5, 0.0, 0.5});
     auto commands = read_commands(read_master());
     ASSERT_EQ(commands.size(), 1u);
-    EXPECT_FLOAT_EQ(commands[0].channel_a(), 0.5f) << "SA off: unlimited";
+    EXPECT_FLOAT_EQ(commands[0].channel_a(), 0.0f)
+        << "the robot can apply this command before the app hears that SA is on";
+    EXPECT_NE(commands[0].channel_b(), 0.0f) << "only the linear command is held at zero";
 
     telemetry.set_autonomy_enabled(true);
     write_telemetry(master_, telemetry);
@@ -407,6 +409,41 @@ TEST_F(EspNowTransmitterPtyTest, ReEnablingWithSaOnRampsFromStandstill) {
     ASSERT_FALSE(commands.empty());
     EXPECT_LE(commands.back().channel_a(), since_enable_s + 1e-3)
         << "the first command after enable must not skip the slew limit";
+}
+
+TEST_F(EspNowTransmitterPtyTest, StaleTelemetryWithSaOnKeepsRamping) {
+    EspNowTransmitterConfiguration config;
+    config.dongle_serial_path = path_;
+    config.max_motor_rpm = 1500.0;
+    config.max_motor_rpm_per_s = config.max_motor_rpm;
+    EspNowTransmitter transmitter(config, nullptr, nullptr);
+    ASSERT_TRUE(transmitter.initialize());
+    transmitter.enable();
+
+    msg::link::Telemetry telemetry;
+    telemetry.set_radio_connected(true);
+    telemetry.set_autonomy_enabled(true);
+    write_telemetry(master_, telemetry);
+    usleep(5000);
+    transmitter.update();
+    const auto ramp_start = std::chrono::steady_clock::now();
+    transmitter.send({1.0, 0.0, 0.0});
+    usleep(50000);
+    transmitter.send({1.0, 0.0, 0.0});
+    auto commands = read_commands(read_master());
+    ASSERT_EQ(commands.size(), 2u);
+    const float before_dropout = commands.back().channel_a();
+    ASSERT_GT(before_dropout, 0.0f);
+
+    usleep(std::chrono::duration_cast<std::chrono::microseconds>(kTelemetryStale).count() + 20000);
+    ASSERT_FALSE(transmitter.get_status().autonomy_switch_on);
+    transmitter.send({1.0, 0.0, 0.0});
+    const double since_ramp_start_s =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - ramp_start).count();
+    commands = read_commands(read_master());
+    ASSERT_EQ(commands.size(), 1u);
+    EXPECT_GT(commands[0].channel_a(), before_dropout);
+    EXPECT_LE(commands[0].channel_a(), since_ramp_start_s + 1e-3);
 }
 
 TEST(EspNowTelemetryChannelsTest, UndoesTheFirmwareNegationAndTheUpsideDownFlip) {
