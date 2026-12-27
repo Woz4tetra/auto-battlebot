@@ -54,7 +54,6 @@ Workarounds from `docs/plans/workaround_ledger.md` whose last check needs hardwa
 | 38 | ESP-NOW channel-change peer re-add and 6M rate; `is_dongle` during pair rewrite | existing | 2026-12-05: 17 pair and unpair ops while streaming (about 700 dongle frames each) rejected none, but `rx_rejected` reached 3 from the dongle's MAC over the session; a later session showed 1 from that MAC after 25 min uptime, and 0 in 4 min after a fresh power-on. `publish_allowed()` zeroes `allowed_count` before the rewrite. Mk2 + dongle: change channel, packets keep flowing at rate; find what rejected those frames |
 | 39 | `disableLoopWDT()` during OTA, `delay(10)` at ESC wake | existing | Mk2: ArduinoOTA upload completes without a watchdog reset; power on, no ESC glitch at startup |
 | 42 | BNO055 gyro unwrap resets on reconnect | existing | Mk2: spin at about 200 dps, drop the sensor power or SDA so it reconnects, hold still; first yaw_rate under 5 dps, no `gyro_disagree` jump |
-| 47 | Dashboard silence watchdog and handshake timeout (`connection.ts`) | `53b977f2` | iPad Safari on the dashboard: kill and restart the app; the page reconnects without a refresh and the handshake never sticks |
 
 ## Won't do
 
