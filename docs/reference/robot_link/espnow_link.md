@@ -8,6 +8,14 @@
 - The allowed dongle list is read by `on_recv` on the WiFi task. Only `loop()` rewrites it, and only while disarmed.
 - `allowed_count` drops to 0 before a rewrite and rises after it, so a frame racing a change is at worst refused once.
 
+## Telemetry encode time
+
+`send_telemetry()` encodes the frame with nanopb inside `loop()`, once every 10 ms
+(`TELEMETRY_PERIOD_MS`), so the encode lengthens that loop pass. The budget for a worst-case frame
+is a 500 us average, 5% of the telemetry period. Gate F2 in
+`docs/experiments/protobuf/2026-12-26_gates_l1_f3_w1.md` has the measurement. Time the encode again
+after adding fields to `link.Telemetry`.
+
 ## Lost reception
 
 The dongle sends a ping at least every 10 ms, so a robot whose telemetry is acknowledged should also receive frames. `RxWatchdog` (`firmware/shared/espnow_protocol/src/rx_watchdog.h`) acts after 1 s without a frame and at least 20 acknowledged sends in that second. A dongle that is unplugged or out of range acknowledges nothing and never triggers it.

@@ -131,8 +131,12 @@ def test_proto_change_runs_every_language_that_generates_code(tmp_path: Path) ->
     assert runs == {"gtest", "pytest", "web"}
 
 
-def test_hello_proto_also_runs_the_firmware_tests(tmp_path: Path) -> None:
-    for path in ("proto/auto_battlebot/msg/hello.proto", "tests/fixtures/msg/hello.hex"):
+def test_link_proto_also_runs_the_firmware_tests(tmp_path: Path) -> None:
+    for path in (
+        "proto/auto_battlebot/msg/link/link.proto",
+        "proto/auto_battlebot/msg/link/link.options",
+        "tests/fixtures/msg/link_telemetry.hex",
+    ):
         assert select([path], tmp_path).scopes["firmware"].everything
 
 

@@ -19,7 +19,7 @@ CPP_SUFFIXES = {".cpp", ".hpp", ".h", ".c", ".cu", ".cuh"}
 FIRMWARE_NATIVE = ("firmware/mr_stabs_mk2/", "firmware/shared/")
 WEB = ("web/", "include/remote/")
 PROTO = ("proto/", "tests/fixtures/msg/", "buf.yaml")
-FIRMWARE_PROTO_STEM = "hello"
+FIRMWARE_PROTO_STEM = "link"
 SYNTHETIC = "training/synthetic/"
 PYTEST_ROOTS = (
     "auto_battlebot",

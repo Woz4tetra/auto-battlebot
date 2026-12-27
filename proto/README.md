@@ -18,8 +18,6 @@ proto/auto_battlebot/msg/
   camera.proto      CameraSettings and CameraSettingLimits
   status/status.proto     /status/* messages
   command/command.proto   /command/* messages
-  hello.proto       Gate T1 round trip; read only by the firmware hello tests
-  hello.options     nanopb sizes for hello
 ```
 
 The package is `auto_battlebot.msg`, so generated C++ lives in `namespace auto_battlebot::msg`
@@ -40,8 +38,6 @@ scripts/gen_proto.sh --check    # exit 1 when the committed copies are stale
 scripts/lint --only=protobuf    # buf format, buf lint, buf breaking, then gen_proto.sh
 ```
 
-`gen_proto.sh` skips `hello.proto`; the host side of hello is deleted.
-
 `buf` is pinned as a web devDependency (`web/node_modules/.bin/buf`). `buf breaking` compares
 `proto/` against the merge base with `origin/main` using the `WIRE_JSON` rules.
 
@@ -55,6 +51,21 @@ A protobuf channel's schema has `encoding = protobuf` and `data` = a serialized
 
 Both build the same set; `tests/fixtures/msg/*.fds.hex` pins it from both sides. After a `.proto`
 change, regenerate the fixtures with `python tests/fixtures/generators/make_msg_golden_fixtures.py`.
+
+## Conventions
+
+- **Command enums** have `*_UNSPECIFIED = 0`, and the decoder refuses it, so a command with a
+  missing enum field is never read as the first action.
+- **C++ enum mirrors** in `include/enums/` parse the config. `include/msg/enum_conversions.hpp`
+  maps each one to its proto enum, whose numbers are one higher because of `UNSPECIFIED`. Its
+  `static_assert`s fail the build when a value is missing on either side.
+- **`optional`** marks a value that can be absent. The firmware sets one only when the reading is
+  finite (`link_codec::set_if_finite`), so a missing INA238 leaves `vbat` and `ibat` unset.
+- **Defaults**: a scalar at zero is not sent, and proto3 has no custom defaults. A sender sets
+  every field whose C++ default is not zero.
+- **Precision**: the robot's messages use `float`; host messages use `double`.
+- **Frozen payloads**: the ESP-NOW OTA messages and `FirmwareInfoPayload` stay packed structs in
+  `espnow_protocol.h`, so any app can flash and identify a robot on any firmware.
 
 ## Evolution rules
 
