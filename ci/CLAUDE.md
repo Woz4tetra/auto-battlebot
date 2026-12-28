@@ -215,11 +215,18 @@ Both runners keep the same layout under `~ci/ci-data/`. megamind holds no ccache
 - `ci/build_engines.sh` (`auto_battlebot.verify.ci_engines build`) builds each engine for this
   box's platform tag (`aarch64_sm87` on the Jetson, `x86_64_sm86` on megamind) that the clip profiles name on a cache miss and symlinks the name the config expects to the
   cached engine, with the `.toml` beside it. When the app loads a different TensorRT than the venv's
-  wheel (megamind: the ZED SDK installs 10.13.2 into `/usr/local/cuda`), it builds with a matching
-  wheel in `engines/builder_trt<version>/`, installed from PyPI on the first miss. The app must keep
-  the ZED SDK's copy: `sl::Camera::open` returns `CORRUPTED SDK INSTALLATION` with 10.14.1 loaded.
-  Engines are never copied between boxes. `ci_engines list --tag aarch64_sm87`
-  prints the mapping.
+  wheel, it builds with a matching wheel in `engines/builder_trt<version>/`, installed from PyPI on
+  the first miss.
+- megamind runs the app, venv and ZED SDK on TensorRT 10.14.1.48, the version `pyproject.toml` and
+  `docker/playback.Dockerfile` pin. The apt packages are on hold (`apt-mark showhold`).
+  - The ZED SDK installer puts its own 10.13.2 in `/usr/local/cuda`, which the loader finds first.
+    After any ZED SDK install, move `libnvinfer*`, `libnvonnxparser*` and the `NvInfer*.h` and
+    `NvOnnx*.h` headers out of `/usr/local/cuda/targets/x86_64-linux` and run `ldconfig`.
+  - The ZED SDK caches optimized depth models in `/usr/local/zed/resources`, keyed on the installed
+    TensorRT version. `sl::Camera::open` returns `CORRUPTED SDK INSTALLATION` when the loaded
+    library differs from the one the cache was built for. After a version change the first open
+    re-optimizes for about 4 min per depth mode.
+- Engines are never copied between boxes. `ci_engines list --tag aarch64_sm87` prints the mapping.
 - The real-time A/A bounds live in `auto_battlebot/verify/playback/baselines.json`, one entry per
   machine class (`python -m auto_battlebot.verify.playback machine`). Record them on the box that
   runs them, in a `ci` checkout of the commit, with the runner stopped so no job moves them (20
