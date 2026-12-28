@@ -5,7 +5,6 @@
 #include <filesystem>
 #include <memory>
 #include <thread>
-#include <vector>
 
 #include "config/config_parser.hpp"
 #include "data_structures.hpp"
@@ -136,21 +135,19 @@ TEST_F(ZedSvoPlaybackCameraTest, DeliversEveryFrameInOrderWhenThePipelineIsSlow)
     config.camera_fps = 30;
     config.camera_resolution = Resolution::RES_1280x720;
     config.depth_mode = DepthMode::ZED_NEURAL;
+    config.svo_real_time_mode = false;
     ZedSvoPlaybackCamera camera(config);
     ASSERT_TRUE(camera.initialize());
 
-    constexpr int kFrames = 6;
-    std::vector<double> stamps;
+    constexpr int kFrames = 4;
+    constexpr auto kLongerThanTwoFrames = std::chrono::milliseconds(700);
     CameraData data;
-    for (int i = 0; i < kFrames; ++i) {
+    ASSERT_TRUE(camera.get(data));
+    const auto first_index = data.frame_identity.video_frame_index;
+    for (int i = 1; i < kFrames; ++i) {
+        std::this_thread::sleep_for(kLongerThanTwoFrames);
         ASSERT_TRUE(camera.get(data));
-        stamps.push_back(data.tf_visodom_from_camera.header.stamp);
-        std::this_thread::sleep_for(std::chrono::milliseconds(150));
-    }
-    const double interval = stamps[1] - stamps[0];
-    ASSERT_GT(interval, 0.0);
-    for (size_t i = 1; i < stamps.size(); ++i) {
-        EXPECT_NEAR(stamps[i] - stamps[i - 1], interval, 1e-3) << "frame " << i << " was skipped";
+        EXPECT_EQ(data.frame_identity.video_frame_index, first_index + i);
     }
 }
 
@@ -213,10 +210,10 @@ TEST_F(ZedSvoPlaybackCameraTest, SeekLandsOnTheStartFrame) {
     ASSERT_NE(camera_, nullptr) << "ZED camera failed to open the test SVO";
 
     ZedSvoPlaybackCameraConfiguration config = config_;
+    config.svo_real_time_mode = false;
     config.svo_start_frame = 5;
     ZedSvoPlaybackCamera camera(config);
     ASSERT_TRUE(camera.initialize());
-    std::this_thread::sleep_for(std::chrono::milliseconds(500));
     CameraData data;
     ASSERT_TRUE(camera.get(data));
     EXPECT_EQ(data.frame_identity.video_frame_index, 5);
