@@ -2,7 +2,9 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -55,13 +57,32 @@ TEST_F(ZedSvoPlaybackCameraTest, FrameIndexMatchesGrabbedFrame) {
 
     ZedSvoPlaybackCameraConfiguration config = config_;
     config.svo_start_frame = 0;
-    ZedSvoPlaybackCamera camera(config);
-    ASSERT_TRUE(camera.initialize());
     CameraData data;
-    ASSERT_TRUE(camera.get(data));
+
+    std::map<int64_t, int64_t> index_by_stamp;
+    {
+        config.svo_real_time_mode = false;
+        ZedSvoPlaybackCamera every_frame(config);
+        ASSERT_TRUE(every_frame.initialize());
+        while (every_frame.get(data)) {
+            index_by_stamp[data.frame_identity.image_stamp_ns] =
+                data.frame_identity.video_frame_index;
+        }
+    }
+    ASSERT_GT(index_by_stamp.size(), 2u);
+    int64_t expected_index = index_by_stamp.begin()->second;
+    for (const auto& [stamp, index] : index_by_stamp) EXPECT_EQ(index, expected_index++);
+
+    config.svo_real_time_mode = true;
+    ZedSvoPlaybackCamera real_time(config);
+    ASSERT_TRUE(real_time.initialize());
+    ASSERT_TRUE(real_time.get(data));
     EXPECT_EQ(data.frame_identity.video_frame_index, 0);
-    ASSERT_TRUE(camera.get(data));
-    EXPECT_EQ(data.frame_identity.video_frame_index, 1);
+    do {
+        const auto reference = index_by_stamp.find(data.frame_identity.image_stamp_ns);
+        ASSERT_NE(reference, index_by_stamp.end());
+        EXPECT_EQ(data.frame_identity.video_frame_index, reference->second);
+    } while (real_time.get(data));
 }
 
 TEST_F(ZedSvoPlaybackCameraTest, FullDataPipeline) {
