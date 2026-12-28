@@ -25,6 +25,10 @@ double nan_min(double a, double b) {
     return std::min(a, b);
 }
 
+LastMeasurement last_measurement_or_never(const RobotDescription &robot) {
+    return robot.last_measurement.value_or(LastMeasurement{kInf, true});
+}
+
 struct Body {
     double c;
     double s;
@@ -200,6 +204,8 @@ ObservationInputsV1 observation_inputs_v1(const ObservationContext &context,
     in.our_forward_speed_mps =
         our.velocity.vx_mps * std::cos(our_pose.yaw) + our.velocity.vy_mps * std::sin(our_pose.yaw);
     in.our_yaw_rate = our.velocity.omega_radps;
+    in.our_age_s = last_measurement_or_never(our).age_s;
+    in.our_stale = in.our_age_s > kOurStaleAgeS;
     in.run_away = context.target.mode == BehaviorMode::RUN_AWAY;
 
     const size_t steps = std::min<size_t>(kHistory, context.history.capacity());
@@ -225,6 +231,9 @@ ObservationInputsV1 observation_inputs_v1(const ObservationContext &context,
         in.opp_heading_sigma = opponent.uncertainty.heading_sigma_rad.value_or(kInf);
         in.opp_yaw_rate_sigma = opponent.uncertainty.yaw_rate_sigma_rad_s.value_or(kInf);
         in.opp_half_diagonal = 0.5 * std::hypot(opponent.size.x, opponent.size.y);
+        const LastMeasurement measured = last_measurement_or_never(opponent);
+        in.opp_age_s = measured.age_s;
+        in.opp_stale = measured.missed_newest_frame || measured.age_s > kOppStaleAgeS;
     }
 
     in.field_half_x = 0.5 * context.field.size.size.x;

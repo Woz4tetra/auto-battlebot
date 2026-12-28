@@ -93,7 +93,12 @@ One observation spec version maps robots, field, target and history to named ten
 | nearest hazards | 36 | 4 discs by edge distance |
 
 - `obs_spec.py` holds the scales and caps.
-- The C++ builder writes the age and stale inputs of both blocks as 0, with a target present. The deployed policy was trained on those constants, and the estimator no longer tracks either quantity.
+- Measurement age is the control clock minus the capture stamp of the last measurement the filter accepted, so it never drops below the pipeline latency. `KalmanMotionEstimator` reports it in `RobotDescription::last_measurement`; a robot without one reads as never measured (age and stale flag both 1).
+- Our stale flag reads 1 past `OUR_STALE_AGE_S` (0.263 s): the 0.2 s coast horizon plus the sensing model's 0.063 s nominal latency.
+- The opponent's stale flag reads 1 past `OPP_STALE_AGE_S` (0.1 s), or when the newest delivered frame did not measure it.
+- `obs_spec.measurement_inputs` holds the rule for training. `tests/rl_policy/measurement_age_golden.json` is a timeline written from it; `test_measurement_age.cpp` runs the C++ estimator and builder over the same timeline, and `test_make_measurement_age_golden_fixture.py` fails when the file no longer matches the Python rule.
+- `rl_nav_p4` (`mr_stabs_mk2_nav_v1.09_mostly_pursuit`) trained on real ages and stale flags. Its opponent flag used the rule above. Its own-robot flag read 1 more than 0.2 s after the last delivery, with latency drawn from 0.04 to 0.08 s, so the fixed 0.263 s differs from it by up to 0.023 s. Real ages against zeros: `docs/experiments/control/2026-12-28_rl_policy_measurement_ages.md`.
+- `RlPolicyNavigation` logs `our_measurement_age_s`, `target_measurement_age_s` and `target_missed_newest_frame` with each policy step.
 - A hazard's radius is the raw object radius, never inflated. Hazard sorting is stable, so ties keep input order in both implementations.
 - Scales and caps: forward speed /2.5 m/s, yaw rate /15 rad/s, measurement age /0.5 s (capped at 1), position /2 m, velocity /2.5 m/s, position sigma /0.1 m, heading sigma /(pi/2), yaw-rate sigma /15, footprint half-diagonal /0.2 m, hazard radius /0.3 m. The three sigmas are capped at 1, so an infinite (unknown) sigma reads 1.
 - Our robot block: mode one-hot is ATTACK, RUN_AWAY. History holds 8 steps newest first: (linear, angular) actions x 8, then measured (forward speed, yaw rate) x 8.

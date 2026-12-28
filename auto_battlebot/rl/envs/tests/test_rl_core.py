@@ -955,6 +955,42 @@ def test_set_stage_enabling_sensing_initializes_all_worlds() -> None:
     assert bool((env.opp_filter.last_measured == env.t - 1.0).all())
 
 
+@pytest.mark.gpu
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="WarpNavEnv runs on CUDA")
+def test_sensing_env_feeds_the_shared_measurement_rule(monkeypatch: pytest.MonkeyPatch) -> None:
+    from auto_battlebot.rl.envs.warp_nav import WarpNavConfig, WarpNavEnv
+
+    fed: list[obs_spec.ObsInputs] = []
+    build_v1 = obs_spec.build_v1
+
+    def record(inp: obs_spec.ObsInputs) -> torch.Tensor:
+        fed.append(inp)
+        return build_v1(inp)
+
+    env = WarpNavEnv(WarpNavConfig(worlds=64, stage="C"), "cuda", seed=2)
+    env.reset(2)
+    monkeypatch.setattr(obs_spec, "build_v1", record)
+    opp_stale_seen = set()
+    for _ in range(60):
+        fed.clear()
+        env._observe()
+        rule = obs_spec.measurement_inputs(
+            env.t,
+            env.measure.last_measured_stamp[:, 0],
+            env.opp_filter.last_measured,
+            env.newest_frame_stamp,
+        )
+        inp = fed[-1]
+        assert torch.equal(inp.our_age_s, rule.our_age_s)
+        assert torch.equal(inp.our_stale, rule.our_stale)
+        assert torch.equal(inp.opp_age_s, rule.opp_age_s)
+        assert torch.equal(inp.opp_stale, rule.opp_stale)
+        assert bool((inp.our_age_s > 0.0).all())
+        opp_stale_seen |= set(inp.opp_stale[inp.opp_present].tolist())
+        env.step(torch.zeros(64, 2, device="cuda"))
+    assert opp_stale_seen == {False, True}
+
+
 def _episode(done: int, **cols: float) -> dict[str, torch.Tensor]:
     keys = ("strikes", "hits_taken", "holes", "flips", "run_away", "behaviour", "driver")
     return {k: torch.full((done,), cols.get(k, 0.0), device="cuda") for k in keys}

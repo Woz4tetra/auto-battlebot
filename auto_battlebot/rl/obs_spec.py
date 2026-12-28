@@ -16,6 +16,8 @@ MAX_HAZARDS = 4
 SPEED_SCALE = 2.5
 YAW_RATE_SCALE = 15.0
 AGE_SCALE_S = 0.5
+OUR_STALE_AGE_S = 0.263
+OPP_STALE_AGE_S = 0.1
 POSITION_SCALE_M = 2.0
 POSITION_SIGMA_SCALE_M = 0.1
 HEADING_SIGMA_SCALE_RAD = math.pi / 2
@@ -114,6 +116,33 @@ class ObsInputs:
     hazard_kind: PerHazardKind
     hazard_velocity: PerHazardVec2
     hazard_present: PerHazardFlag
+
+
+@dataclass
+class MeasurementInputs:
+    """The four measurement inputs of spec v1, before scaling."""
+
+    our_age_s: PerWorld
+    our_stale: PerWorldFlag
+    opp_age_s: PerWorld
+    opp_stale: PerWorldFlag
+
+
+def measurement_inputs(
+    now: PerWorld,
+    our_last_measured: PerWorld,
+    opp_last_measured: PerWorld,
+    newest_frame: PerWorld,
+) -> MeasurementInputs:
+    """Ages and stale flags from the capture stamps of the last measurements and delivered frame."""
+    our_age = now - our_last_measured
+    opp_age = now - opp_last_measured
+    return MeasurementInputs(
+        our_age_s=our_age,
+        our_stale=our_age > OUR_STALE_AGE_S,
+        opp_age_s=opp_age,
+        opp_stale=(opp_last_measured < newest_frame) | (opp_age > OPP_STALE_AGE_S),
+    )
 
 
 def wrap(a: torch.Tensor) -> torch.Tensor:

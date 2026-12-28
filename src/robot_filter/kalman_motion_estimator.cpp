@@ -84,6 +84,7 @@ void KalmanMotionEstimator::reset() {
     last_field_margin_ = 0.0;
     last_clock_gap_warning_ = -std::numeric_limits<double>::infinity();
     min_coast_span_s_ = 0.0;
+    newest_frame_stamp_ = -std::numeric_limits<double>::infinity();
 }
 
 std::optional<KalmanMotionEstimator::OpponentFilterState>
@@ -348,6 +349,7 @@ std::vector<RobotDescription> KalmanMotionEstimator::update(
     last_field_ = field;
     has_field_ = true;
     last_field_margin_ = context.field_bounds_margin_meters;
+    newest_frame_stamp_ = timestamp;
 
     std::set<FrameId> measured_frame_ids;
     std::set<FrameId> gated_opponent_ids;
@@ -597,11 +599,13 @@ std::vector<RobotDescription> KalmanMotionEstimator::update(
     for (const auto &[frame_id, track] : our_ekf_tracks_) {
         outputs.push_back(
             render_our_ekf(track, track.state, is_moving(track.stamp, track.last_measured_stamp)));
+        outputs.back().last_measurement = last_measurement(timestamp, track.last_measured_stamp);
     }
     for (const auto &[frame_id, track] : opponent_tracks_) {
         const OpponentEstimate current{track.state, track.covariance, track.state_stamp};
         outputs.push_back(render_opponent(track, current, field,
                                           is_moving(track.state_stamp, track.last_measured_stamp)));
+        outputs.back().last_measurement = last_measurement(timestamp, track.last_measured_stamp);
         const PoseUncertainty &uncertainty = outputs.back().uncertainty;
         DiagnosticsData fields{
             {"position_sigma_major_axis_m", uncertainty.position_sigma_major_axis_m.value_or(0.0)},
@@ -630,6 +634,11 @@ std::vector<RobotDescription> KalmanMotionEstimator::update(
 
 bool KalmanMotionEstimator::is_moving(double render_stamp, double last_measured_stamp) const {
     return render_stamp - last_measured_stamp < config_.max_coast_s;
+}
+
+LastMeasurement KalmanMotionEstimator::last_measurement(double now,
+                                                        double last_measured_stamp) const {
+    return {std::max(0.0, now - last_measured_stamp), last_measured_stamp < newest_frame_stamp_};
 }
 
 int KalmanMotionEstimator::expire_tracks(FrameIdAssigner &frame_id_assigner) {
@@ -678,6 +687,7 @@ std::optional<std::vector<RobotDescription>> KalmanMotionEstimator::coast(double
         }
         outputs.push_back(
             render_our_ekf(track, state, is_moving(target, track.last_measured_stamp)));
+        outputs.back().last_measurement = last_measurement(now, track.last_measured_stamp);
     }
 
     for (const auto &[frame_id, track] : opponent_tracks_) {
@@ -685,6 +695,7 @@ std::optional<std::vector<RobotDescription>> KalmanMotionEstimator::coast(double
         const OpponentEstimate predicted = predict_opponent(track, target);
         outputs.push_back(render_opponent(track, predicted, last_field_,
                                           is_moving(predicted.stamp, track.last_measured_stamp)));
+        outputs.back().last_measurement = last_measurement(now, track.last_measured_stamp);
     }
 
     if (std::isfinite(worst_span)) {

@@ -24,6 +24,8 @@ constexpr int kOpponent = 38;
 constexpr int kRays = 54;
 constexpr int kHazards = 102;
 
+constexpr int kOurAge = kOur + 2;
+constexpr int kOurStale = kOur + 3;
 constexpr int kOurModeAttack = kOur + 4;
 constexpr int kOurModeRunAway = kOur + 5;
 
@@ -152,8 +154,6 @@ TEST(ObservationV1AdapterTest, OurSpeedIsTheFieldVelocityAlongOurHeading) {
     const Observation out = world.observe();
     EXPECT_NEAR(out[kOur + 0], 1.5 / 2.5, 1e-12);
     EXPECT_NEAR(out[kOur + 1], 4.0 / 15.0, 1e-12);
-    EXPECT_EQ(out[kOur + 2], 0.0);
-    EXPECT_EQ(out[kOur + 3], 0.0);
     EXPECT_EQ(out[kOurModeAttack], 0.0);
     EXPECT_EQ(out[kOurModeRunAway], 1.0);
 }
@@ -193,8 +193,16 @@ TEST(ObservationV1AdapterTest, ATargetWithUnknownHeadingReadsTheCaps) {
     EXPECT_EQ(out[kOpponentHeadingSigma], 1.0);
     EXPECT_EQ(out[kOpponentYawRateSigma], 1.0);
     EXPECT_NEAR(out[kOpponent + 13], 0.5 * std::hypot(0.3, 0.4) / 0.2, 1e-12);
-    EXPECT_EQ(out[kOpponentAge], 0.0);
-    EXPECT_EQ(out[kOpponentStale], 0.0);
+}
+
+TEST(ObservationV1AdapterTest, ARobotWithNoMeasurementRecordReadsTheOldestAge) {
+    World world;
+    world.opponent = robot_at(FrameId::THEIR_ROBOT_1, 1.0, 0.0, 0.0);
+    const Observation out = world.observe();
+    EXPECT_EQ(out[kOurAge], 1.0);
+    EXPECT_EQ(out[kOurStale], 1.0);
+    EXPECT_EQ(out[kOpponentAge], 1.0);
+    EXPECT_EQ(out[kOpponentStale], 1.0);
 }
 
 TEST(ObservationV1AdapterTest, NoTargetReadsZerosAndUnknowns) {

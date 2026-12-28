@@ -37,10 +37,10 @@ Code: `auto_battlebot/rl/envs/opponents.py`, `policy_opponents.py`, `trained_opp
 
 `TrainedOpponent` takes `opp_half_length_width`, the opponent footprint as half length along its heading and half width. It keeps the opponent off the walls and stops it at contact with us.
 
-## Toy environment sensing
+## Environment sensing
 
 - Our EKF error model starts a measurement gap from the delivery stamp: capture stamp plus latency. The capture stamp alone is always one latency old and never leaves the gap.
-- A world with no delivered frame this tick leaves the opponent filter's `output_stale` untouched, as the C++ filter does.
+- `WarpNavEnv.newest_frame_stamp` moves only when a frame is delivered, so a tick with no frame keeps the last answer to whether the newest frame measured the opponent, as the C++ filter does.
 
 ## Warp kernels
 
