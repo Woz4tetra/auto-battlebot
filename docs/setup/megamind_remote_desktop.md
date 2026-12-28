@@ -12,7 +12,7 @@ Set up 2026-08-30.
 | X server | A6000 at `PCI:1:0:0`, virtual output `DP-0` |
 | Resolution | 1920x1080@60, set by a synthetic EDID |
 | Session | GDM autologin as `ben`, X11, `Class=user` |
-| Host | Sunshine 2026.516.143833, `encoder = nvenc`, `capture = x11` |
+| Host | Sunshine 2026.516.143833 (`ubuntu-24.04` deb), `encoder = nvenc`, `capture = x11` |
 | Client | Moonlight on the laptop, host `100.114.188.57` |
 | Transport | Tailscale, direct (not DERP), 27 ms RTT, ~64 Mbps measured |
 
@@ -264,6 +264,24 @@ flatpak install -y flathub com.moonlight_stream.Moonlight
 Settings for a 27 ms, 64 Mbps link at 1080p: 60 fps, 25 to 30 Mbps, HEVC, V-Sync off.
 Sunshine listens on TCP 47984, 47989, 47990, 48010 and UDP 47998-48010. `ufw` is
 inactive on megamind, and the traffic rides the Tailscale tunnel.
+
+## After an Ubuntu release upgrade
+
+LizardByte builds one Sunshine deb per Ubuntu release, and all of them carry the same version
+string. A release upgrade keeps the old deb and the old ICU library it depends on (`libicu70` on
+22.04, `libicu74` on 24.04), which then gets no security updates. Install the deb for the new
+release with `--reinstall`, then remove the old library. Do it over SSH with no Moonlight session
+open, because the restart drops the stream:
+
+```bash
+sudo apt install --reinstall ./sunshine-ubuntu-<release>-amd64.deb
+sudo apt remove libicu<old>
+XDG_RUNTIME_DIR=/run/user/1000 systemctl --user restart app-dev.lizardbyte.app.Sunshine.service
+ldd /usr/bin/sunshine | grep "not found"
+```
+
+The `ldd` line should print nothing. The deb leaves `~/.config/sunshine` alone, so the login and
+paired clients carry over.
 
 ## Changing the resolution
 
