@@ -28,7 +28,7 @@ here so they read as tools rather than as dead files.
 
 | Script | When to run it |
 | --- | --- |
-| `install_ubuntu_22.sh`, `install_ubuntu_24.sh` | Dev machine setup, per Ubuntu release. |
+| `install_ubuntu_24.sh` | Dev machine setup (Ubuntu 24.04, x86_64). |
 | `install_handheld_autonomy.sh` | handheld-autonomy Jetson (JetPack 7, ZED 2i over USB). |
 | `install_zed_box.sh` | ZED Box Mini (JetPack 6.2.1). |
 | `install_jetson_ci.sh` | CI runner Jetson (JetPack 6.2.1, no cameras): the ZED Box Mini toolchain minus the robot and dashboard setup. |

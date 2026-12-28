@@ -198,7 +198,7 @@ list on write.
 - Python floor is 3.10 for JetPack 6. Import it as `from auto_battlebot.compat import tomllib`, and use no 3.11+ stdlib API outside `training/synthetic/` (Blender's 3.11). ruff and mypy target 3.10 and catch most of it
 - `BUILD_WITH_ZED` defaults to whether the ZED SDK is installed: ON on the ZED Box Mini and dev machines (SVO playback)
 - TensorRT engines are not portable across TensorRT versions. The `aarch64_sm87` engines must be built on each box's own TensorRT (10.16 on JetPack 7, 10.3 on JetPack 6); the filename is unchanged by a rebuild, so old and new look identical on disk
-- Dev: Ubuntu 22/24 x86_64 with NVIDIA GPU
+- Dev: Ubuntu 24.04 x86_64 with NVIDIA GPU
 - `pyproject.toml` has platform-conditional deps. Do not flatten them.
 
 ## What to avoid

@@ -8,51 +8,27 @@ install_packages() {
         exit 1
     fi
 
-    local package_entries
-    package_entries=$(grep -v '^#' "$packages_file" | grep -v '^$')
+    local packages
+    packages=$(grep -v '^#' "$packages_file" | grep -v '^$')
 
-    if [ -z "$package_entries" ]; then
+    if [ -z "$packages" ]; then
         echo "No packages specified in $packages_file"
         return
     fi
 
-    local repos_added=false
-    while IFS= read -r entry; do
-        if [[ "$entry" == *@* ]]; then
-            local pkg="${entry%%@*}"
-            local repo="${entry#*@}"
-            
-            if ! grep -q "^deb .*${repo#ppa:}" /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null; then
-                echo "Adding repository: $repo"
-                sudo apt-add-repository -y "$repo"
-                repos_added=true
-            else
-                echo "Repository already added: $repo"
-            fi
-        fi
-    done <<< "$package_entries"
-
-    if [ "$repos_added" = true ]; then
-        echo "Updating package lists..."
-        sudo apt update
-    fi
-
     echo "Checking required packages..."
     local missing_packages=""
+    local pkg
 
-    while IFS= read -r entry; do
-        local pkg="${entry%%@*}"
-        
+    while IFS= read -r pkg; do
         if ! dpkg -s "$pkg" >/dev/null 2>&1; then
             missing_packages="$missing_packages $pkg"
         fi
-    done <<< "$package_entries"
+    done <<< "$packages"
 
     if [ -n "$missing_packages" ]; then
         echo "Installing missing packages:$missing_packages"
-        if [ "$repos_added" = false ]; then
-            sudo apt update
-        fi
+        sudo apt update
         sudo apt install -y $missing_packages
     else
         echo "All required packages already installed"
