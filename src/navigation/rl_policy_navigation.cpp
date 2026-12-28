@@ -308,6 +308,14 @@ void RlPolicyNavigation::log_step(double observation_age_s, const RobotDescripti
         {"run_id", run_id_},
         {"selftest", selftest_summary_},
     };
+    if (our_robot.last_measurement) {
+        values["our_measurement_age_s"] = our_robot.last_measurement->age_s;
+    }
+    if (opponent != nullptr && opponent->last_measurement) {
+        values["target_measurement_age_s"] = opponent->last_measurement->age_s;
+        values["target_missed_newest_frame"] =
+            opponent->last_measurement->missed_newest_frame ? 1 : 0;
+    }
     if (!field.hazards.empty()) {
         double nearest = std::numeric_limits<double>::infinity();
         for (const auto &hazard : field.hazards) {

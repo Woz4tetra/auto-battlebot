@@ -732,6 +732,7 @@ class WarpNavEnv:
             device=dev,
             dtype=dt,
         )
+        self.newest_frame_stamp = torch.full((w,), -math.inf, device=dev, dtype=dt)
         self.set_stage(cfg.stage)
 
     def set_stage(self, stage: str) -> None:
@@ -1127,6 +1128,7 @@ class WarpNavEnv:
         f.snap_start = torch.where(mask, zero, f.snap_start)
         f.stamp = torch.where(mask, now, f.stamp)
         f.last_measured = torch.where(mask, now - 1.0, f.last_measured)
+        self.newest_frame_stamp = torch.where(mask, -math.inf, self.newest_frame_stamp)
 
     def export_scenarios(self) -> list[Scenario]:
         """Each world's current episode as a plain dict `LockstepWorld` can replay."""
@@ -1317,6 +1319,7 @@ class WarpNavEnv:
         f = self.opp_filter
         var = torch.full((n,), 0.012**2, device=self.device, dtype=self.dtype)
         f.update(out.stamp, out.measured[:, 1], out.xy[:, 1], out.yaw[:, 1], var)
+        self.newest_frame_stamp = torch.where(out.delivered, out.stamp, self.newest_frame_stamp)
 
     def step(self, action: torch.Tensor) -> Step:
         cfg, rw = self.cfg, self.cfg.reward
@@ -1575,30 +1578,25 @@ class WarpNavEnv:
                 self._our_last_delivery(),
                 self.measure.params.frame_period_s,
             )
-            our_xy, our_yaw, our_v, our_w, our_stale = (
+            our_xy, our_yaw, our_v, our_w = (
                 ours.xy,
                 ours.yaw,
                 ours.forward_speed,
                 ours.yaw_rate,
-                ours.stale,
             )
-            our_age = (self.t - self.measure.last_measured_stamp[:, 0]).clamp(0.0, 10.0)
             est = self.opp_filter.coast(self.t)
             present = est.active
             opp_xy = torch.stack([est.x, est.y], 1)
             opp_yaw, opp_vel, opp_w = est.yaw, torch.stack([est.vx, est.vy], 1), est.omega
             sig = (est.position_sigma_m, est.heading_sigma_rad, est.yaw_rate_sigma_rad_s)
-            opp_age = (self.t - self.opp_filter.last_measured).clamp(0.0, 10.0)
-            opp_stale = torch.zeros_like(present)
-        else:
-            our_xy, our_yaw, our_v, our_w, our_stale = (
-                tr["xy"],
-                tr["yaw"],
-                tr["speed"],
-                tr["yaw_rate"],
-                false,
+            measured = obs_spec.measurement_inputs(
+                self.t,
+                self.measure.last_measured_stamp[:, 0],
+                self.opp_filter.last_measured,
+                self.newest_frame_stamp,
             )
-            our_age = zeros
+        else:
+            our_xy, our_yaw, our_v, our_w = tr["xy"], tr["yaw"], tr["speed"], tr["yaw_rate"]
             present = ~false
             opp_xy, opp_yaw, opp_vel, opp_w = (
                 tr["opp_xy"],
@@ -1607,7 +1605,7 @@ class WarpNavEnv:
                 self.mover_vel_t[:, 0, 2],
             )
             sig = (zeros, zeros, zeros)
-            opp_age, opp_stale = zeros, false
+            measured = obs_spec.MeasurementInputs(zeros, false, zeros, false)
         self.last_speed, self.last_rate = our_v, our_w
 
         hz_xy, hz_r, hz_kind, hz_vel, hz_present = self._hazards()
@@ -1616,8 +1614,8 @@ class WarpNavEnv:
             our_yaw=our_yaw,
             our_speed=our_v,
             our_yaw_rate=our_w,
-            our_age_s=our_age,
-            our_stale=our_stale,
+            our_age_s=measured.our_age_s,
+            our_stale=measured.our_stale,
             run_away=self.run_away,
             hist_action=self.hist_action,
             hist_speed=self.hist_speed,
@@ -1631,8 +1629,8 @@ class WarpNavEnv:
             opp_heading_sigma=sig[1],
             opp_yaw_rate_sigma=sig[2],
             opp_half_diagonal=self.opp_half.norm(dim=1),
-            opp_age_s=opp_age,
-            opp_stale=opp_stale,
+            opp_age_s=measured.opp_age_s,
+            opp_stale=measured.opp_stale,
             field_half=self.arena_half,
             hazard_xy=hz_xy,
             hazard_radius=hz_r,

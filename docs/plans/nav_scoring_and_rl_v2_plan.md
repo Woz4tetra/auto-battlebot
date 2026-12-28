@@ -633,9 +633,8 @@ One spec change, so it means one retrain:
 - the last command actually sent, after the slew limit and any override, and a flag for when it
   differs from the policy's action
 - the history grows from 8 steps (160 ms) to 0.5-1 s
-- `our_age`, `our_stale`, `opp_age` and `opp_stale` come out. The estimator no longer tracks
-  measurement age or staleness, so `observation_v1` writes 0 and false. `v1.09` trained on real
-  ages, so its inputs do not match (#218). A track now drops when its position sigma passes
+- `our_age`, `our_stale`, `opp_age` and `opp_stale` come out. Spec v1 keeps them, because `v1.09`
+  trained on real ages (#218). A track now drops when its position sigma passes
   `max_position_sigma_m`, and past `max_coast_s` it reports zero velocity and yaw rate; train on
   that
 - the three opponent sigma inputs have the same zero-in-training problem: v2 either trains on
@@ -806,7 +805,6 @@ Human-driven Mk2 is not used as a reference bar.
   control falls back to the sticks.
 - Measure the eRPM telemetry rate, delay and quantization on the robot before phase 4 scores wheel
   response with it, and find the source of the CRC errors (about 90 per second on the Mk2 bench).
-- Fix or measure the age input mismatch (#218) before the baseline field session.
 - Agree on the package format in 4.1 with Astra before the first export.
 - Confirm Mrs Buff Mk3's front/back keypoint convention matches the direction her weapon faces in
   the tracks, before the weapon arc is calibrated.

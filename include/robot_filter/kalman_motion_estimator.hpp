@@ -108,6 +108,7 @@ class KalmanMotionEstimator : public MotionEstimatorInterface {
     RobotDescription render_opponent(const OpponentTrack &track, const OpponentEstimate &estimate,
                                      const FieldDescription &field, bool moving) const;
     bool is_moving(double render_stamp, double last_measured_stamp) const;
+    LastMeasurement last_measurement(double now, double last_measured_stamp) const;
     int expire_tracks(FrameIdAssigner &frame_id_assigner);
 
     KalmanMotionEstimatorConfiguration config_;
@@ -125,6 +126,7 @@ class KalmanMotionEstimator : public MotionEstimatorInterface {
     double last_field_margin_ = 0.0;
     double last_clock_gap_warning_ = -std::numeric_limits<double>::infinity();
     double min_coast_span_s_ = 0.0;
+    double newest_frame_stamp_ = -std::numeric_limits<double>::infinity();
 };
 
 }  // namespace auto_battlebot

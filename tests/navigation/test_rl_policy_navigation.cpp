@@ -138,6 +138,7 @@ TEST(RlPolicyNavigationTest, PolicyDiagnosticsCarryOurStateForTheLockstepEkfFit)
     RobotDescription ours = robot_at(FrameId::OUR_ROBOT_1, 0.5, -0.25, 0.0);
     ours.velocity.vx_mps = 0.4;
     ours.velocity.omega_radps = 1.5;
+    ours.last_measurement = LastMeasurement{0.02, false};
     nav->update(robots_of({ours}), field(), TargetSelection{});
 
     const DiagnosticStatusSnapshot *policy = nullptr;
@@ -156,6 +157,7 @@ TEST(RlPolicyNavigationTest, PolicyDiagnosticsCarryOurStateForTheLockstepEkfFit)
     EXPECT_DOUBLE_EQ(value("our_yaw"), 0.0);
     EXPECT_DOUBLE_EQ(value("our_speed"), 0.4);
     EXPECT_DOUBLE_EQ(value("our_yaw_rate"), 1.5);
+    EXPECT_DOUBLE_EQ(value("our_measurement_age_s"), 0.02);
 }
 
 TEST(RlPolicyNavigationTest, RefusesAFilterWithNoOpponentFilter) {

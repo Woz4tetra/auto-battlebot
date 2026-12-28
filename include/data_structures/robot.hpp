@@ -24,6 +24,11 @@ struct PoseUncertainty {
     std::optional<double> yaw_rate_sigma_rad_s = std::nullopt;
 };
 
+struct LastMeasurement {
+    double age_s = 0.0;
+    bool missed_newest_frame = false;
+};
+
 struct RobotDescription {
     FrameId frame_id = FrameId::EMPTY;
     Label label = Label::EMPTY;
@@ -34,6 +39,7 @@ struct RobotDescription {
     Velocity2D velocity;
     PoseUncertainty uncertainty;
     Position2D footprint_center_offset{};
+    std::optional<LastMeasurement> last_measurement = std::nullopt;
 };
 
 struct RobotDescriptionsStamped {
