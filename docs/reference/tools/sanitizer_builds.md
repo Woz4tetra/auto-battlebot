@@ -20,6 +20,7 @@ CI runs the same builds through `scripts/verify`: the `gtest-asan` group on both
 | `ASAN_OPTIONS=protect_shadow_gap=0:replace_intrin=0` | The CUDA libraries map memory in ASan's shadow gap and break with its intrinsic replacements |
 | `ASAN_OPTIONS=detect_container_overflow=0` | `/opt/protobuf-*` is a release build. It grows `RepeatedField` storage without updating ASan's container annotations, and our instrumented copies then fail a shadow check |
 | `PROTOBUF_MESSAGE_GLOBALS_TEMPORARY_OPTOUT` (ASan builds, `CMakeLists.txt`) | Under ASan the protobuf headers switch message globals to a layout the release library does not have. This define keeps the release layout |
+| `EIGEN_MALLOC_ALREADY_ALIGNED=1` (ASan builds, `CMakeLists.txt`) | Under ASan, Eigen 3.4 switches from `malloc` to its own padded allocator. The PCL package is built without ASan and allocates with `malloc`, so freeing its RANSAC coefficients in our code read 8 bytes before the block. This define keeps `malloc` on both sides |
 | `UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1` | UBSan prints a report and carries on by default, so the test run would still exit 0. Add `halt_on_error=0` to list every report in one run |
 | `-fno-sanitize=null,nonnull-attribute,returns-nonnull-attribute` on `tests/msg/test_proto_schema.cpp` | With these checks on, GCC 11 rejects a `constexpr` function address comparison in abseil's `hash_policy_traits.h` |
 | `setarch -R` (TSan) | TSan cannot map its shadow memory with ASLR on under this kernel (6.8) |
