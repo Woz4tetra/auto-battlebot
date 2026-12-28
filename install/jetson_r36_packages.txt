@@ -2,8 +2,8 @@
 # One package per line, lines starting with # are ignored
 
 # clang-tidy picks the newest GCC toolchain under /usr/lib/gcc and needs its
-# matching headers, or scripts/lint fails with "'array' file not found". Same
-# reason ubuntu_22_packages.txt lists it: gcc-12 arrives as a transitive dep.
+# matching headers, or scripts/lint fails with "'array' file not found".
+# gcc-12 arrives as a transitive dep.
 libstdc++-12-dev
 
 # WebKitGTK 4.1 and its Python bindings for service/dashboard_kiosk.py. The JetPack 6 image ships

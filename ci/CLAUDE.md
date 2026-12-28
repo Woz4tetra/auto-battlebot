@@ -21,6 +21,9 @@ Topology diagram: `docs/diagrams/forgejo_ci_topology.svg`.
   (`CPUQuota=1600%`, `MemoryMax=32G`, `IOWeight=10`).
 - compute-1: JetPack 6.2.1 (R36.4.4), CUDA 12.6, TensorRT 10.3, ZED SDK 5.2.3. `ci` is in the
   `zed` group (`/usr/local/zed` is `ben:zed 0770`).
+- megamind: Ubuntu 24.04.5, kernel 6.8, Python 3.12, gcc 13.3, NVIDIA driver 595.112.07, CUDA 13.0
+  in `/usr/local/cuda`, ZED SDK 5.4.0. The app loads the ZED SDK's TensorRT 10.13.2; apt's
+  `libnvinfer-dev` is 10.16 and the venv wheel is 10.14.1.
 - Runner v13 has no `register`: Site administration > Actions > Runners > Create new runner gives
   a UUID and token for `~ci/runner/config.yml`. `POST /repos/beb/auto-battlebot/actions/runners`
   with a `name` returns the same pair for a repo-level runner.
@@ -160,7 +163,7 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
 | --- | --- | --- | --- | --- |
 | gtest, debug build in `build-test/` | yes | | yes | yes |
 | pytest | `-m "jetson and not slow and not gpu"` | `-m "not slow and not gpu"` | `-m jetson` | all, or `-m "not gpu"` when no GPU is free |
-| pytest `training/synthetic` (Python 3.11) | | yes | | yes |
+| pytest `training/synthetic` | | yes | | yes |
 | firmware native (`pio test -e native`) | | yes | | yes |
 | web check and vitest | | yes | | yes |
 | lint (`scripts/lint --dry-run --strict` plus) | | `--skip=clang-tidy --skip=mypy` | | `--skip=clang-tidy` |

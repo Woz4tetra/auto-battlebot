@@ -26,17 +26,15 @@ ENV DEBIAN_FRONTEND=noninteractive
 SHELL ["/bin/bash", "-c"]
 
 # --- Layer 1: bootstrap -------------------------------------------------------------
-# The base image ships sudo, cmake, wget, gcc, and make but not git or
-# apt-add-repository. git is required: CMakeLists.txt pulls eight dependencies
+# The base image ships sudo, cmake, wget, gcc, and make but not git.
+# git is required: CMakeLists.txt pulls eight dependencies
 # (tomlplusplus, CLI11, magic_enum, spdlog, googletest) with
 # FetchContent over git, so the build fails at configure without it.
-# apt-add-repository comes from software-properties-common and is used by
-# install/install_packages.sh. This layer never changes.
+# This layer never changes.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git \
     ca-certificates \
     gnupg \
-    software-properties-common \
     && rm -rf /var/lib/apt/lists/*
 
 # --- Layer 2: TensorRT (pinned) -----------------------------------------------------

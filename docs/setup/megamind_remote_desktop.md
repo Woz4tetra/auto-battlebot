@@ -3,7 +3,7 @@
 Remote GPU-accelerated desktop on megamind, streamed to the laptop. megamind has no
 monitor attached and no dummy HDMI plug. The NVIDIA driver fakes one.
 
-Set up 2026-08-30.
+Set up 2026-08-30. Session, display mode, encoder and ports checked on Ubuntu 24.04 on 2026-12-27.
 
 ## Final state
 
@@ -16,7 +16,7 @@ Set up 2026-08-30.
 | Client | Moonlight on the laptop, host `100.114.188.57` |
 | Transport | Tailscale, direct (not DERP), 27 ms RTT, ~64 Mbps measured |
 
-megamind runs Ubuntu 22.04.5, GNOME 42.9, driver 580.126.20, 3x RTX A6000 plus an
+megamind runs Ubuntu 24.04.5, GNOME 46.0, driver 595.112.07, 3x RTX A6000 plus an
 ASPEED BMC at `e4:00.0`.
 
 ## Why a fake monitor is needed
@@ -199,8 +199,8 @@ AutomaticLogin=ben
 [debug]
 ```
 
-Wayland is off because GNOME 42 has no usable headless virtual output and Sunshine's
-X11 capture path is the reliable one here.
+Wayland is off because this setup needs X: `CustomEDID` is an `xorg.conf` option and Sunshine
+runs with `capture = x11`.
 
 - Bug: restarting `gdm3` several times in quick succession makes GDM fall back to the
   greeter. `loginctl show-session` then reports `Class=greeter` and uid 128, no user
@@ -212,8 +212,8 @@ X11 capture path is the reliable one here.
 
 ```bash
 cd /tmp
-curl -fLO https://github.com/LizardByte/Sunshine/releases/download/v2026.516.143833/sunshine-ubuntu-22.04-amd64.deb
-sudo apt install -y ./sunshine-ubuntu-22.04-amd64.deb
+curl -fLO https://github.com/LizardByte/Sunshine/releases/download/v2026.516.143833/sunshine-ubuntu-24.04-amd64.deb
+sudo apt install -y ./sunshine-ubuntu-24.04-amd64.deb
 sudo usermod -aG input,render ben
 XDG_RUNTIME_DIR=/run/user/1000 systemctl --user enable app-dev.lizardbyte.app.Sunshine.service
 ```

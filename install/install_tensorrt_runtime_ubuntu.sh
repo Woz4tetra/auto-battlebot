@@ -20,9 +20,6 @@ install_tensorrt_runtime_ubuntu() {
     if [ -f /etc/os-release ]; then
         . /etc/os-release
         case "${VERSION_ID}" in
-            22.04)
-                KEYRING_URL="https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2204/x86_64/cuda-keyring_1.1-1_all.deb"
-                ;;
             24.04)
                 KEYRING_URL="https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb"
                 ;;
