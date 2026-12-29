@@ -29,6 +29,8 @@ Regenerate the SVG after editing `diagrams/robot_filter.dot`:
 - `field + camera_info`: the field transform and intrinsics used to project pixels onto the field plane.
 - `command_feedback`: the velocity command currently driving OUR_ROBOT_1, read back from the transmitter
   (live RC channels on hardware). Only our robot has feedback, so only our robot gets predicted.
+  `yaw_rate_samples` carries the gyro readings that arrived since the last read, each with its age.
+  Only `EspNowTransmitter` fills it.
 
 ## Sim keypoint model
 
@@ -85,6 +87,25 @@ This helps the common short dropouts and drifts on rare long ones.
 - `field_half_extent` is the field's half size, shape `(batch, 2)`, or `None` for no field. With no field the C++ skips the clip and the wall stop when the field size is not positive, and the mirror does the same. `margin` is `field_bounds_margin_meters`. A wrong shape raises `ValueError`.
 - `update` takes `has_measurement` (a measurement arrived this frame), `yaw` (the measured heading), and `measurement_position_variance` (the diagonal from `measurement_noise_for`).
 - A change to the C++ opponent arm lands here in the same commit. `tests/test_kalman_motion_estimator.cpp` checks the C++ side and `auto_battlebot/perception/tests/test_opponent_filter.py` checks this side against the same fixture, `tests/robot_filter/opponent_filter_golden_data.hpp`. Regenerate it with `tests/fixtures/generators/make_opponent_filter_golden_fixture.py`.
+
+## Gyro yaw rate
+
+`KalmanMotionEstimator` fuses our robot's gyro as a direct measurement of `w`.
+
+- Source: `YawRateSampler` (`src/transmitter/yaw_rate_sampler.cpp`) turns each telemetry frame into a counter-clockwise rate and an age. The age comes from the robot's own `timestamp_ms`, mapped to the host clock by the smallest arrival offset of the last 5 to 10 s, so link jitter does not move a sample. A robot reboot restarts the map. A NaN rate is dropped. So is a frame that repeats the previous IMU reading, so a frozen IMU goes stale.
+- Timing: `predict(now)` stamps each sample `now - age_s - gyro_delay_s` and keeps the newest 128. A sample no newer than the last one is dropped.
+- Once each: `ControlLoop::run_cycle` clears the samples after `predict()`, and each track fuses only samples newer than the last one it fused. `coast()` works on a copy, so a rendered pose uses samples the committed state has yet to reach.
+- Order: a track advances to each sample's stamp, fuses it, and goes on to the target. A sample older than the track state, but under `gyro_max_age_s` older, is fused at the current state with `gyro_yaw_accel_psd` times its lateness added to its variance.
+- Hold: while the last fused sample is under `gyro_max_age_s` old, propagation uses a copy of the plant whose yaw lag is infinite, so the stick cannot move `w`. After that the plant drives `w` again. The first sample after a gap resets the `w` variance to `k_ang` squared.
+- Flips: while the gyro holds `w`, `heading_flip_reinit_count` flips in a row re-initialize the heading at the keypoint yaw. Without the gyro, a flip corrects position only.
+- A robot without a gyro never enters this path, and its poses are bit-identical to a filter without it.
+- `LastMeasurement::yaw` carries the last accepted keypoint yaw next to the fused pose, for checks that must not see the gyro.
+- The `our_heading` diagnostics carry `yaw_rate_held` and `yaw_rates_fused`.
+- Playback carries no gyro samples, so a replay runs on the plant.
+
+Measurements: `docs/experiments/control/2026-12-29_mk2_gyro_yaw_rate.md`.
+
+`auto_battlebot/perception/our_robot_filter.py` mirrors this arm, gyro included, for one track in numpy. A change to the C++ arm lands there in the same commit. Both sides are checked against `tests/robot_filter/our_robot_filter_golden_data.hpp`, from `tests/fixtures/generators/make_our_robot_filter_golden_fixture.py`.
 
 ## Sysid sessions as opponent-filter data
 

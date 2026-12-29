@@ -61,6 +61,11 @@ command history at `t - delay_s` and integrates exact arcs in 2 ms substeps thro
 per-sign deadzones, asymmetric first-order lag, and the steer-brake and angular-droop
 coupling terms.
 
+A robot that reports a gyro (Mk2 over ESP-NOW) has its yaw rate measured. While the newest gyro
+reading is under `gyro_max_age_s` old, `w` follows the readings and the plant's yaw response to the
+stick is off. With no reading, or a stale one, `w` comes from the plant. See "Gyro yaw rate" in
+`docs/reference/perception/robot_filter_pipeline.md`.
+
 Every measurement corrects position and heading.
 A heading innovation past pi/2 also falls back to the position rows, because the
 front/back keypoint converter can flip a robot and folding a flipped heading in would spin

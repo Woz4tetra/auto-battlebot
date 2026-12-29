@@ -69,15 +69,17 @@ when the transmitter has one) in the last `window_s`, and need `min_window_ticks
 | `guard_binding` | telemetry `guard_scale` below 0.9 on over 5% of ticks | WARN |
 | `calibration` | our robot outside the centered field box on over 2% of ticks | WARN |
 | `phantom_track` | a track with position sigma above 1 m and speed under 0.05 m/s for 1 s | WARN |
-| `yaw_rate_disagreement` | correlation of the IMU yaw rate and the tracked heading derivative under 0.5, over at least 20 pairs, while the IMU rate's std is at least 0.5 rad/s | WARN |
+| `yaw_rate_disagreement` | correlation of the IMU yaw rate and the measured heading derivative under 0.5, over at least 20 pairs, while the IMU rate's std is at least 0.5 rad/s | WARN |
 | `thermal_trip` | telemetry `guard_state` is 4 (TRIPPED) | RED |
 | `firmware_protocol` | the robot's `MSG_FIRMWARE_INFO` protocol version differs from the host's | RED |
 | `our_tracking`, `opponent_tracking` | track present on under 85% of ticks; opponent only when the opponent count is above 0 | WARN |
 
-- The IMU rate is converted to the field's counter-clockwise convention:
-  `-yaw_rate_cw` upright, `+yaw_rate_cw` upside down (`espnow_yaw_rate_ccw_radps`).
-- Headings are sampled only on cycles that consumed a measurement, so the derivative follows the
-  tracker rather than the filter's IMU-driven prediction.
+- The IMU rate is converted to the field's counter-clockwise convention, `-yaw_rate`, upright or
+  inverted (`espnow_yaw_rate_ccw_radps`). Firmware projects the gyro on gravity, so the sign already
+  accounts for an inverted robot.
+- The heading is the raw keypoint yaw of the newest frame (`LastMeasurement::yaw`), sampled only on
+  cycles that consumed a frame in which the filter accepted our robot. The filter's own heading
+  contains the gyro and would agree with a wrong one.
 - A coasting opponent renders with zero velocity, which is how a phantom reads as not moving.
 
 ## Configuration

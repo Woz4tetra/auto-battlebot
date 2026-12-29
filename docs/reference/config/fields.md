@@ -189,7 +189,7 @@ Board geometry defaults match the manufactured board.
 | `initial_yaw_rate_sigma` | Sigma (rad/s) on the opponent yaw rate when the heading block initializes |
 | `opponent_heading_sigma_rad` | Heading measurement sigma for opponent keypoint poses. Separate from `keypoint_heading_sigma_rad` because that one also tunes the our-robot EKF |
 | `opponent_position_sigma_m` | Position measurement sigma for opponent keypoint poses, before the per-meter range term. Separate from `keypoint_position_sigma_m`, which also tunes the our-robot EKF. |
-| `heading_flip_reinit_count` | Consecutive opponent heading measurements more than pi/2 from the track (flips) after which the heading block re-initializes at the measured heading. A run of consistent flips means the track had the front wrong, not the keypoint model |
+| `heading_flip_reinit_count` | Consecutive heading measurements more than pi/2 from the track (flips) after which the heading re-initializes at the measured one. It applies to opponents, and to our robot while a gyro reading holds its yaw rate. A run of consistent flips means the track had the front wrong, not the keypoint model |
 | `keypoint_position_sigma_m` | Position measurement sigma for keypoint-derived poses |
 | `keypoint_heading_sigma_rad` | Heading measurement sigma for keypoint-derived poses, our-robot EKF only |
 | `position_sigma_per_meter` | Extra position sigma per meter of camera range, added on top of the base sigma. 0 disables range dependence |
@@ -202,6 +202,10 @@ Board geometry defaults match the manufactured board.
 | `clock_gap_warn_period_s` | Throttle on the clock-gap warning, which would otherwise fire every tick once tripped |
 | `speed_measurement_max_dt_s` | Baseline age past which the held reference pose is dropped rather than differenced. A gap this long means dropped detections, and the robot's path between the two poses is no longer a straight line worth differentiating |
 | `speed_gate_nis` | Chi-square gate for the forward-speed update alone, deliberately looser than `gate_nis`. That gate protects a pose the track cannot recover without. This one guards a state whose fallback is the plant model's own guess, which the innovations say is worse than a noisy measurement. Sized to pass the innovations the current process noise makes look impossible |
+| `gyro_delay_s` | Seconds from the motion a gyro reading describes to the reading's place on the host clock, on top of the age the transmitter reports. Default 0.028 |
+| `gyro_max_age_s` | Age past which the newest gyro reading no longer holds our robot's yaw rate, and the plant model drives it again. Default 0.1 |
+| `gyro_yaw_rate_sigma` | Gyro measurement sigma (rad/s). Default 0.1 |
+| `gyro_yaw_accel_psd` | Continuous white-noise yaw acceleration PSD (rad^2/s^3) of our robot while a gyro reading holds its yaw rate. Default 100 |
 
 `plant` and `plant_noise` are not TOML keys. `plant` is the jig-fitted table from the top-level `[plant]` section, so sim, playback, and tests build `JigPlantModel` from the same config extends chain instead of a separate runtime file. `plant_noise` holds the process noise PSDs from `[plant.process_noise]`. Its fields are optional and default to the `fit_process_noise.py` output baked into `JigPlantNoiseParams`.
 
