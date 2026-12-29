@@ -18,6 +18,7 @@
 #include "transmitter/config.hpp"
 #include "transmitter/drive_processor_interface.hpp"
 #include "transmitter/transmitter_interface.hpp"
+#include "transmitter/yaw_rate_sampler.hpp"
 #include "viz/viz_sink.hpp"
 
 namespace auto_battlebot {
@@ -87,6 +88,7 @@ class EspNowTransmitter : public TransmitterInterface {
     std::optional<int64_t> min_round_trip_us_since_health_log_;
     std::chrono::steady_clock::time_point last_health_log_{};
 
+    YawRateSampler yaw_rates_;
     std::optional<msg::link::Telemetry> latest_telemetry_;
     msg::RobotTelemetry recorded_telemetry_;
     std::chrono::steady_clock::time_point latest_telemetry_time_{};
@@ -101,7 +103,5 @@ uint32_t espnow_monotonic_us();
 int64_t espnow_round_trip_us(uint32_t now_us, uint32_t jetson_tx_us);
 
 FirmwareInfo decode_firmware_info(const espnow_protocol::FirmwareInfoPayload &info);
-
-std::optional<double> espnow_yaw_rate_ccw_radps(const msg::link::Telemetry &telemetry);
 
 }  // namespace auto_battlebot

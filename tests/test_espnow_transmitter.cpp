@@ -661,9 +661,87 @@ TEST(EspNowYawRateTest, ClockwiseGyroBecomesCounterClockwiseFieldRate) {
     ASSERT_TRUE(espnow_yaw_rate_ccw_radps(telemetry));
     EXPECT_NEAR(*espnow_yaw_rate_ccw_radps(telemetry), -std::numbers::pi, 1e-6);
     telemetry.set_is_upside_down(true);
-    EXPECT_NEAR(*espnow_yaw_rate_ccw_radps(telemetry), std::numbers::pi, 1e-6);
+    EXPECT_NEAR(*espnow_yaw_rate_ccw_radps(telemetry), -std::numbers::pi, 1e-6);
     telemetry.set_yaw_rate(std::numeric_limits<float>::quiet_NaN());
     EXPECT_FALSE(espnow_yaw_rate_ccw_radps(telemetry));
+}
+
+msg::link::Telemetry gyro_telemetry(uint32_t timestamp_ms, float clockwise_dps) {
+    msg::link::Telemetry telemetry;
+    telemetry.set_timestamp_ms(timestamp_ms);
+    telemetry.set_yaw_rate(clockwise_dps);
+    return telemetry;
+}
+
+TEST(YawRateSamplerTest, AgesASampleFromTheRobotClockNotItsArrival) {
+    YawRateSampler sampler;
+    sampler.add(gyro_telemetry(1000, 10.0f), 50.000);
+    sampler.add(gyro_telemetry(1010, 20.0f), 50.018);
+    const auto samples = sampler.take(50.020);
+    ASSERT_EQ(samples.size(), 2u);
+    EXPECT_NEAR(samples[0].age_s, 0.020, 1e-9);
+    EXPECT_NEAR(samples[1].age_s, 0.010, 1e-9) << "8 ms of link delay belongs to the age";
+    EXPECT_NEAR(samples[1].ccw_radps, -20.0 * std::numbers::pi / 180.0, 1e-6);
+}
+
+TEST(YawRateSamplerTest, HandsOutEachSampleOnce) {
+    YawRateSampler sampler;
+    sampler.add(gyro_telemetry(1000, 10.0f), 50.0);
+    EXPECT_EQ(sampler.take(50.0).size(), 1u);
+    EXPECT_TRUE(sampler.take(50.0).empty());
+}
+
+TEST(YawRateSamplerTest, SkipsRepeatedAndMissingReadings) {
+    YawRateSampler sampler;
+    sampler.add(gyro_telemetry(1000, 10.0f), 50.00);
+    sampler.add(gyro_telemetry(1010, 10.0f), 50.01);
+    sampler.add(gyro_telemetry(1020, std::numeric_limits<float>::quiet_NaN()), 50.02);
+    EXPECT_EQ(sampler.take(50.02).size(), 1u);
+    auto same_rate_new_reading = gyro_telemetry(1030, 10.0f);
+    same_rate_new_reading.mutable_imu()->set_accel_z(9.8f);
+    sampler.add(same_rate_new_reading, 50.03);
+    EXPECT_EQ(sampler.take(50.03).size(), 1u);
+}
+
+TEST(YawRateSamplerTest, RobotRebootRestartsTheClockMap) {
+    YawRateSampler sampler;
+    sampler.add(gyro_telemetry(900000, 10.0f), 50.0);
+    sampler.add(gyro_telemetry(500, 20.0f), 53.0);
+    const auto samples = sampler.take(53.0);
+    ASSERT_EQ(samples.size(), 1u)
+        << "a reading from before the reboot has no place on the new clock";
+    EXPECT_NEAR(samples[0].age_s, 0.0, 1e-9);
+}
+
+TEST(YawRateSamplerTest, OffsetFollowsClockDrift) {
+    RobotClockOffset clock;
+    constexpr double kDrift = 1e-3;
+    double robot_s = 0.0;
+    double arrival_s = 0.0;
+    for (int i = 0; i < 6000; ++i) {
+        robot_s = 0.01 * i;
+        arrival_s = robot_s * (1.0 + kDrift);
+        clock.add(robot_s, arrival_s);
+    }
+    EXPECT_LE(robot_s + clock.seconds(), arrival_s);
+    EXPECT_NEAR(robot_s + clock.seconds(), arrival_s, 0.011)
+        << "the minimum looks back at most 10 s";
+}
+
+TEST_F(EspNowTransmitterPtyTest, UpdateCarriesTheGyroSamplesOnce) {
+    EspNowTransmitterConfiguration config;
+    config.dongle_serial_path = path_;
+    EspNowTransmitter transmitter(config, nullptr, nullptr);
+    ASSERT_TRUE(transmitter.initialize());
+    write_telemetry(master_, gyro_telemetry(1000, 90.0f));
+    write_telemetry(master_, gyro_telemetry(1010, 45.0f));
+    usleep(5000);
+
+    const auto samples = transmitter.update().yaw_rate_samples;
+    ASSERT_EQ(samples.size(), 2u);
+    EXPECT_NEAR(samples[0].ccw_radps, -std::numbers::pi / 2.0, 1e-6);
+    EXPECT_NEAR(samples[0].age_s - samples[1].age_s, 0.010, 1e-9);
+    EXPECT_TRUE(transmitter.update().yaw_rate_samples.empty());
 }
 
 class RetiredProtocolTest : public EspNowTransmitterPtyTest,

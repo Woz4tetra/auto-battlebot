@@ -4,7 +4,6 @@
 #include <array>
 #include <cmath>
 #include <cstring>
-#include <numbers>
 #include <vector>
 
 #include "diagnostics_logger/diagnostics_logger.hpp"
@@ -21,6 +20,11 @@ constexpr const char *kRetiredRobotProtocol =
     "robot firmware uses the retired link protocol, reflash it";
 constexpr const char *kRetiredDongleProtocol =
     "dongle firmware uses the retired link protocol, reflash it";
+
+double steady_seconds() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
 }  // namespace
 
 uint32_t espnow_monotonic_us() {
@@ -84,6 +88,7 @@ CommandFeedback EspNowTransmitter::update() {
         .lateral = 0.0,
         .yaw = body.angular,
     };
+    feedback.yaw_rate_samples = yaw_rates_.take(steady_seconds());
     return feedback;
 }
 
@@ -208,12 +213,6 @@ FirmwareInfo decode_firmware_info(const espnow_protocol::FirmwareInfoPayload &in
             .build = std::string(info.build, strnlen(info.build, sizeof(info.build)))};
 }
 
-std::optional<double> espnow_yaw_rate_ccw_radps(const msg::link::Telemetry &telemetry) {
-    if (!std::isfinite(telemetry.yaw_rate())) return std::nullopt;
-    const double cw_radps = telemetry.yaw_rate() * std::numbers::pi / 180.0;
-    return telemetry.is_upside_down() ? cw_radps : -cw_radps;
-}
-
 void EspNowTransmitter::handle_firmware_info(const espnow_protocol::FirmwareInfoPayload &info) {
     const FirmwareInfo decoded = decode_firmware_info(info);
     const bool changed = !firmware_ || firmware_->protocol_version != decoded.protocol_version ||
@@ -263,6 +262,7 @@ void EspNowTransmitter::handle_telemetry(const msg::link::Telemetry &telemetry) 
     if (std::isfinite(telemetry.yaw_rate())) imu_samples_++;
     latest_telemetry_ = telemetry;
     latest_telemetry_time_ = std::chrono::steady_clock::now();
+    yaw_rates_.add(telemetry, steady_seconds());
     std::optional<int64_t> round_trip_us;
     if (telemetry.espnow().has_espnow_age_ms() && telemetry.espnow().espnow_seq() != 0) {
         const int64_t sample =
