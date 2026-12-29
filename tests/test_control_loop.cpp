@@ -23,6 +23,7 @@
 #include "time/clock_interface.hpp"
 #include "time/manual_clock.hpp"
 #include "time/stepped_clock.hpp"
+#include "transform_utils.hpp"
 #include "transmitter/transmitter_interface.hpp"
 
 namespace auto_battlebot {
@@ -133,7 +134,10 @@ class RecordingTargetSelector : public TargetSelectorInterface {
 class OrderRecordingFilter : public RobotFilterInterface {
    public:
     bool initialize(int) override { return true; }
-    void predict(double, CommandFeedback) override { calls.push_back("predict"); }
+    void predict(double, CommandFeedback feedback) override {
+        calls.push_back("predict");
+        yaw_rate_samples_seen += feedback.yaw_rate_samples.size();
+    }
     void correct(ModelResultStamped keypoints, FieldDescription, CameraInfo) override {
         calls.push_back("correct");
         corrected_stamps.push_back(keypoints.header.stamp);
@@ -141,6 +145,7 @@ class OrderRecordingFilter : public RobotFilterInterface {
     RobotDescriptionsStamped state() const override { return {}; }
     std::vector<std::string> calls;
     std::vector<double> corrected_stamps;
+    size_t yaw_rate_samples_seen = 0;
 };
 
 CameraInfo make_camera_info() {
@@ -818,6 +823,28 @@ TEST(ControlLoopTest, FilterCorrectsBeforeItPredicts) {
     EXPECT_EQ(filter->calls[1], "predict");
 }
 
+class OneGyroSampleTransmitter : public RecordingTransmitter {
+   public:
+    CommandFeedback update() override {
+        CommandFeedback feedback = RecordingTransmitter::update();
+        feedback.yaw_rate_samples = {{0.002, 1.5}};
+        return feedback;
+    }
+};
+
+TEST(ControlLoopTest, CatchUpCyclesPassEachGyroSampleToTheFilterOnce) {
+    auto filter = std::make_shared<OrderRecordingFilter>();
+    auto loop = std::make_shared<ControlLoop>(
+        filter, nullptr, std::make_shared<RecordingNavigation>(),
+        std::make_shared<PlantCommandShaper>(kUnitGainPlant, 1.0),
+        std::make_shared<OneGyroSampleTransmitter>(), std::make_shared<ManualClock>(), nullptr);
+    loop->submit_measurement(make_measurements(1)[0]);
+    loop->pump_input();
+    for (int i = 0; i < 3; ++i) loop->run_cycle();
+    EXPECT_EQ(std::count(filter->calls.begin(), filter->calls.end(), "predict"), 3);
+    EXPECT_EQ(filter->yaw_rate_samples_seen, 1u);
+}
+
 TEST(ControlLoopInterfaceTest, ForwardersAreSafeToCallFromSeveralThreadsWhileTheLoopCycles) {
     auto config = make_filter_config();
     auto filter = std::make_shared<RobotFrontBackFilter>(config);
@@ -954,6 +981,52 @@ TEST(ControlLoopMonitorTest, CycleFeedsTheMonitorAndPublishesItsWarnings) {
     const auto camera = monitor_snapshot("camera_frames_link");
     ASSERT_TRUE(camera);
     EXPECT_EQ(camera->level, DiagnosticLevel::OK) << camera->message;
+}
+
+class SteadySpinTransmitter : public RecordingTransmitter {
+   public:
+    TransmitterLinkReport link_report() const override {
+        TransmitterLinkReport report;
+        report.imu_yaw_rate_ccw_radps = yaw_rate;
+        return report;
+    }
+    double yaw_rate = 0.0;
+};
+
+bool warns_that_gyro_and_heading_disagree(double measured_yaw_sign) {
+    auto filter = std::make_shared<FixedStateFilter>();
+    auto transmitter = std::make_shared<SteadySpinTransmitter>();
+    auto clock = std::make_shared<ManualClock>();
+    auto loop = std::make_shared<ControlLoop>(
+        filter, nullptr, std::make_shared<RecordingNavigation>(),
+        std::make_shared<PlantCommandShaper>(kUnitGainPlant, 1.0), transmitter, clock, nullptr);
+    DiagnosticsLogger::remove_logger("performance_monitor");
+    loop->set_performance_monitor(
+        std::make_shared<PerformanceMonitor>(PerformanceMonitorConfiguration{}));
+    loop->request_filter_reinit(1);
+    const auto measurements = make_measurements(1);
+    for (int i = 0; i < 600; ++i) {
+        const double t = 1.0 + i * 0.01;
+        const double yaw = std::sin(3.0 * t);
+        RobotDescription ours;
+        ours.frame_id = FrameId::OUR_ROBOT_1;
+        ours.group = Group::OURS;
+        ours.pose = pose2d_to_pose(Pose2D{0.0, 0.0, yaw});
+        ours.last_measurement = LastMeasurement{0.0, false, measured_yaw_sign * yaw};
+        filter->robots.descriptions = {ours};
+        transmitter->yaw_rate = 3.0 * std::cos(3.0 * t);
+        clock->set(t);
+        loop->submit_measurement(measurements[0]);
+        loop->run_cycle();
+    }
+    const auto agreement = monitor_snapshot("yaw_rate_disagreement");
+    return agreement && agreement->level == DiagnosticLevel::WARN;
+}
+
+TEST(ControlLoopMonitorTest, GyroIsComparedWithTheMeasuredHeadingNotTheFusedOne) {
+    EXPECT_FALSE(warns_that_gyro_and_heading_disagree(1.0));
+    EXPECT_TRUE(warns_that_gyro_and_heading_disagree(-1.0))
+        << "the fused pose follows the gyro, so it cannot show the gyro is wrong";
 }
 
 TEST(ControlLoopMonitorTest, NoMonitorMeansNoMonitorDiagnostics) {

@@ -164,6 +164,7 @@ void ControlLoop::run_cycle() {
                                    measurement->camera_info);
         }
         robot_filter_->predict(clock_->now(), command_feedback_);
+        command_feedback_.yaw_rate_samples.clear();
         robots = robot_filter_->state();
     }
 
@@ -279,6 +280,11 @@ void ControlLoop::monitor_cycle(double now, const RobotDescriptionsStamped *robo
             if (robot.frame_id == FrameId::OUR_ROBOT_1) {
                 tick.our_pose = pose_to_pose2d(robot.pose);
                 tick.our_heading_measured = measured;
+                if (robot.last_measurement && robot.last_measurement->yaw) {
+                    tick.our_pose->yaw = *robot.last_measurement->yaw;
+                    tick.our_heading_measured =
+                        measured && !robot.last_measurement->missed_newest_frame;
+                }
             }
             if (robot.group == Group::THEIRS) tick.opponent_present = true;
             if (robot.uncertainty.position_sigma_major_axis_m) {
