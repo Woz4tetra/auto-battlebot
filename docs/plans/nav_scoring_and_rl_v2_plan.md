@@ -321,7 +321,7 @@ below split the work into changes that can be tested separately.
   event precision and recall, missed events and support by recording. Preserve exclusions.
 - Version `nav_suite_v1` by content. Store scenario IDs, seeds, opponent, start, arena,
   voltage, surface, sensing, mode and train/evaluation/holdout split. Append results to
-  Parquet. Query with DuckDB and generate the report in `docs/experiments/control/nav_eval/`.
+  Parquet. Query with pandas and generate the report in `docs/experiments/control/nav_eval/`.
 - Record code, bundle, suite and simulator hashes, metric version and drive mode. Include
   geometry, solver, fitted rows, timing, sensor tables, estimator and opponent code in
   `sim_hash`. Pair policy scores only on matching suite, simulator and metric versions.
