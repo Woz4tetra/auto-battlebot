@@ -68,6 +68,8 @@ struct Session {
     bool crsf_telemetry = true;
     int outside_every = 0;
     double opponent_sigma_m = 0.05;
+    std::string sigma_key = "position_sigma_major_axis_m";
+    bool resolved_config = true;
     std::optional<int> guard_state;
     std::optional<double> field_init_s;
     std::vector<std::pair<double, double>> frame_gaps;
@@ -121,13 +123,15 @@ std::filesystem::path write_session(const std::string &name, const Session &sess
         if (!session.protobuf_diagnostics) return writer.write(topic, t, value);
         writer.write_bytes(topic, "protobuf", t, diagnostics_bytes(value));
     };
-    write_status(msg::status::ResolvedConfig{}, "/status/config", 0.0,
-                 {{"profile", "test"},
-                  {"fields",
-                   {{{"section", "transmitter"},
-                     {"key", "type"},
-                     {"value", "'" + session.transmitter + "'"},
-                     {"source", "test.toml:1"}}}}});
+    if (session.resolved_config) {
+        write_status(msg::status::ResolvedConfig{}, "/status/config", 0.0,
+                     {{"profile", "test"},
+                      {"fields",
+                       {{{"section", "transmitter"},
+                         {"key", "type"},
+                         {"value", "'" + session.transmitter + "'"},
+                         {"source", "test.toml:1"}}}}});
+    }
     int tracks = 0;
     for (int i = 0; i <= 20 * 60; ++i) {
         const double t = i / 60.0;
@@ -154,10 +158,9 @@ std::filesystem::path write_session(const std::string &name, const Session &sess
             if (session.transmitter == "OpenTxTransmitter") {
                 write_diagnostics("/diagnostics/opentx_transmitter", t, opentx);
             }
-            write_diagnostics(
-                "/diagnostics/kalman_motion_estimator", t,
-                diagnostics("opponent_NEUTRAL_ROBOT_1",
-                            {{"position_sigma_major_axis_m", session.opponent_sigma_m}}));
+            write_diagnostics("/diagnostics/kalman_motion_estimator", t,
+                              diagnostics("opponent_NEUTRAL_ROBOT_1",
+                                          {{session.sigma_key, session.opponent_sigma_m}}));
         }
         if (session.transmitter == "EspNowTransmitter") {
             json telemetry = {{"yaw_rate", 0.0},
@@ -292,6 +295,21 @@ TEST(McapGraderTest, CrsfSilenceCalibrationAndPhantomAllFireOffline) {
     EXPECT_NE(report.find("verdict: RED"), std::string::npos);
 }
 
+TEST(McapGraderTest, PhantomFiresOnTheSigmaKeyRecordedBeforeNovember15) {
+    Session session;
+    session.transmitter = "EspNowTransmitter";
+    session.resolved_config = false;
+    session.sigma_key = "position_sigma_m";
+    session.opponent_sigma_m = 122.0;
+    const auto path = write_session("october_phantom", session);
+    const McapGrade grade = grade_mcap(path, PerformanceMonitorConfiguration{});
+    std::filesystem::remove(path);
+    const PerformanceWarning *phantom = find(grade, PerformanceCheck::PHANTOM_TRACK);
+    ASSERT_NE(phantom, nullptr) << format_grade(grade);
+    EXPECT_NE(phantom->message.find("neutral_robot_1"), std::string::npos);
+    EXPECT_DOUBLE_EQ(phantom->values.at("sigma_m"), 122.0);
+}
+
 TEST(McapGraderTest, ThermalTripInEspNowTelemetryIsRed) {
     Session session;
     session.transmitter = "EspNowTransmitter";
@@ -367,6 +385,35 @@ TEST(McapGraderRecordedTest, AugustMassdSessionLostCrsfTelemetryWhileDriving) {
     EXPECT_TRUE(grade.red());
     EXPECT_EQ(grade.link_totals.at("crsf_telemetry"), 0u);
     EXPECT_GT(grade.link_totals.at("transmit"), 1000u) << "the app kept sending throughout";
+}
+
+std::filesystem::path october_rl_recording(const std::string &utc_time) {
+    return std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "data" /
+           "recordings" /
+           ("auto_battlebot_mr_stabs_mk2_fid_rl_zed_box_2026-10-25_" + utc_time + ".mcap");
+}
+
+bool has_warning(const McapGrade &grade, PerformanceCheck check, const std::string &named) {
+    for (const auto &warning : grade.warnings) {
+        if (warning.check == check && warning.message.find(named) != std::string::npos) return true;
+    }
+    return false;
+}
+
+TEST(McapGraderRecordedTest, OctoberSessionWithOurRobotOutsideTheFieldBoxWarnsCalibration) {
+    const auto path = october_rl_recording("22-09-22");
+    if (!std::filesystem::exists(path)) GTEST_SKIP() << "recording not on this machine: " << path;
+    const McapGrade grade = grade_mcap(path, PerformanceMonitorConfiguration{});
+    EXPECT_TRUE(has_warning(grade, PerformanceCheck::CALIBRATION, "outside the field box"))
+        << format_grade(grade);
+}
+
+TEST(McapGraderRecordedTest, OctoberSessionWithACoastingNeutralTrackWarnsPhantom) {
+    const auto path = october_rl_recording("02-16-22");
+    if (!std::filesystem::exists(path)) GTEST_SKIP() << "recording not on this machine: " << path;
+    const McapGrade grade = grade_mcap(path, PerformanceMonitorConfiguration{});
+    EXPECT_TRUE(has_warning(grade, PerformanceCheck::PHANTOM_TRACK, "neutral_robot_1"))
+        << format_grade(grade);
 }
 
 }  // namespace

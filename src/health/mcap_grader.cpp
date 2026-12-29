@@ -3,6 +3,7 @@
 #include <google/protobuf/json/json.h>
 #include <spdlog/fmt/fmt.h>
 
+#include <array>
 #include <cmath>
 #include <magic_enum.hpp>
 #include <mcap/reader.hpp>
@@ -32,6 +33,8 @@ constexpr std::string_view kOpenTxDiagnostics = "/diagnostics/opentx_transmitter
 constexpr std::string_view kPolicyDiagnostics = "/diagnostics/rl_policy_nav";
 constexpr std::string_view kKalmanDiagnostics = "/diagnostics/kalman_motion_estimator";
 constexpr std::string_view kOpponentPrefix = "opponent_";
+constexpr std::array<const char *, 2> kRecordedSigmaKeys = {"position_sigma_major_axis_m",
+                                                            "position_sigma_m"};
 constexpr double kFreshSampleS = 0.25;
 constexpr double kShutdownTailS = 1.0;
 
@@ -121,6 +124,13 @@ bool boolean(const json &object, const char *key, bool fallback) {
     const auto it = object.find(key);
     if (it == object.end() || !it->is_boolean()) return fallback;
     return it->get<bool>();
+}
+
+std::optional<double> recorded_sigma_m(const json &values) {
+    for (const char *key : kRecordedSigmaKeys) {
+        if (const auto sigma = number(values, key)) return sigma;
+    }
+    return std::nullopt;
 }
 
 struct Sample {
@@ -223,8 +233,7 @@ class Replay {
             for_each_fresh_subsection(
                 parse_diagnostics(payload), [&](const std::string &name, const json &s) {
                     if (!name.starts_with(kOpponentPrefix)) return;
-                    const auto sigma =
-                        number(s.value("values", json::object()), "position_sigma_major_axis_m");
+                    const auto sigma = recorded_sigma_m(s.value("values", json::object()));
                     if (sigma) sigma_by_track_[lower(name.substr(kOpponentPrefix.size()))] = *sigma;
                 });
         }
