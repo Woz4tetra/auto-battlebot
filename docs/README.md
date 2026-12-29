@@ -22,7 +22,7 @@
 | `simulation/` | `kinematic_sim_config.md`, `sim_profiles.md` (why each sim profile sets its values) |
 | `control/` | `plant_backed_control.md`, `hazards.md`, `rl_policy_bundle.md`, `control_loop.md`, `performance_monitor.md`, `empty_circle_solver.md`, `rl_opponents.md`, `rl_training.md`, `rl_training_config.md` |
 | `calibration/` | `sysid_modules.md`, `plant_fit_modules.md`, `velocity_jig_config.md`, `drivetrain_calibration.md`, `am32_tuning.md` |
-| `eval/` | `eval_code.md`, `taxonomies.md` |
+| `eval/` | `eval_code.md`, `nav_scoring.md`, `taxonomies.md` |
 | `recording/` | `foxglove_recording_format.md` (the recording contract), `svo_recording.md`, `video_recording.md` |
 | `remote/` | `protocol.md` (topics, commands, field projection) |
 | `robot_link/` | `esc_drive.md`, `espnow_link.md`, `firmware_build.md`, `firmware_telemetry.md`, `motor_guard.md`, `pid.md`, `tuning.md`, `yaw_control.md` |
