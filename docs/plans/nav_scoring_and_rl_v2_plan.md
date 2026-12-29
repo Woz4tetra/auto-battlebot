@@ -31,8 +31,9 @@ simulation disagreed with the driver or the recordings. Keep the final test data
 
 ### Where we stand on 28 December 2026
 
-- **Baseline** means `mr_stabs_mk2_nav_v1.09_mostly_pursuit`, logged as `rl_nav_p4`.
-  Keep the weights fixed throughout. Compare bundle hashes when old and new names appear together.
+- **Baseline** means `mr_stabs_mk2_nav_v1.09_mostly_pursuit` (`v1.09` below), logged as
+  `rl_nav_p4`. Keep the weights fixed throughout. Compare bundle hashes when old and new names
+  appear together.
 - **Available now** are the reverse test, step-test analysis tool, thermal cutoff code,
   [PerformanceMonitor](../reference/control/performance_monitor.md) and the local test-box
   package. The package passed a training-environment smoke test. We still need independent
@@ -284,7 +285,7 @@ Pool complete pairs across sessions. Record exclusions and their reasons. A ther
 a bout. Exclude bouts with red warnings by default and replace incomplete pairs. Until there
 are **at least ten valid pairs for the same comparison**, report provisional numbers only.
 
-The final candidate replaces v1.09 only when all of these hold.
+The final candidate replaces `v1.09` only when all of these hold.
 
 - Net exchange is higher and weapon exposure is lower, with paired 95% intervals clear of zero.
 - Exposure is below the agreed ceiling. Hits taken and stuck seconds per minute are at or
@@ -519,13 +520,13 @@ and WP-07 shipped the monitor. The follow-ups below address the remaining work.
 | WP-32 · Compare fitted and broader training conditions | One floor and two drives give a narrow range of grip. | WP-24 acceptance, WP-26 | Compare fitted rows, surface-only, voltage-only and combined draws with the installed randomizer. Verify partial resets and report ordinary and stress performance separately. |
 | WP-21 · Run and record the training stages | A combined retrain gives no way to identify a regression. | Frozen scoring, Phase 4 verdicts and the relevant stage issues | Submit one stage at a time. Record the inputs, seeds, budget, exported bundle, baseline rerun and pass or stop decision for each stage below. |
 | WP-22 · Train an Mk3 opponent if R3 needs it | Scripted pursuit may leave predictable weaknesses untested. | WP-19, R3 field exposure miss | Mk3 lands more hits on the frozen R3 policy with the paired interval above zero. Freeze that opponent before R4. |
-| WP-33 · Decide whether to replace v1.09 | A simulated improvement may disappear in the box. | WP-11, WP-21, driver | Publish at least ten complete blind pairs, exclusions, paired intervals, limits, ratings and preferences. Apply every final criterion and name the policy to keep. |
+| WP-33 · Decide whether to replace `v1.09` | A simulated improvement may disappear in the box. | WP-11, WP-21, driver | Publish at least ten complete blind pairs, exclusions, paired intervals, limits, ratings and preferences. Apply every final criterion and name the policy to keep. |
 
 Split WP-21 into separate experiment issues as each stage becomes eligible.
 
 | Experiment title | Ready when | Decision to publish |
 |---|---|---|
-| R1 · Choose the drive mode | WP-17 and WP-18 pass | Compare both modes against v1.09 with flat walls and the original opponent. Require no headline clearly worse for integration. Use lockstep and field pairs to select the mode. |
+| R1 · Choose the drive mode | WP-17 and WP-18 pass | Compare both modes against `v1.09` with flat walls and the original opponent. Require no headline clearly worse for integration. Use lockstep and field pairs to select the mode. |
 | R1b · Test memory | R1, WP-25 and WP-26 pass | Compare the MLP, GRU and reset GRU on changed and unchanged scenarios. Check the trained export against 4 ms. Choose the MLP if the GRU fails. |
 | R2 · Test physical contact | R1b has a decision and WP-19 passes | Measure wedge and pin gains over R1 and check exposure. |
 | R3 · Test wall recovery | R2 and WP-20 pass | Compare rail stalls with R2, run the full suite and record the field verdict. |
@@ -544,4 +545,4 @@ Split WP-21 into separate experiment issues as each stage becomes eligible.
   Record results in `docs/experiments/control/nav_eval/`. Keep a failed check visible.
 - This revision incorporates the A26–A34 test-box proposals. The earlier decisions Q1–Q57,
   amendments A1–A25 and original work assignments remain available with
-  `git show 1b36002d:docs/plans/nav_scoring_and_rl_v2_plan.md`.
+  `git show 88d95cb4:docs/plans/nav_scoring_and_rl_v2_plan.md`.
