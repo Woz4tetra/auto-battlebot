@@ -16,7 +16,7 @@
   | `segmentation/` | DeepLab field-mask builder, checkpoint metadata, label parsing, fixed-camera floor hull (`field_hull`) |
   | `control/` | The grey-box drivetrain plant the C++ filter mirrors |
   | `mujoco_sim/` | Mr Stabs Mk2 rigid-body model: Onshape lumping, MJCF, MuJoCo Warp rollouts, the CMA-ES plant fit |
-  | `eval/` | Detector scoring: GT loading, detectors, metrics, bootstrap, plots |
+  | `eval/` | Detector scoring: GT loading, detectors, metrics, bootstrap, plots. `eval/nav/` scores simulated and recorded bouts |
   | `calibration/` | `jig/`, `apriltag/`, `match/`, `sysid/`: the plant-fit paths and their CLIs |
   | `datasets/` | Cage-high video download and annotation, image cache cleanup |
   | `nav/` | Navigation field tests and their lockstep reproductions |

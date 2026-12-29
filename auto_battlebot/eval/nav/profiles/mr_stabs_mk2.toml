@@ -1,0 +1,54 @@
+name = "mr_stabs_mk2"
+opponent = "mrs_buff_mk3"
+provisional = true
+
+[our_robot]
+length_m = 0.137
+width_m = 0.16
+wedge_back_x_m = 0.06
+wedge_front_x_m = 0.0685
+wedge_half_width_m = 0.081
+
+[opponent_robot]
+length_m = 0.2225
+width_m = 0.2535
+weapon_yaw_deg = 0.0
+weapon_arc_half_deg = 60.0
+
+[contact]
+gap_m = 0.02
+merge_gap_s = 0.5
+
+[exposure]
+gap_m = 0.10
+
+[hit]
+penalty_s = 3.0
+closing_window_s = 0.25
+closing_distance_m = 0.02
+
+[pin]
+min_s = 1.0
+cap_s = 10.0
+opponent_speed_mps = 0.2
+relative_speed_mps = 0.2
+
+[stuck]
+min_s = 1.0
+speed_mps = 0.2
+wall_gap_m = 0.05
+rail_gap_m = 0.02
+min_command = 0.1
+
+[flip]
+min_s = 0.5
+
+[disengaged]
+min_s = 15.0
+
+[sampling]
+max_sample_s = 0.2
+speed_window_s = 0.2
+
+[diagnostics]
+saturated_command = 0.99
