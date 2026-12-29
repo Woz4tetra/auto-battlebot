@@ -38,6 +38,7 @@ CLI_MODULES = (
     "auto_battlebot.datasets.annotate_cage_video",
     "auto_battlebot.datasets.download_cage_video",
     "auto_battlebot.eval.cache_gt_depth",
+    "auto_battlebot.mujoco_sim.box_package.load",
     "auto_battlebot.mujoco_sim.build_mr_stabs_mjcf",
     "auto_battlebot.mujoco_sim.build_mrs_buff_mk3_model",
     "auto_battlebot.mujoco_sim.lump_mr_stabs_mass_properties",
