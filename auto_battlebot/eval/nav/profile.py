@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from auto_battlebot.compat import tomllib
+from auto_battlebot.eval.nav.geometry import Box
 from auto_battlebot.json_types import ParsedTable, as_bool, as_dict, as_float, as_str
 
 PROFILE_DIR = Path(__file__).parent / "profiles"
@@ -17,21 +18,41 @@ SCORER_VERSION = 1
 
 @dataclass(frozen=True)
 class OurRobot:
+    """Lengths along x are ahead of the tracked pose, which is the axle."""
+
     length_m: float
     width_m: float
+    footprint_center_x_m: float
     wedge_back_x_m: float
-    wedge_front_x_m: float
     wedge_half_width_m: float
+
+    @property
+    def hull(self) -> Box:
+        return Box(self.footprint_center_x_m, self.length_m / 2, self.width_m / 2)
+
+    @property
+    def wedge(self) -> Box:
+        """From the wedge's back edge to the nose of the hull."""
+        nose_x = self.footprint_center_x_m + self.length_m / 2
+        return Box(
+            (nose_x + self.wedge_back_x_m) / 2,
+            (nose_x - self.wedge_back_x_m) / 2,
+            self.wedge_half_width_m,
+        )
 
 
 @dataclass(frozen=True)
 class OpponentRobot:
-    """The weapon arc is centred `weapon_yaw_deg` from the tracked heading."""
+    """Tracked at its footprint centre, weapon arc `weapon_yaw_deg` from the tracked heading."""
 
     length_m: float
     width_m: float
     weapon_yaw_deg: float
     weapon_arc_half_deg: float
+
+    @property
+    def hull(self) -> Box:
+        return Box(0.0, self.length_m / 2, self.width_m / 2)
 
     @property
     def weapon_yaw_rad(self) -> float:

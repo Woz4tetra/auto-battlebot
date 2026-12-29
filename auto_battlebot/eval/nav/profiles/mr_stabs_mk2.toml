@@ -5,8 +5,8 @@ provisional = true
 [our_robot]
 length_m = 0.137
 width_m = 0.16
+footprint_center_x_m = 0.043
 wedge_back_x_m = 0.06
-wedge_front_x_m = 0.0685
 wedge_half_width_m = 0.081
 
 [opponent_robot]

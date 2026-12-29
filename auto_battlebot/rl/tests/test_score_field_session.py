@@ -43,10 +43,10 @@ class Drive:
 def drive() -> Drive:
     """A side wedge, a front hit, a 12 s rear pin with dropouts, a wall trap, a flip, avoidance."""
     legs: list[tuple[tuple[float, float, float], tuple[float, float, float], float]] = [
-        ((0.0, 0.6, -math.pi / 2), (0.0, 0.19, -math.pi / 2), 1.0),
-        ((0.6, 0.0, math.pi), (0.17, 0.0, math.pi), 1.0),
-        ((-0.18, 0.0, 0.0), (-0.18, 0.0, 0.0), 12.0),
-        ((0.70, 0.5, 0.2), (0.70, 0.5, 0.2), 2.0),
+        ((0.0, 0.6, -math.pi / 2), (0.0, 0.233, -math.pi / 2), 1.0),
+        ((0.6, 0.0, math.pi), (0.213, 0.0, math.pi), 1.0),
+        ((-0.223, 0.0, 0.0), (-0.223, 0.0, 0.0), 12.0),
+        ((0.658, 0.491, 0.2), (0.658, 0.491, 0.2), 2.0),
         ((-0.6, -0.6, 0.0), (-0.5, -0.6, 0.0), 16.0),
     ]
     ours = np.concatenate([np.linspace(a, b, round(s / DT)) for a, b, s in legs])
@@ -131,7 +131,7 @@ class ReplayEnv:
             final_privileged=torch.zeros(2, 0),
             episode={"wall_events": torch.tensor([float(self.i), 3.0])},
             tracked=TrackedState(
-                our_pose=rows([-0.18, 0.0, 0.0], self.d.ours[i]),
+                our_pose=rows([-0.223, 0.0, 0.0], self.d.ours[i]),
                 opponent_pose=rows([0.0, 0.0, 0.0], self.d.theirs[i]),
                 command=rows([0.0, 0.0], self.d.command[i]),
                 upside_down=torch.tensor([False, bool(self.d.upside_down[i])]),

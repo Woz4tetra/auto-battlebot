@@ -8,7 +8,7 @@ from enum import Enum
 
 import numpy as np
 
-from auto_battlebot.eval.nav.geometry import Box, bearing_off_heading, box_gap, wall_gap
+from auto_battlebot.eval.nav.geometry import bearing_off_heading, box_gap, wall_gap
 from auto_battlebot.eval.nav.profile import NavProfile
 from auto_battlebot.eval.nav.series import Interval, NavSeries
 
@@ -131,20 +131,14 @@ def sample_weights(t_s: np.ndarray, interval: Interval, max_sample_s: float) -> 
 
 def signals(series: NavSeries, profile: NavProfile) -> Signals:
     ours, theirs = series.our_pose, series.opponent_pose
-    robot, opponent = profile.our_robot, profile.opponent_robot
-    hull = Box(0.0, robot.length_m / 2, robot.width_m / 2)
-    wedge = Box(
-        (robot.wedge_front_x_m + robot.wedge_back_x_m) / 2,
-        (robot.wedge_front_x_m - robot.wedge_back_x_m) / 2,
-        robot.wedge_half_width_m,
-    )
-    opponent_hull = Box(0.0, opponent.length_m / 2, opponent.width_m / 2)
+    opponent = profile.opponent_robot
+    hull, wedge = profile.our_robot.hull, profile.our_robot.wedge
     distance = np.hypot(theirs[:, 0] - ours[:, 0], theirs[:, 1] - ours[:, 1])
-    hull_gap = box_gap(ours, hull, theirs, opponent_hull)
+    hull_gap = box_gap(ours, hull, theirs, opponent.hull)
     their_bearing = bearing_off_heading(theirs, ours, opponent.weapon_yaw_rad)
     in_arc = their_bearing < opponent.weapon_arc_half_rad
     contact = hull_gap <= profile.contact.gap_m
-    wedge_gap = box_gap(ours, wedge, theirs, opponent_hull)
+    wedge_gap = box_gap(ours, wedge, theirs, opponent.hull)
     back_wedge = (wedge_gap <= profile.contact.gap_m) & ~in_arc
 
     our_velocity = velocity(series.t_s, ours[:, :2], profile.sampling.speed_window_s)

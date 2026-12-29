@@ -8,18 +8,22 @@ import math
 import numpy as np
 import pytest
 
+from auto_battlebot.compat import tomllib
 from auto_battlebot.eval.nav.contract import Direction
-from auto_battlebot.eval.nav.events import EventKind
-from auto_battlebot.eval.nav.geometry import Box, box_gap, wall_gap
+from auto_battlebot.eval.nav.events import EventKind, signals
+from auto_battlebot.eval.nav.geometry import Box, box_gap, corners, wall_gap
 from auto_battlebot.eval.nav.profile import load_profile
 from auto_battlebot.eval.nav.scorer import BoutScore, score_bout
 from auto_battlebot.eval.nav.series import Interval, NavSeries, hold_last, intervals_where
+from auto_battlebot.paths import REPO_ROOT
 
 DT = 0.02
+MESH_TOLERANCE_M = 2e-3
 PROFILE = load_profile("mr_stabs_mk2")
-BEHIND = (-0.18, 0.0, 0.0)
-BESIDE = (0.0, 0.196, -math.pi / 2)
-IN_FRONT = (0.18, 0.0, math.pi)
+BEHIND = (-0.223, 0.0, 0.0)
+BESIDE = (0.0, 0.239, -math.pi / 2)
+IN_FRONT = (0.223, 0.0, math.pi)
+TAIL_AGAINST_REAR = (-0.137, 0.0, math.pi)
 FAR = (-1.0, 0.0, 0.0)
 UNTRACKED = (math.nan,) * 3
 
@@ -122,7 +126,72 @@ def test_side_contact_is_a_wedge_and_front_contact_is_a_hit() -> None:
 
 
 def test_backing_into_the_opponent_is_not_a_wedge() -> None:
-    assert not score(bout(held((-0.18, 0.0, math.pi), 2))).of(EventKind.BACK_WEDGE)
+    assert not score(bout(held(TAIL_AGAINST_REAR, 2))).of(EventKind.BACK_WEDGE)
+
+
+@pytest.mark.parametrize(
+    ("axle", "touching"),
+    [
+        ((-0.23, 0.0, 0.0), True),
+        ((-0.18, 0.0, math.pi), False),
+        ((0.0, 0.245, -math.pi / 2), True),
+        ((0.0, 0.196, math.pi / 2), False),
+    ],
+)
+def test_contact_reaches_from_the_axle_to_the_nose_and_not_past_the_tail(
+    axle: tuple[float, float, float], touching: bool
+) -> None:
+    contact = signals(bout(held(axle, 0.1)), PROFILE).contact
+    np.testing.assert_array_equal(contact, touching)
+
+
+@pytest.mark.parametrize(
+    ("axle", "nose_at_wall", "hull_at_wall"),
+    [
+        ((1.88, 1.0, 0.0), True, True),
+        ((1.94, 1.0, math.pi), False, True),
+        ((1.90, 1.0, math.pi), False, False),
+    ],
+)
+def test_wall_gaps_are_measured_from_the_hull_ahead_of_the_axle(
+    axle: tuple[float, float, float], nose_at_wall: bool, hull_at_wall: bool
+) -> None:
+    push = np.tile([0.4, 0.0], (10, 1))
+    state = signals(bout(held(axle, 10 * DT), command=push), PROFILE)
+    np.testing.assert_array_equal(state.wedge_at_wall, nose_at_wall)
+    np.testing.assert_array_equal(state.slow_at_wall, hull_at_wall)
+
+
+def test_arc_distance_and_hazards_are_measured_from_the_axle() -> None:
+    turning = np.array([(-0.02, 0.3, yaw) for yaw in np.linspace(-math.pi, math.pi, 9)])
+    holes = np.array([[-0.02, 0.3, 0.01]])
+    state = signals(bout(turning, holes=holes), PROFILE)
+    np.testing.assert_allclose(state.distance_m, math.hypot(0.02, 0.3))
+    np.testing.assert_allclose(state.their_bearing, math.atan2(0.3, -0.02))
+    assert state.in_hole.all()
+
+
+def test_the_hull_matches_the_filter_config() -> None:
+    config = tomllib.loads((REPO_ROOT / "config" / "_common.toml").read_text())["robot_filter"]
+    ours, theirs = PROFILE.our_robot, PROFILE.opponent_robot
+    sizes = config["robot_size_meters_per_label"]
+    offsets = config["footprint_center_offset_per_label"]
+    assert offsets["MR_STABS_MK2"] == [ours.footprint_center_x_m, 0.0]
+    assert "MRS_BUFF_MK3" not in offsets
+    assert sizes["MR_STABS_MK2"][:2] == [ours.length_m, ours.width_m]
+    assert sizes["MRS_BUFF_MK3"][:2] == [theirs.length_m, theirs.width_m]
+
+
+def test_the_hull_matches_the_collision_mesh() -> None:
+    pytest.importorskip("mujoco")
+    from auto_battlebot.kinematic_sim.config.kinematic import PlantConfig
+    from auto_battlebot.kinematic_sim.plants.mujoco_plant import MujocoPlant
+
+    plant = MujocoPlant(PlantConfig(start_pos=[0.0, 0.0], start_yaw_deg=0.0), 2.35, 2.35)
+    mesh = np.concatenate(plant.collision_outlines())
+    hull = corners(np.zeros((1, 3)), PROFILE.our_robot.hull)[0]
+    np.testing.assert_allclose(mesh.min(axis=0), hull.min(axis=0), atol=MESH_TOLERANCE_M)
+    np.testing.assert_allclose(mesh.max(axis=0), hull.max(axis=0), atol=MESH_TOLERANCE_M)
 
 
 def test_an_opponent_turning_its_weapon_on_us_is_counted_apart_from_hits() -> None:
@@ -141,7 +210,7 @@ def test_net_exchange_matches_the_worked_example_in_the_plan() -> None:
         for part in (moved((0.6, 0.0, math.pi), IN_FRONT, 0.5), held((0.6, 0.0, math.pi), 1.0))
     ]
     wedge = held(BEHIND, 8)
-    side_touches = [held((-0.18, 0.0, 0.0), 0.5), held(FAR, 1.0)] * 14
+    side_touches = [held(BEHIND, 0.5), held(FAR, 1.0)] * 14
     result = score(bout(*hits, held(FAR, 1), wedge, held(FAR, 1), *side_touches))
     active_min = result.total("net_exchange").denominator
     wedge_s, pin_s = (result.total(n).numerator for n in ("back_wedge", "pin"))
@@ -164,12 +233,12 @@ def test_overlapping_intervals_are_refused() -> None:
 
 
 def test_stuck_marks_the_edge_gap_only_with_the_nose_at_the_wall_under_command() -> None:
-    nose_in = (1.94, 1.0, 0.0)
+    nose_in = (1.897, 1.0, 0.0)
     n = round(2 / DT)
     push = np.tile([0.4, 0.0], (n, 1))
     (event,) = score(bout(held(nose_in, 2), command=push)).of(EventKind.STUCK)
     assert event.wedge_in_edge_gap
-    (event,) = score(bout(held((1.93, 1.0, math.pi), 2), command=push)).of(EventKind.STUCK)
+    (event,) = score(bout(held((1.973, 1.0, math.pi), 2), command=push)).of(EventKind.STUCK)
     assert not event.wedge_in_edge_gap
     (event,) = score(bout(held(nose_in, 2), command=push * 0)).of(EventKind.STUCK)
     assert not event.wedge_in_edge_gap
@@ -177,7 +246,9 @@ def test_stuck_marks_the_edge_gap_only_with_the_nose_at_the_wall_under_command()
 
 def test_a_pin_against_the_wall_is_not_stuck() -> None:
     opponent = held((1.88, 0.0, 0.0), 3)
-    result = score(bout(held((1.70, 0.0, 0.0), 3), opponent_pose=opponent, arena_half_m=(2.0, 0.1)))
+    result = score(
+        bout(held((1.657, 0.0, 0.0), 3), opponent_pose=opponent, arena_half_m=(2.0, 0.1))
+    )
     assert result.of(EventKind.PIN)
     assert not result.of(EventKind.STUCK)
 
