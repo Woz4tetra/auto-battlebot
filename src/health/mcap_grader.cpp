@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <deque>
 #include <iterator>
 #include <magic_enum.hpp>
 #include <mcap/reader.hpp>
@@ -34,6 +35,7 @@ constexpr std::string_view kEspNowDiagnostics = "/diagnostics/espnow_transmitter
 constexpr std::string_view kOpenTxDiagnostics = "/diagnostics/opentx_transmitter";
 constexpr std::string_view kPolicyDiagnostics = "/diagnostics/rl_policy_nav";
 constexpr std::string_view kKalmanDiagnostics = "/diagnostics/kalman_motion_estimator";
+constexpr std::string_view kOurHeading = "our_heading";
 constexpr std::string_view kOpponentPrefix = "opponent_";
 constexpr std::array<const char *, 2> kRecordedSigmaKeys = {"position_sigma_major_axis_m",
                                                             "position_sigma_m"};
@@ -106,7 +108,8 @@ json parse_diagnostics(const Payload &payload) {
     for (const auto &[name, section] : message.sections()) {
         json values = json::object();
         for (const auto &[key, value] : section.values()) values[key] = scalar(value);
-        sections[name] = {{"held", section.held()}, {"values", std::move(values)}};
+        sections[name] = {
+            {"held", section.held()}, {"age_ms", section.age_ms()}, {"values", std::move(values)}};
     }
     return sections;
 }
@@ -234,6 +237,11 @@ class Replay {
         } else if (topic == kKalmanDiagnostics) {
             for_each_fresh_subsection(
                 parse_diagnostics(payload), [&](const std::string &name, const json &s) {
+                    if (name == kOurHeading) {
+                        const double logged_s = t - number(s, "age_ms").value_or(0.0) / 1000.0;
+                        handle_measured_heading(logged_s, s.value("values", json::object()));
+                        return;
+                    }
                     if (!name.starts_with(kOpponentPrefix)) return;
                     const auto sigma = recorded_sigma_m(s.value("values", json::object()));
                     if (sigma) sigma_by_track_[lower(name.substr(kOpponentPrefix.size()))] = *sigma;
@@ -269,8 +277,11 @@ class Replay {
         }
         if (!saw_tracks_)
             grade_.notes.push_back(
-                "no /status/tracks: calibration, tracking and "
-                "yaw-rate checks did not run");
+                "no /status/tracks: calibration and tracking checks did not run");
+        if (recorded_[MonitorLink::IMU] && !saw_measured_heading_)
+            grade_.notes.push_back(
+                "no kalman_motion_estimator our_heading measured yaw: "
+                "yaw-rate check did not run");
         if (!saw_policy_)
             grade_.notes.push_back(
                 "no rl_policy_nav policy samples: slew binding "
@@ -336,15 +347,38 @@ class Replay {
         }
     }
 
+    void handle_measured_heading(double t, const json &values) {
+        const auto yaw_deg = number(values, "measured_yaw_deg");
+        if (!yaw_deg) return;
+        saw_measured_heading_ = true;
+        MonitorTick tick;
+        tick.t = t;
+        tick.our_pose = Pose2D{.yaw = *yaw_deg * std::numbers::pi / 180.0};
+        tick.our_heading_measured = true;
+        tick.tracks = last_tracks_;
+        tick.imu_yaw_rate_ccw_radps = take_mean_yaw_rate_until(t);
+        monitor_.record_tick(tick);
+    }
+
+    std::optional<double> take_mean_yaw_rate_until(double t) {
+        double sum = 0.0;
+        int count = 0;
+        while (!yaw_rates_ccw_radps_.empty() && yaw_rates_ccw_radps_.front().t <= t) {
+            sum += yaw_rates_ccw_radps_.front().value;
+            ++count;
+            yaw_rates_ccw_radps_.pop_front();
+        }
+        if (count == 0) return std::nullopt;
+        return sum / count;
+    }
+
     void handle_telemetry(double t, const json &message) {
         if (!message.is_object()) return;
         monitor_.add_link_events(MonitorLink::ESPNOW, t);
         const bool upside_down = boolean(message, "is_upside_down", false);
         if (const auto yaw_rate = number(message, "yaw_rate")) {
             monitor_.add_link_events(MonitorLink::IMU, t);
-            const double cw = *yaw_rate * std::numbers::pi / 180.0;
-            imu_sum_ += upside_down ? cw : -cw;
-            ++imu_count_;
+            yaw_rates_ccw_radps_.push_back({t, -*yaw_rate * std::numbers::pi / 180.0});
         }
         if (const auto seq = number(message, "espnow_seq")) {
             const auto value = static_cast<uint64_t>(*seq);
@@ -384,7 +418,6 @@ class Replay {
             positions[id] = pose;
             if (robot.value("ours", false)) {
                 tick.our_pose = pose;
-                tick.our_heading_measured = true;
             } else {
                 tick.opponent_present = true;
             }
@@ -400,11 +433,7 @@ class Replay {
         }
         last_positions_ = std::move(positions);
         last_tracks_t_ = t;
-        if (imu_count_ > 0) {
-            tick.imu_yaw_rate_ccw_radps = imu_sum_ / imu_count_;
-            imu_sum_ = 0.0;
-            imu_count_ = 0;
-        }
+        last_tracks_ = tick.tracks;
         tick.policy_linear = fresh(policy_linear_, t);
         tick.sent_linear = fresh(sent_linear_, t);
         tick.guard_scale = fresh(guard_scale_, t);
@@ -427,11 +456,12 @@ class Replay {
     bool saw_switch_ = false;
     bool saw_tracks_ = false;
     bool saw_policy_ = false;
+    bool saw_measured_heading_ = false;
     std::map<std::string, double> sigma_by_track_;
+    std::vector<MonitorTrack> last_tracks_;
     std::map<std::string, Pose2D> last_positions_;
     double last_tracks_t_ = 0.0;
-    double imu_sum_ = 0.0;
-    int imu_count_ = 0;
+    std::deque<Sample> yaw_rates_ccw_radps_;
     std::optional<uint64_t> last_espnow_seq_;
     std::optional<Sample> guard_scale_;
     std::optional<Sample> guard_state_;

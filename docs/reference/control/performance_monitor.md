@@ -201,10 +201,13 @@ earlier. Intervals of different checks can overlap. WARN spans are only in the r
 | CRSF telemetry | non-held `link_statistics`, `battery`, `attitude`, `flight_mode` in `/diagnostics/opentx_transmitter` |
 | transmit | `opentx_transmitter` `send`, or a change of `espnow_seq` in telemetry |
 | ESP-NOW, IMU, guard, command age, sent stick | `/robot/espnow_telemetry` |
+| heading for the yaw-rate check | `/diagnostics/kalman_motion_estimator` `our_heading.measured_yaw_deg`, at the time it was logged (`age_ms` before the message) |
 | ack percent | `/diagnostics/espnow_transmitter` `link` |
 | policy stick | `/diagnostics/rl_policy_nav` `policy.linear` |
 | track sigma | `/diagnostics/kalman_motion_estimator` `opponent_<FRAME>`: `position_sigma_major_axis_m`, or `position_sigma_m` in recordings from builds before 2026-11-15 |
 
+- A recording with no `our_heading` gets a note and no yaw-rate check. The `/status/tracks` yaw can
+  contain the gyro, so it is never used in its place.
 - A link whose source topic is absent is noted and not judged. The relay link is never recorded.
 - Without `/status/system`, the field counts as initialized at the first detection, and transmit,
   ESP-NOW and IMU are not judged. Without an SA state, CRSF is not judged.

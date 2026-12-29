@@ -2,12 +2,14 @@
 #include <gtest/gtest.h>
 #include <unistd.h>
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <map>
 #include <mcap/writer.hpp>
 #include <nlohmann/json.hpp>
+#include <numbers>
 #include <optional>
 #include <set>
 #include <string>
@@ -98,16 +100,82 @@ std::string diagnostics_bytes(const json &sections) {
         auto &out = (*message.mutable_sections())[name];
         out.set_level(msg::DIAGNOSTIC_LEVEL_OK);
         out.set_held(section.at("held"));
+        out.set_age_ms(section.value("age_ms", 0.0));
         for (const auto &[key, value] : section.at("values").items()) {
             auto &scalar = (*out.mutable_values())[key];
             if (value.is_number_float()) {
                 scalar.set_number(value);
+            } else if (value.is_string()) {
+                scalar.set_text(value);
             } else {
                 scalar.set_integer(value);
             }
         }
     }
     return message.SerializeAsString();
+}
+
+json our_heading(double state_yaw, double measured_yaw, double age_ms) {
+    return {{"our_heading",
+             {{"held", false},
+              {"age_ms", age_ms},
+              {"values",
+               {{"frame_id", "OUR_ROBOT_1"},
+                {"state_theta_deg", state_yaw * 180.0 / std::numbers::pi},
+                {"measured_yaw_deg", measured_yaw * 180.0 / std::numbers::pi}}}}}};
+}
+
+enum class HeadingSource { MEASURED, TRACK_ONLY };
+
+struct Spin {
+    bool upside_down = false;
+    double gyro_sign = 1.0;
+    double measured_sign = 1.0;
+    HeadingSource heading = HeadingSource::MEASURED;
+    bool protobuf = false;
+};
+
+McapGrade grade_spin(const std::string &name, const Spin &spin) {
+    constexpr double kPublishDelayS = 0.012;
+    constexpr double kSwingRadps = 3.0;
+    const auto yaw_at = [](double t) { return std::sin(kSwingRadps * t); };
+    const auto path = std::filesystem::temp_directory_path() /
+                      ("mcap_grader_" + std::to_string(getpid()) + "_" + name + ".mcap");
+    RecordingWriter writer(path);
+    for (int i = 0; i <= 10 * 120; ++i) {
+        const double t = i / 120.0;
+        const double ccw_radps = spin.gyro_sign * kSwingRadps * std::cos(kSwingRadps * t);
+        writer.write("/robot/espnow_telemetry", t,
+                     {{"yaw_rate", -ccw_radps * 180.0 / std::numbers::pi},
+                      {"is_upside_down", spin.upside_down}});
+        if (i % 4 == 0) {
+            const double fused_yaw = spin.gyro_sign * yaw_at(t);
+            const json heading =
+                spin.heading == HeadingSource::MEASURED
+                    ? our_heading(fused_yaw, spin.measured_sign * yaw_at(t), kPublishDelayS * 1000)
+                    : json::object();
+            const std::string topic = "/diagnostics/kalman_motion_estimator";
+            if (spin.protobuf) {
+                writer.write_bytes(topic, "protobuf", t + kPublishDelayS,
+                                   diagnostics_bytes(heading));
+            } else {
+                writer.write(topic, t + kPublishDelayS, heading);
+            }
+        }
+        if (i % 6 == 0) {
+            writer.write("/status/tracks", t,
+                         {{"robots",
+                           {{{"id", "our_robot_1"},
+                             {"ours", true},
+                             {"x", 0.0},
+                             {"y", 0.0},
+                             {"yaw", spin.gyro_sign * yaw_at(t)}}}}});
+        }
+    }
+    writer.close();
+    const McapGrade grade = grade_mcap(path, PerformanceMonitorConfiguration{});
+    std::filesystem::remove(path);
+    return grade;
 }
 
 std::filesystem::path write_session(const std::string &name, const Session &session) {
@@ -213,6 +281,13 @@ const PerformanceWarning *find(const McapGrade &grade, PerformanceCheck check) {
         if (warning.check == check) return &warning;
     }
     return nullptr;
+}
+
+bool has_note(const McapGrade &grade, const std::string &text) {
+    for (const std::string &note : grade.notes) {
+        if (note.find(text) != std::string::npos) return true;
+    }
+    return false;
 }
 
 TEST(McapGraderTest, ProtobufStatusGradesTheSameAsJson) {
@@ -359,6 +434,43 @@ TEST(McapGraderTest, RecordingWithOnlyWarningsListsNoRedInterval) {
     const json listed = json::parse(format_red_intervals_json(grade));
     EXPECT_EQ(listed.at("red"), false);
     EXPECT_TRUE(listed.at("red_intervals").empty());
+}
+
+TEST(McapGraderTest, GyroThatAgreesWithTheMeasuredHeadingIsQuiet) {
+    for (const bool protobuf : {false, true}) {
+        const McapGrade grade = grade_spin("agrees", {.protobuf = protobuf});
+        EXPECT_EQ(find(grade, PerformanceCheck::YAW_RATE_DISAGREEMENT), nullptr)
+            << format_grade(grade);
+        EXPECT_FALSE(has_note(grade, "yaw-rate check did not run")) << format_grade(grade);
+    }
+}
+
+TEST(McapGraderTest, InvertedRobotWithAnAgreeingGyroIsQuiet) {
+    const McapGrade grade = grade_spin("inverted", {.upside_down = true});
+    EXPECT_EQ(find(grade, PerformanceCheck::YAW_RATE_DISAGREEMENT), nullptr) << format_grade(grade);
+}
+
+TEST(McapGraderTest, ReversedGyroWarnsUprightAndInverted) {
+    for (const bool upside_down : {false, true}) {
+        const McapGrade grade =
+            grade_spin("reversed", {.upside_down = upside_down, .gyro_sign = -1.0});
+        EXPECT_NE(find(grade, PerformanceCheck::YAW_RATE_DISAGREEMENT), nullptr)
+            << format_grade(grade);
+    }
+}
+
+TEST(McapGraderTest, TrackThatFollowsTheGyroDoesNotHideAMeasuredDisagreement) {
+    const McapGrade grade = grade_spin("contaminated", {.measured_sign = -1.0});
+    const PerformanceWarning *warning = find(grade, PerformanceCheck::YAW_RATE_DISAGREEMENT);
+    ASSERT_NE(warning, nullptr) << format_grade(grade);
+    EXPECT_LT(warning->values.at("correlation"), -0.9);
+}
+
+TEST(McapGraderTest, RecordingWithoutAMeasuredHeadingIsNotedNotJudged) {
+    const McapGrade grade =
+        grade_spin("track_only", {.gyro_sign = -1.0, .heading = HeadingSource::TRACK_ONLY});
+    EXPECT_EQ(find(grade, PerformanceCheck::YAW_RATE_DISAGREEMENT), nullptr) << format_grade(grade);
+    EXPECT_TRUE(has_note(grade, "yaw-rate check did not run")) << format_grade(grade);
 }
 
 TEST(McapGraderTest, ThermalTripInEspNowTelemetryIsRed) {
