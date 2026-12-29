@@ -96,7 +96,7 @@ intended. Reserve that extra information for training rewards and checking the s
 
 For example, in a one-minute bout, 15 wedge seconds plus 8 pin seconds minus 3 hits at
 3 seconds each gives **14 points per minute**. The pin earns extra credit while the wedge
-is engaged. Cap that credit at 10 seconds per pin. Calibrate the hit penalty against baseline
+is engaged. Stop both the pin and wedge credit 10 seconds into a pin. Calibrate the hit penalty against baseline
 driver ratings. Three seconds is the initial estimate.
 
 In one October bout sequence Mk2 spent 14% of autonomous time inside the front arc.

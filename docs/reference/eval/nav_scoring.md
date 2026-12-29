@@ -64,7 +64,7 @@ a contact is either a hit candidate or a back wedge, never both.
 | Event | Rule |
 | --- | --- |
 | `hit_taken` | Contact inside the arc, and the distance from our axle to Mk3's centre fell by `hit.closing_distance_m` within `hit.closing_window_s`. With no track in that window it counts |
-| `back_wedge` | Our wedge box within `contact.gap_m` of the opponent, outside the arc |
+| `back_wedge` | Our wedge box within `contact.gap_m` of the opponent, outside the arc. Credit stops while a pin inside it is past `pin.cap_s` |
 | `pin` | A back wedge held `pin.min_s` with the opponent slow, or moving with us while we drive forward. Credit stops at `pin.cap_s` |
 | `stuck` | Slow within `stuck.wall_gap_m` of a wall for `stuck.min_s`, with no back wedge. Marked `wedge_in_edge_gap` when the wedge was at the wall under command for over half of it |
 | `flip` | Upside down for `flip.min_s` |
@@ -88,7 +88,8 @@ over resampled bouts.
 - Everything else is `ungated`. `arc_contacts_not_closing` counts contacts inside the arc that the
   closing rule kept out of `hits_taken`.
 
-A pin earns its credit on top of the wedge seconds under it, and the wedge seconds have no cap.
+A pin earns its credit on top of the wedge seconds under it. Both stop when that pin reaches
+`pin.cap_s`, so one hold earns at most twice the cap. A wedge that never becomes a pin has no cap.
 
 ## Profiles
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 
 import numpy as np
@@ -243,6 +243,27 @@ class _IntervalScorer:
         events = [self.event(kind, mask, s, cap_s) for s in self.spans(mask, bridge)]
         return [e for e in events if e.active_s >= min_s - _DURATION_TOLERANCE_S]
 
+    def pins(self) -> list[Event]:
+        rule = self.profile.pin
+        return self.lasting(EventKind.PIN, self.state.pinning, rule.min_s, rule.cap_s)
+
+    def back_wedges(self) -> list[Event]:
+        """Wedge events whose credit stops where a pin inside them reaches its cap."""
+        mask = self.state.back_wedge
+        credit_s = self.weight_s * mask
+        for first, last in self.spans(self.state.pinning):
+            window = slice(first, last + 1)
+            pinned_s = self.weight_s[window] * self.state.pinning[window]
+            left_s = self.profile.pin.cap_s - (np.cumsum(pinned_s) - pinned_s)
+            credit_s[window] = np.minimum(credit_s[window], np.maximum(left_s, 0.0))
+        return [
+            replace(
+                self.event(EventKind.BACK_WEDGE, mask, span),
+                credited_s=float(np.sum(credit_s[span[0] : span[1] + 1])),
+            )
+            for span in self.spans(mask)
+        ]
+
     def hits(self) -> tuple[list[Event], int]:
         mask = self.state.contact & self.state.in_arc
         spans = self.spans(mask)
@@ -284,8 +305,8 @@ class _IntervalScorer:
         hits, not_closing = self.hits()
         return [
             *hits,
-            *self.lasting(EventKind.BACK_WEDGE, state.back_wedge, 0.0),
-            *self.lasting(EventKind.PIN, state.pinning, profile.pin.min_s, profile.pin.cap_s),
+            *self.back_wedges(),
+            *self.pins(),
             *self.stuck(),
             *self.lasting(EventKind.FLIP, state.upside_down, profile.flip.min_s, bridge=False),
             *self.lasting(EventKind.HAZARD_ENTRY, state.in_hole, 0.0),

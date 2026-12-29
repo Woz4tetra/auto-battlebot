@@ -18,8 +18,8 @@ The tracked front is the weapon end. I drew the tracked heading on 35 frames of 
   hull runs from -0.092 to +0.126 m and has no other slot.
 
 I am sure of the slot end. The disk itself is not visible in the slot in any frame I looked at, so
-the step from slot to weapon rests on the CAD. If the disk was off that day, `hit_taken` here means
-contact with the weapon end, not a strike.
+the step from slot to weapon rests on the CAD. Ben confirmed that Mk3 ran without the disk on
+2026-10-25, so `hit_taken` in that day's recordings means contact with the weapon end, not a strike.
 
 ![Mk3 with its tracked heading, seconds into the recording](assets/2026-12-29_mk3_front_keypoint.jpg)
 

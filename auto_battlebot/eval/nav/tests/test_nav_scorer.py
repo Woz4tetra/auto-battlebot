@@ -55,13 +55,26 @@ def ratio(result: BoutScore, name: str) -> float:
     return metric.numerator / metric.denominator
 
 
-def test_pin_credit_stops_at_ten_seconds_while_the_wedge_credit_runs_on() -> None:
+def test_a_long_pin_stops_earning_pin_and_wedge_credit_at_ten_seconds() -> None:
     result = score(bout(held(FAR, 1), held(BEHIND, 14), held(FAR, 1)))
     (pin,) = result.of(EventKind.PIN)
     assert pin.active_s == pytest.approx(14, abs=0.3)
     assert pin.credited_s == 10.0
     assert result.total("pin").numerator == 10.0
-    assert result.total("back_wedge").numerator == pytest.approx(14)
+    (wedge,) = result.of(EventKind.BACK_WEDGE)
+    assert wedge.active_s == pytest.approx(14)
+    assert result.total("back_wedge").numerator == pytest.approx(10, abs=0.3)
+    longer = score(bout(held(FAR, 1), held(BEHIND, 60), held(FAR, 1)))
+    assert longer.total("net_exchange").numerator == pytest.approx(
+        result.total("net_exchange").numerator
+    )
+
+
+def test_a_wedge_that_never_becomes_a_pin_has_no_cap() -> None:
+    theirs = moved((0.0, 0.0, 0.0), (-7.0, 0.0, 0.0), 14)
+    dragged = score(bout(theirs + BEHIND, opponent_pose=theirs, arena_half_m=(20.0, 20.0)))
+    assert not dragged.of(EventKind.PIN)
+    assert dragged.total("back_wedge").numerator == pytest.approx(14)
 
 
 def test_each_pin_gets_its_own_cap_once_contact_breaks_past_the_merge_gap() -> None:
