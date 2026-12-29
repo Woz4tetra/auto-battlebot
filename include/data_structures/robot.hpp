@@ -27,6 +27,7 @@ struct PoseUncertainty {
 struct LastMeasurement {
     double age_s = 0.0;
     bool missed_newest_frame = false;
+    std::optional<double> yaw = std::nullopt;
 };
 
 struct RobotDescription {

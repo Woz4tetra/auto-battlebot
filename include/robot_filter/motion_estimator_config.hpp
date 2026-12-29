@@ -48,6 +48,11 @@ struct KalmanMotionEstimatorConfiguration : public MotionEstimatorConfiguration 
     double speed_sigma_floor_mps = 0.25;
     double speed_gate_nis = 400.0;
 
+    double gyro_delay_s = 0.028;
+    double gyro_max_age_s = 0.1;
+    double gyro_yaw_rate_sigma = 0.1;
+    double gyro_yaw_accel_psd = 100.0;
+
     std::optional<JigPlantParams> plant;
     JigPlantNoiseParams plant_noise;
 
@@ -77,6 +82,10 @@ struct KalmanMotionEstimatorConfiguration : public MotionEstimatorConfiguration 
         PARSE_FIELD_DOUBLE(speed_position_sigma_m)
         PARSE_FIELD_DOUBLE(speed_sigma_floor_mps)
         PARSE_FIELD_DOUBLE(speed_gate_nis)
+        PARSE_FIELD_DOUBLE(gyro_delay_s)
+        PARSE_FIELD_DOUBLE(gyro_max_age_s)
+        PARSE_FIELD_DOUBLE(gyro_yaw_rate_sigma)
+        PARSE_FIELD_DOUBLE(gyro_yaw_accel_psd)
         parser.validate_no_extra_fields();
     }
 

@@ -2,6 +2,7 @@
 
 #include <Eigen/Dense>
 #include <array>
+#include <deque>
 #include <limits>
 #include <map>
 #include <memory>
@@ -42,9 +43,18 @@ class KalmanMotionEstimator : public MotionEstimatorInterface {
     };
     std::optional<OpponentFilterState> opponent_filter_state(FrameId frame_id) const;
 
+    struct OurFilterState {
+        PlantState state;
+        ekf::Mat<5, 5> covariance;
+        double stamp = 0.0;
+        int yaw_rates_fused = 0;
+    };
+    std::optional<OurFilterState> our_filter_state(FrameId frame_id) const;
+
    private:
     static constexpr size_t kSnapshotCapacity = 64;
     static constexpr double kMaxIntegrationStepS = 1.0;
+    static constexpr size_t kYawRateCapacity = 128;
 
     static constexpr int kOpponentStates = 6;
     using OpponentVec = ekf::Vec<kOpponentStates>;
@@ -71,6 +81,11 @@ class KalmanMotionEstimator : public MotionEstimatorInterface {
         size_t snapshot_count = 0;
     };
 
+    struct StampedYawRate {
+        double stamp = 0.0;
+        double ccw_radps = 0.0;
+    };
+
     struct OurEkfTrack {
         PlantState state;
         ekf::Mat<5, 5> covariance = ekf::Mat<5, 5>::Zero();
@@ -83,6 +98,9 @@ class KalmanMotionEstimator : public MotionEstimatorInterface {
         double speed_ref_yaw = 0.0;
         double speed_ref_stamp = 0.0;
         bool has_speed_ref = false;
+        int consecutive_heading_flips = 0;
+        double last_yaw_rate_stamp = -std::numeric_limits<double>::infinity();
+        int yaw_rates_fused = 0;
     };
 
     struct OpponentEstimate {
@@ -94,6 +112,13 @@ class KalmanMotionEstimator : public MotionEstimatorInterface {
     OpponentEstimate predict_opponent(const OpponentTrack &track, double target_stamp) const;
     void advance_opponent(OpponentTrack &track, double target_stamp);
     void advance_our_ekf(OurEkfTrack &track, double target_stamp);
+    void propagate_our_ekf(OurEkfTrack &track, double target_stamp);
+    void integrate_our_ekf(OurEkfTrack &track, double target_stamp, JigPlantModel &model);
+    void fuse_yaw_rate(OurEkfTrack &track, const StampedYawRate &reading) const;
+    double yaw_rate_held_until(const OurEkfTrack &track) const;
+    void reinit_our_heading(OurEkfTrack &track, double yaw) const;
+    PlantState coast_our_ekf(const OurEkfTrack &track, double target_stamp);
+    PlantState coast_on_commands(const OurEkfTrack &track, double target_stamp) const;
     void init_our_ekf(OurEkfTrack &track, const RobotDescription &measurement, double stamp,
                       double position_variance);
     RobotDescription render_our_ekf(const OurEkfTrack &track, const PlantState &state,
@@ -108,7 +133,8 @@ class KalmanMotionEstimator : public MotionEstimatorInterface {
     RobotDescription render_opponent(const OpponentTrack &track, const OpponentEstimate &estimate,
                                      const FieldDescription &field, bool moving) const;
     bool is_moving(double render_stamp, double last_measured_stamp) const;
-    LastMeasurement last_measurement(double now, double last_measured_stamp) const;
+    LastMeasurement last_measurement(double now, double last_measured_stamp,
+                                     const RobotDescription &measured) const;
     int expire_tracks(FrameIdAssigner &frame_id_assigner);
 
     KalmanMotionEstimatorConfiguration config_;
@@ -118,9 +144,11 @@ class KalmanMotionEstimator : public MotionEstimatorInterface {
     std::map<FrameId, OurEkfTrack> our_ekf_tracks_;
 
     std::unique_ptr<JigPlantModel> plant_model_;
+    std::unique_ptr<JigPlantModel> gyro_held_model_;
 
     CommandFeedback command_feedback_;
     CommandRingBuffer command_history_;
+    std::deque<StampedYawRate> yaw_rate_history_;
     FieldDescription last_field_;
     bool has_field_ = false;
     double last_field_margin_ = 0.0;

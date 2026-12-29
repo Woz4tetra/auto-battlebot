@@ -66,19 +66,31 @@ JigPlantParams required_plant(const KalmanMotionEstimatorConfiguration &config) 
     }
     return *config.plant;
 }
+
+std::unique_ptr<JigPlantModel> make_gyro_held_model(
+    const KalmanMotionEstimatorConfiguration &config) {
+    JigPlantParams plant = required_plant(config);
+    plant.tau_ang_a = plant.tau_ang_d = std::numeric_limits<double>::infinity();
+    JigPlantNoiseParams noise = config.plant_noise;
+    noise.q_heading = config.gyro_yaw_accel_psd;
+    return std::make_unique<JigPlantModel>(plant, noise);
+}
 }  // namespace
 
 KalmanMotionEstimator::KalmanMotionEstimator(const KalmanMotionEstimatorConfiguration &config)
     : config_(config),
       diagnostics_logger_(DiagnosticsLogger::get_logger("kalman_motion_estimator")),
-      plant_model_(std::make_unique<JigPlantModel>(required_plant(config), config_.plant_noise)) {}
+      plant_model_(std::make_unique<JigPlantModel>(required_plant(config), config_.plant_noise)),
+      gyro_held_model_(make_gyro_held_model(config)) {}
 
 void KalmanMotionEstimator::reset() {
     opponent_tracks_.clear();
     our_ekf_tracks_.clear();
     command_feedback_ = CommandFeedback{};
     command_history_.clear();
+    yaw_rate_history_.clear();
     plant_model_->reset();
+    gyro_held_model_->reset();
     last_field_ = FieldDescription{};
     has_field_ = false;
     last_field_margin_ = 0.0;
@@ -95,11 +107,25 @@ KalmanMotionEstimator::opponent_filter_state(FrameId frame_id) const {
                                it->second.heading_initialized};
 }
 
+std::optional<KalmanMotionEstimator::OurFilterState> KalmanMotionEstimator::our_filter_state(
+    FrameId frame_id) const {
+    const auto it = our_ekf_tracks_.find(frame_id);
+    if (it == our_ekf_tracks_.end()) return std::nullopt;
+    return OurFilterState{it->second.state, it->second.covariance, it->second.stamp,
+                          it->second.yaw_rates_fused};
+}
+
 void KalmanMotionEstimator::predict(double now, const CommandFeedback &command_feedback) {
     command_feedback_ = command_feedback;
     const auto cmd_it = command_feedback.stick_commands.find(FrameId::OUR_ROBOT_1);
     if (cmd_it != command_feedback.stick_commands.end()) {
         command_history_.push(TimedCommand{now, cmd_it->second});
+    }
+    for (const YawRateSample &sample : command_feedback.yaw_rate_samples) {
+        const double stamp = now - sample.age_s - config_.gyro_delay_s;
+        if (!yaw_rate_history_.empty() && stamp <= yaw_rate_history_.back().stamp) continue;
+        yaw_rate_history_.push_back({stamp, sample.ccw_radps});
+        if (yaw_rate_history_.size() > kYawRateCapacity) yaw_rate_history_.pop_front();
     }
 }
 
@@ -195,7 +221,86 @@ void KalmanMotionEstimator::advance_opponent(OpponentTrack &track, double target
     push_snapshot(track);
 }
 
+double KalmanMotionEstimator::yaw_rate_held_until(const OurEkfTrack &track) const {
+    return track.last_yaw_rate_stamp + config_.gyro_max_age_s;
+}
+
 void KalmanMotionEstimator::advance_our_ekf(OurEkfTrack &track, double target_stamp) {
+    const double after = std::max(track.last_yaw_rate_stamp, track.stamp - config_.gyro_max_age_s);
+    for (const StampedYawRate &reading : yaw_rate_history_) {
+        if (reading.stamp <= after) continue;
+        if (reading.stamp > target_stamp) break;
+        propagate_our_ekf(track, reading.stamp);
+        fuse_yaw_rate(track, reading);
+    }
+    propagate_our_ekf(track, target_stamp);
+}
+
+void KalmanMotionEstimator::propagate_our_ekf(OurEkfTrack &track, double target_stamp) {
+    const double held_until = yaw_rate_held_until(track);
+    if (track.stamp < held_until) {
+        integrate_our_ekf(track, std::min(target_stamp, held_until), *gyro_held_model_);
+    }
+    integrate_our_ekf(track, target_stamp, *plant_model_);
+}
+
+void KalmanMotionEstimator::fuse_yaw_rate(OurEkfTrack &track, const StampedYawRate &reading) const {
+    constexpr int kYawRate = 4;
+    if (yaw_rate_held_until(track) <= track.stamp) {
+        track.covariance.row(kYawRate).setZero();
+        track.covariance.col(kYawRate).setZero();
+        track.covariance(kYawRate, kYawRate) = config_.plant->k_ang * config_.plant->k_ang;
+    }
+    const double lateness = std::max(0.0, track.stamp - reading.stamp);
+    ekf::Vec<5> state_vec;
+    state_vec << track.state.x, track.state.y, track.state.theta, track.state.v, track.state.w;
+    ekf::Mat<1, 5> observation = ekf::Mat<1, 5>::Zero();
+    observation(0, kYawRate) = 1.0;
+    const ekf::Mat<1, 1> noise(config_.gyro_yaw_rate_sigma * config_.gyro_yaw_rate_sigma +
+                               config_.gyro_yaw_accel_psd * lateness);
+    const ekf::Vec<1> measured(reading.ccw_radps);
+    const ekf::Vec<1> predicted(track.state.w);
+    ekf::ekf_update<5, 1>(state_vec, track.covariance, measured, predicted, observation, noise, 0.0,
+                          {false}, {false, false, true, false, false}, config_.covariance_floor);
+    track.state = PlantState{state_vec(0), state_vec(1), state_vec(2), state_vec(3), state_vec(4)};
+    track.last_yaw_rate_stamp = reading.stamp;
+    ++track.yaw_rates_fused;
+}
+
+void KalmanMotionEstimator::reinit_our_heading(OurEkfTrack &track, double yaw) const {
+    constexpr int kHeading = 2;
+    track.state.theta = ekf::wrap_angle(yaw);
+    track.covariance.row(kHeading).setZero();
+    track.covariance.col(kHeading).setZero();
+    track.covariance(kHeading, kHeading) =
+        config_.keypoint_heading_sigma_rad * config_.keypoint_heading_sigma_rad;
+    track.consecutive_heading_flips = 0;
+}
+
+PlantState KalmanMotionEstimator::coast_our_ekf(const OurEkfTrack &track, double target_stamp) {
+    if (yaw_rate_history_.empty()) return coast_on_commands(track, target_stamp);
+    OurEkfTrack ahead = track;
+    advance_our_ekf(ahead, target_stamp);
+    return ahead.state;
+}
+
+PlantState KalmanMotionEstimator::coast_on_commands(const OurEkfTrack &track,
+                                                    double target_stamp) const {
+    PlantState state = track.state;
+    const double dt = target_stamp - track.stamp;
+    const double age = track.stamp - track.last_measured_stamp;
+    const double allowed = std::max(0.0, config_.max_coast_s - age);
+    const double move = dt > kMaxIntegrationStepS ? 0.0 : std::min(dt, allowed);
+    if (move <= 0.0) return state;
+    std::vector<TimedCommand> commands;
+    command_history_.gather(track.stamp - config_.plant->delay_s, track.stamp + move, commands);
+    state = plant_model_->propagate_unwrapped(state, commands, track.stamp, track.stamp + move);
+    state.theta = ekf::wrap_angle(state.theta);
+    return state;
+}
+
+void KalmanMotionEstimator::integrate_our_ekf(OurEkfTrack &track, double target_stamp,
+                                              JigPlantModel &model) {
     const double dt_total = target_stamp - track.stamp;
     if (dt_total <= 0.0) return;
     const double dt = std::min(dt_total, kMaxIntegrationStepS);
@@ -209,11 +314,11 @@ void KalmanMotionEstimator::advance_our_ekf(OurEkfTrack &track, double target_st
 
     ekf::Mat<5, 5> jacobian = ekf::Mat<5, 5>::Identity();
     if (move > 0.0) {
-        track.state = plant_model_->propagate(track.state, commands, track.stamp,
-                                              track.stamp + move, jacobian);
+        track.state =
+            model.propagate(track.state, commands, track.stamp, track.stamp + move, jacobian);
     }
     ekf::propagate_covariance<5>(track.covariance, jacobian,
-                                 plant_model_->process_noise(track.state, commands, dt));
+                                 model.process_noise(track.state, commands, dt));
     track.stamp = target_stamp;
 }
 
@@ -230,6 +335,8 @@ void KalmanMotionEstimator::init_our_ekf(OurEkfTrack &track, const RobotDescript
     track.stamp = stamp;
     track.last_measured_stamp = stamp;
     track.consecutive_rejects = 0;
+    track.consecutive_heading_flips = 0;
+    track.last_yaw_rate_stamp = -std::numeric_limits<double>::infinity();
     track.output_template = measurement;
     track.speed_ref_x = pose.x;
     track.speed_ref_y = pose.y;
@@ -357,6 +464,7 @@ std::vector<RobotDescription> KalmanMotionEstimator::update(
     int num_reinit = 0;
     int num_rewind_missed = 0;
     int num_heading_flips = 0;
+    int num_heading_reinit = 0;
     int num_opponent_heading_flips = 0;
     int num_opponent_heading_reinit = 0;
 
@@ -379,9 +487,15 @@ std::vector<RobotDescription> KalmanMotionEstimator::update(
             state_vec << track.state.x, track.state.y, track.state.theta, track.state.v,
                 track.state.w;
 
-            const bool has_heading =
+            const bool yaw_rate_held = track.stamp < yaw_rate_held_until(track);
+            bool has_heading =
                 std::abs(ekf::wrap_angle(measured_pose.yaw - track.state.theta)) <= M_PI / 2.0;
-            if (!has_heading) ++num_heading_flips;
+            if (has_heading) {
+                track.consecutive_heading_flips = 0;
+            } else {
+                ++num_heading_flips;
+                ++track.consecutive_heading_flips;
+            }
 
             diagnostics_logger_->debug(
                 "our_heading",
@@ -395,7 +509,17 @@ std::vector<RobotDescription> KalmanMotionEstimator::update(
                   ekf::wrap_angle(measured_pose.yaw - track.state.theta) * 180.0 / M_PI},
                  {"cov_theta_deg", std::sqrt(std::max(0.0, track.covariance(2, 2))) * 180.0 / M_PI},
                  {"cov_w_dps", std::sqrt(std::max(0.0, track.covariance(4, 4))) * 180.0 / M_PI},
+                 {"yaw_rate_held", yaw_rate_held ? 1 : 0},
+                 {"yaw_rates_fused", track.yaw_rates_fused},
                  {"stamp_age_s", timestamp - track.last_measured_stamp}});
+
+            if (yaw_rate_held &&
+                track.consecutive_heading_flips >= config_.heading_flip_reinit_count) {
+                reinit_our_heading(track, measured_pose.yaw);
+                state_vec(2) = track.state.theta;
+                has_heading = true;
+                ++num_heading_reinit;
+            }
 
             double speed_measurement = 0.0;
             double speed_variance = 0.0;
@@ -599,13 +723,15 @@ std::vector<RobotDescription> KalmanMotionEstimator::update(
     for (const auto &[frame_id, track] : our_ekf_tracks_) {
         outputs.push_back(
             render_our_ekf(track, track.state, is_moving(track.stamp, track.last_measured_stamp)));
-        outputs.back().last_measurement = last_measurement(timestamp, track.last_measured_stamp);
+        outputs.back().last_measurement =
+            last_measurement(timestamp, track.last_measured_stamp, track.output_template);
     }
     for (const auto &[frame_id, track] : opponent_tracks_) {
         const OpponentEstimate current{track.state, track.covariance, track.state_stamp};
         outputs.push_back(render_opponent(track, current, field,
                                           is_moving(track.state_stamp, track.last_measured_stamp)));
-        outputs.back().last_measurement = last_measurement(timestamp, track.last_measured_stamp);
+        outputs.back().last_measurement =
+            last_measurement(timestamp, track.last_measured_stamp, track.output_template);
         const PoseUncertainty &uncertainty = outputs.back().uncertainty;
         DiagnosticsData fields{
             {"position_sigma_major_axis_m", uncertainty.position_sigma_major_axis_m.value_or(0.0)},
@@ -626,6 +752,7 @@ std::vector<RobotDescription> KalmanMotionEstimator::update(
                                 {"num_expired", num_expired},
                                 {"num_rewind_missed", num_rewind_missed},
                                 {"num_heading_flips", num_heading_flips},
+                                {"num_heading_reinit", num_heading_reinit},
                                 {"num_opponent_heading_flips", num_opponent_heading_flips},
                                 {"num_opponent_heading_reinit", num_opponent_heading_reinit},
                                 {"min_coast_span_s", min_coast_span_s_}});
@@ -636,9 +763,10 @@ bool KalmanMotionEstimator::is_moving(double render_stamp, double last_measured_
     return render_stamp - last_measured_stamp < config_.max_coast_s;
 }
 
-LastMeasurement KalmanMotionEstimator::last_measurement(double now,
-                                                        double last_measured_stamp) const {
-    return {std::max(0.0, now - last_measured_stamp), last_measured_stamp < newest_frame_stamp_};
+LastMeasurement KalmanMotionEstimator::last_measurement(double now, double last_measured_stamp,
+                                                        const RobotDescription &measured) const {
+    return {std::max(0.0, now - last_measured_stamp), last_measured_stamp < newest_frame_stamp_,
+            pose_to_pose2d(measured.pose).yaw};
 }
 
 int KalmanMotionEstimator::expire_tracks(FrameIdAssigner &frame_id_assigner) {
@@ -671,23 +799,12 @@ std::optional<std::vector<RobotDescription>> KalmanMotionEstimator::coast(double
     double worst_span = std::numeric_limits<double>::infinity();
 
     for (const auto &[frame_id, track] : our_ekf_tracks_) {
-        PlantState state = track.state;
-        const double dt = target - track.stamp;
-        worst_span = std::min(worst_span, dt);
-        const double age = track.stamp - track.last_measured_stamp;
-        const double allowed = std::max(0.0, config_.max_coast_s - age);
-        const double move = dt > kMaxIntegrationStepS ? 0.0 : std::min(dt, allowed);
-        if (move > 0.0) {
-            std::vector<TimedCommand> commands;
-            command_history_.gather(track.stamp - config_.plant->delay_s, track.stamp + move,
-                                    commands);
-            state =
-                plant_model_->propagate_unwrapped(state, commands, track.stamp, track.stamp + move);
-            state.theta = ekf::wrap_angle(state.theta);
-        }
+        worst_span = std::min(worst_span, target - track.stamp);
+        const PlantState state = coast_our_ekf(track, target);
         outputs.push_back(
             render_our_ekf(track, state, is_moving(target, track.last_measured_stamp)));
-        outputs.back().last_measurement = last_measurement(now, track.last_measured_stamp);
+        outputs.back().last_measurement =
+            last_measurement(now, track.last_measured_stamp, track.output_template);
     }
 
     for (const auto &[frame_id, track] : opponent_tracks_) {
@@ -695,7 +812,8 @@ std::optional<std::vector<RobotDescription>> KalmanMotionEstimator::coast(double
         const OpponentEstimate predicted = predict_opponent(track, target);
         outputs.push_back(render_opponent(track, predicted, last_field_,
                                           is_moving(predicted.stamp, track.last_measured_stamp)));
-        outputs.back().last_measurement = last_measurement(now, track.last_measured_stamp);
+        outputs.back().last_measurement =
+            last_measurement(now, track.last_measured_stamp, track.output_template);
     }
 
     if (std::isfinite(worst_span)) {

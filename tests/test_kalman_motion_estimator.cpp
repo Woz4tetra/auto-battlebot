@@ -12,6 +12,7 @@
 #include "plant/mrs_buff_mk3_params.hpp"
 #include "robot_filter/kalman_motion_estimator.hpp"
 #include "robot_filter/opponent_filter_golden_data.hpp"
+#include "robot_filter/our_robot_filter_golden_data.hpp"
 #include "transform_utils.hpp"
 
 namespace auto_battlebot {
@@ -793,6 +794,191 @@ TEST(KalmanMotionEstimatorTest, OpponentArmMatchesPythonMirrorGoldenFixture) {
     }
     EXPECT_EQ(record, golden::kNumRecorded);
     EXPECT_EQ(state_record, golden::kNumStateRecords);
+}
+
+class OurRobotFilterGoldenTest : public ::testing::TestWithParam<int> {};
+
+TEST_P(OurRobotFilterGoldenTest, MatchesPythonMirror) {
+    namespace golden = our_robot_filter_golden;
+    const auto near = [](double actual, double expected, const std::string &what) {
+        EXPECT_NEAR(actual, expected, 1e-6 * std::max(1.0, std::abs(expected))) << what;
+    };
+    KalmanMotionEstimatorConfiguration config;
+    config.plant = golden::kPlants[GetParam()];
+    config.plant_noise.q_along = golden::kQAlong;
+    config.max_coast_s = golden::kMaxCoastS;
+    KalmanMotionEstimator estimator{config};
+    FrameIdAssigner assigner(10.0, 5);
+    FieldDescription field = make_field();
+    field.size.size.x = field.size.size.y = golden::kFieldSize;
+    MotionEstimatorContext context;
+    context.field_bounds_margin_meters = golden::kMargin;
+
+    int sample = 0;
+    const double *render =
+        &golden::kRender[golden::kFirstRender[GetParam()] * golden::kRenderWidth];
+    const double *state = &golden::kState[golden::kFirstState[GetParam()] * golden::kStateWidth];
+    for (int i = 0; i < golden::kNumEvents; ++i) {
+        const double time = golden::kEventTime[i];
+        const bool tick = golden::kEventKind[i] == golden::kKindTick;
+        std::vector<RobotDescription> outputs;
+        if (tick) {
+            CommandFeedback feedback;
+            feedback.stick_commands[FrameId::OUR_ROBOT_1] =
+                StickCommand{golden::kForward[i], 0.0, golden::kYawCommand[i]};
+            for (int k = 0; k < golden::kSampleCount[i]; ++k, ++sample) {
+                feedback.yaw_rate_samples.push_back(
+                    {golden::kSampleAge[sample], golden::kSampleRate[sample]});
+            }
+            estimator.predict(time, feedback);
+            outputs = *estimator.coast(time);
+        } else {
+            std::vector<RobotDescription> measurements;
+            if (golden::kEventKind[i] == golden::kKindMeasured) {
+                PlantState pose;
+                pose.x = golden::kMeasX[i];
+                pose.y = golden::kMeasY[i];
+                pose.theta = golden::kMeasYaw[i];
+                measurements.push_back(make_our_pose_measurement(pose));
+            }
+            outputs = estimator.update(measurements, time, assigner, field, context);
+        }
+        if (!golden::kRecorded[GetParam() * golden::kNumEvents + i]) continue;
+
+        const std::string at = "event " + std::to_string(i) + " ";
+        ASSERT_EQ(outputs.size(), 1u) << at;
+        near(outputs[0].pose.position.x, render[0], at + "x");
+        near(outputs[0].pose.position.y, render[1], at + "y");
+        near(angle_error(yaw_of(outputs[0]), render[2]), 0.0, at + "yaw");
+        near(outputs[0].velocity.vx_mps, render[3], at + "vx");
+        near(outputs[0].velocity.vy_mps, render[4], at + "vy");
+        near(outputs[0].velocity.omega_radps, render[5], at + "omega");
+        near(*outputs[0].uncertainty.position_sigma_major_axis_m, render[6], at + "sigma");
+        render += golden::kRenderWidth;
+        if (tick) continue;
+
+        const auto filter = estimator.our_filter_state(FrameId::OUR_ROBOT_1);
+        ASSERT_TRUE(filter.has_value()) << at;
+        near(filter->state.x, state[0], at + "state x");
+        near(filter->state.y, state[1], at + "state y");
+        near(angle_error(filter->state.theta, state[2]), 0.0, at + "state theta");
+        near(filter->state.v, state[3], at + "state v");
+        near(filter->state.w, state[4], at + "state w");
+        int column = 5;
+        for (int r = 0; r < 5; ++r) {
+            for (int c = r; c < 5; ++c) {
+                near(filter->covariance(r, c), state[column++],
+                     at + "P(" + std::to_string(r) + "," + std::to_string(c) + ")");
+            }
+        }
+        EXPECT_NEAR(filter->stamp, state[column], 1e-9) << at << "stamp";
+        state += golden::kStateWidth;
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(Plants, OurRobotFilterGoldenTest,
+                         ::testing::Range(0, our_robot_filter_golden::kNumCases));
+
+KalmanMotionEstimatorConfiguration mk2_config() {
+    KalmanMotionEstimatorConfiguration config;
+    config.plant = our_robot_filter_golden::kPlants[0];
+    config.gyro_delay_s = 0.0;
+    return config;
+}
+
+class GyroFusionTest : public ::testing::Test {
+   protected:
+    static constexpr double kTick = 0.01;
+
+    void measure(double t, double yaw) {
+        PlantState truth;
+        truth.theta = yaw;
+        last_update_ = estimator_.update({make_our_pose_measurement(truth)}, t, assigner_, field_,
+                                         MotionEstimatorContext{});
+    }
+
+    void tick(double t, double yaw_command, std::vector<YawRateSample> samples = {}) {
+        CommandFeedback feedback;
+        feedback.stick_commands[FrameId::OUR_ROBOT_1] = StickCommand{0.0, 0.0, yaw_command};
+        feedback.yaw_rate_samples = std::move(samples);
+        estimator_.predict(t, feedback);
+    }
+
+    double yaw_rate_at(double t) { return estimator_.coast(t)->at(0).velocity.omega_radps; }
+
+    double spin(double yaw_command, double gyro_radps, int ticks) {
+        double t = kStartTime;
+        for (int i = 0; i < ticks; ++i, t += kTick) {
+            measure(t, gyro_radps * kTick * i);
+            tick(t, yaw_command, {{0.0, gyro_radps}});
+        }
+        return t;
+    }
+
+    KalmanMotionEstimator estimator_{mk2_config()};
+    FrameIdAssigner assigner_{10.0, 5};
+    FieldDescription field_ = make_field();
+    std::vector<RobotDescription> last_update_;
+};
+
+TEST_F(GyroFusionTest, GyroReplacesTheCommandedYawRate) {
+    const double t = spin(0.5, 3.0, 50);
+    EXPECT_NEAR(yaw_rate_at(t), 3.0, 0.05);
+}
+
+TEST_F(GyroFusionTest, StaleGyroFallsBackToTheCommandedYawRate) {
+    double t = spin(0.1, 3.0, 50);
+    const double commanded = 0.1 * mk2_config().plant->k_ang;
+    const double last_sample = t - kTick;
+    for (; t < last_sample + mk2_config().gyro_max_age_s - 0.5 * kTick; t += kTick) {
+        tick(t, 0.1);
+        EXPECT_NEAR(yaw_rate_at(t), 3.0, 0.05);
+    }
+    t += kTick;
+    tick(t, 0.1);
+    EXPECT_NEAR(yaw_rate_at(t), commanded, 1e-9);
+}
+
+TEST_F(GyroFusionTest, EachSampleIsAppliedOnceAcrossRepeatedCycles) {
+    double t = kStartTime;
+    for (int i = 0; i < 20; ++i, t += kTick) {
+        measure(t, 2.0 * kTick * i);
+        tick(t, 0.0, {{0.0, 2.0}});
+        yaw_rate_at(t);
+        yaw_rate_at(t);
+    }
+    const auto state = estimator_.our_filter_state(FrameId::OUR_ROBOT_1);
+    ASSERT_TRUE(state.has_value());
+    EXPECT_EQ(state->yaw_rates_fused, 19) << "the last sample arrived after the last update";
+}
+
+TEST_F(GyroFusionTest, SampleNoNewerThanTheLastIsDropped) {
+    const double t = spin(0.0, 3.0, 50);
+    tick(t, 0.0, {{kTick, -40.0}, {5.0 * kTick, -40.0}});
+    EXPECT_NEAR(yaw_rate_at(t), 3.0, 0.05);
+}
+
+TEST_F(GyroFusionTest, HeadingStartedBackwardsRecoversAfterTheFlipCount) {
+    measure(kStartTime, M_PI);
+    for (int i = 1; i <= mk2_config().heading_flip_reinit_count; ++i) {
+        const double t = kStartTime + i * kTick;
+        tick(t, 0.0, {{0.0, 0.0}});
+        measure(t, 0.0);
+        const bool recovered = i == mk2_config().heading_flip_reinit_count;
+        EXPECT_NEAR(std::abs(angle_error(yaw_of(last_update_[0]), 0.0)), recovered ? 0.0 : M_PI,
+                    0.05)
+            << "flip " << i;
+    }
+}
+
+TEST_F(GyroFusionTest, ReportsTheMeasuredYawBesideTheFusedOne) {
+    const double t = spin(0.0, 3.0, 50);
+    const double measured_yaw = angle_error(yaw_of(last_update_[0]) + 0.3, 0.0);
+    measure(t, measured_yaw);
+    ASSERT_TRUE(last_update_[0].last_measurement.has_value());
+    ASSERT_TRUE(last_update_[0].last_measurement->yaw.has_value());
+    EXPECT_NEAR(*last_update_[0].last_measurement->yaw, measured_yaw, 1e-9);
+    EXPECT_GT(std::abs(angle_error(yaw_of(last_update_[0]), measured_yaw)), 0.01);
 }
 
 TEST(KalmanMotionEstimatorTest, ResetClearsTracks) {
