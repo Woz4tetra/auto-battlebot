@@ -9,6 +9,7 @@
 #include <mcap/writer.hpp>
 #include <nlohmann/json.hpp>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -56,8 +57,9 @@ class RecordingWriter {
 
     void close() { writer_.close(); }
 
-   private:
     static constexpr uint64_t kStartNs = 1'790'000'000'000'000'000ULL;
+
+   private:
     mcap::McapWriter writer_;
     std::map<std::string, mcap::ChannelId> channels_;
     uint32_t sequence_ = 0;
@@ -308,6 +310,55 @@ TEST(McapGraderTest, PhantomFiresOnTheSigmaKeyRecordedBeforeNovember15) {
     ASSERT_NE(phantom, nullptr) << format_grade(grade);
     EXPECT_NE(phantom->message.find("neutral_robot_1"), std::string::npos);
     EXPECT_DOUBLE_EQ(phantom->values.at("sigma_m"), 122.0);
+}
+
+TEST(McapGraderTest, RedIntervalsAreListedAsJsonInStartOrder) {
+    Session session;
+    session.transmitter = "EspNowTransmitter";
+    session.guard_state = kGuardStateTripped;
+    session.outside_every = 3;
+    session.frame_gaps = {{5.0, 6.0}, {12.0, 13.0}};
+    const auto path = write_session("red_intervals", session);
+    const McapGrade grade = grade_mcap(path, PerformanceMonitorConfiguration{});
+    std::filesystem::remove(path);
+    const json listed = json::parse(format_red_intervals_json(grade));
+
+    EXPECT_EQ(listed.at("path"), path.string());
+    EXPECT_EQ(listed.at("red"), true);
+    EXPECT_EQ(listed.at("log_start_ns"), RecordingWriter::kStartNs);
+    EXPECT_NEAR(listed.at("duration_s"), 20.0, 0.01);
+    ASSERT_NE(find(grade, PerformanceCheck::CALIBRATION), nullptr) << "a WARN to leave out";
+    std::vector<std::pair<double, double>> camera_spans;
+    double previous_start_s = 0.0;
+    std::set<std::string> checks;
+    for (const json &interval : listed.at("red_intervals")) {
+        EXPECT_GE(interval.at("start_s"), previous_start_s);
+        previous_start_s = interval.at("start_s");
+        EXPECT_FALSE(interval.at("reason").get<std::string>().empty());
+        checks.insert(interval.at("check"));
+        if (interval.at("check") == "camera_frames_link") {
+            camera_spans.emplace_back(interval.at("start_s"), interval.at("end_s"));
+        }
+    }
+    EXPECT_EQ(checks,
+              (std::set<std::string>{"camera_frames_link", "perception_link", "thermal_trip"}));
+    ASSERT_EQ(camera_spans.size(), 2u);
+    EXPECT_NEAR(camera_spans[0].first, 5.5, 0.15);
+    EXPECT_NEAR(camera_spans[0].second, 6.0, 0.15);
+    EXPECT_NEAR(camera_spans[1].first, 12.5, 0.15);
+    EXPECT_NEAR(camera_spans[1].second, 13.0, 0.15);
+}
+
+TEST(McapGraderTest, RecordingWithOnlyWarningsListsNoRedInterval) {
+    Session session;
+    session.outside_every = 3;
+    const auto path = write_session("no_red", session);
+    const McapGrade grade = grade_mcap(path, PerformanceMonitorConfiguration{});
+    std::filesystem::remove(path);
+    ASSERT_FALSE(grade.warnings.empty());
+    const json listed = json::parse(format_red_intervals_json(grade));
+    EXPECT_EQ(listed.at("red"), false);
+    EXPECT_TRUE(listed.at("red_intervals").empty());
 }
 
 TEST(McapGraderTest, ThermalTripInEspNowTelemetryIsRed) {

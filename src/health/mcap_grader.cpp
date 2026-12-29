@@ -3,8 +3,10 @@
 #include <google/protobuf/json/json.h>
 #include <spdlog/fmt/fmt.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <iterator>
 #include <magic_enum.hpp>
 #include <mcap/reader.hpp>
 #include <nlohmann/json.hpp>
@@ -472,6 +474,17 @@ bool McapGrade::red() const {
     return false;
 }
 
+std::vector<PerformanceWarning> McapGrade::red_intervals() const {
+    std::vector<PerformanceWarning> red;
+    std::copy_if(warnings.begin(), warnings.end(), std::back_inserter(red),
+                 [](const PerformanceWarning &w) { return w.severity == WarningSeverity::RED; });
+    std::stable_sort(red.begin(), red.end(),
+                     [](const PerformanceWarning &a, const PerformanceWarning &b) {
+                         return a.start_s < b.start_s;
+                     });
+    return red;
+}
+
 McapGrade grade_mcap(const std::filesystem::path &path,
                      const PerformanceMonitorConfiguration &config) {
     McapGrade grade;
@@ -515,6 +528,7 @@ McapGrade grade_mcap(const std::filesystem::path &path,
         ++grade.topic_counts[view.channel->topic];
         replay.handle(view.channel->topic, t, payload_of(view));
     }
+    grade.log_start_ns = first_ns.value_or(0);
     grade.duration_s = first_ns ? static_cast<double>(last_ns - *first_ns) * 1e-9 : 0.0;
     replay.finish(grade.duration_s);
     return grade;
@@ -539,6 +553,20 @@ std::string format_grade(const McapGrade &grade) {
     for (const std::string &note : grade.notes) out += "  note: " + note + "\n";
     out += grade.red() ? "  verdict: RED\n" : "  verdict: OK\n";
     return out;
+}
+
+std::string format_red_intervals_json(const McapGrade &grade) {
+    json intervals = json::array();
+    for (const PerformanceWarning &warning : grade.red_intervals()) {
+        intervals.push_back({{"check", check_name(warning.check)},
+                             {"start_s", warning.start_s},
+                             {"end_s", warning.end_s.value_or(grade.duration_s)},
+                             {"reason", warning.message}});
+    }
+    return json{{"path", grade.path.string()},           {"log_start_ns", grade.log_start_ns},
+                {"duration_s", grade.duration_s},        {"red", grade.red()},
+                {"red_intervals", std::move(intervals)}, {"notes", grade.notes}}
+        .dump();
 }
 
 }  // namespace auto_battlebot

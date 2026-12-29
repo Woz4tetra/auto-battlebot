@@ -5,12 +5,14 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 usage() {
     cat <<'USAGE'
-Usage: scripts/verify_mcap [-c PROFILE] FILE.mcap [FILE.mcap ...]
+Usage: scripts/verify_mcap [-c PROFILE] [--json] FILE.mcap [FILE.mcap ...]
 
 Grade recordings with the PerformanceMonitor checks: per-link liveness, slew and guard binding,
 calibration, phantom tracks, yaw-rate agreement, thermal trip, and tracking coverage.
 
   -c PROFILE   take [performance_monitor] thresholds from this profile (default: struct defaults)
+  --json       print one JSON object per file listing its red intervals (check, start_s, end_s,
+               reason) instead of the report
 
 Exit status: 0 no red warning, 1 a red warning in some file, 3 a file could not be read.
 USAGE

@@ -17,6 +17,9 @@ int main(int argc, char** argv) {
     app.add_option("-c,--config", profile,
                    "Profile whose [performance_monitor] thresholds to use (default: struct "
                    "defaults)");
+    bool json_lines = false;
+    app.add_flag("--json", json_lines,
+                 "Print one JSON object per file with its red intervals instead of the report");
     CLI11_PARSE(app, argc, argv);
 
     PerformanceMonitorConfiguration config;
@@ -35,7 +38,7 @@ int main(int argc, char** argv) {
     for (const std::string& file : files) {
         try {
             const McapGrade grade = grade_mcap(file, config);
-            std::cout << format_grade(grade);
+            std::cout << (json_lines ? format_red_intervals_json(grade) + "\n" : format_grade(grade));
             any_red = any_red || grade.red();
         } catch (const std::exception& e) {
             std::cerr << file << ": " << e.what() << "\n";

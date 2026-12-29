@@ -165,15 +165,31 @@ at ERROR when the protocol differs. Firmware from before this frame sends none, 
 ## verify_mcap
 
 ```bash
-scripts/verify_mcap data/recordings/<file>.mcap          # struct defaults
-scripts/verify_mcap -c mr_stabs_mk2_fid_zed_box <files>   # a profile's [performance_monitor]
+scripts/verify_mcap data/recordings/<file>.mcap                       # struct defaults
+scripts/verify_mcap -c config/mr_stabs_mk2_fid_zed_box.toml <files>   # a profile's [performance_monitor]
+scripts/verify_mcap --json <files>                                    # red intervals only
 ```
 
 It runs `build/verify_mcap` (or `build-test/verify_mcap`), which replays the recording through
 `grade_mcap` (`include/health/mcap_grader.hpp`) in log-time order and evaluates every
 `evaluate_period_s` of log time. Each file prints its warnings with start and end times, the
 total events counted per link, and notes on what it could not judge. Exit status: 0 no red, 1 a
-red warning, 3 unreadable.
+red warning, 3 unreadable. Run it from the repo root: `-c` is a path from the current directory, and
+the `extends` it names resolve against `config/` there.
+
+`--json` prints one JSON object per file, one per line, in place of the report. The exit status is
+the same.
+
+| Field | Value |
+| --- | --- |
+| `path`, `duration_s` | the file and its length |
+| `log_start_ns` | log time of the first message, the zero of every `start_s` and `end_s` |
+| `red` | true when `red_intervals` is not empty |
+| `red_intervals` | one entry per red span, by start: `check`, `start_s`, `end_s`, `reason` |
+| `notes` | what the grader could not judge |
+
+`start_s` is when the check fired. A silent link fires at its max age, so its silence began that much
+earlier. Intervals of different checks can overlap. WARN spans are only in the report.
 
 | Monitor input | Recorded source |
 | --- | --- |
@@ -187,7 +203,7 @@ red warning, 3 unreadable.
 | ESP-NOW, IMU, guard, command age, sent stick | `/robot/espnow_telemetry` |
 | ack percent | `/diagnostics/espnow_transmitter` `link` |
 | policy stick | `/diagnostics/rl_policy_nav` `policy.linear` |
-| track sigma | `/diagnostics/kalman_motion_estimator` `opponent_<FRAME>` |
+| track sigma | `/diagnostics/kalman_motion_estimator` `opponent_<FRAME>`: `position_sigma_major_axis_m`, or `position_sigma_m` in recordings from builds before 2026-11-15 |
 
 - A link whose source topic is absent is noted and not judged. The relay link is never recorded.
 - Without `/status/system`, the field counts as initialized at the first detection, and transmit,
