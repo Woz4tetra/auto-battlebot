@@ -18,6 +18,7 @@ class EnvSpec:
     policy_dt_s: float
     max_episode_steps: int
     action_dim: int = 2
+    robot: str = "mr_stabs_mk2"
 
     @property
     def obs_dim(self) -> int:
@@ -29,6 +30,18 @@ class EnvSpec:
 
     def index(self, name: str) -> int:
         return self.obs_names.index(name)
+
+
+@dataclass(frozen=True)
+class TrackedState:
+    """What the robot knows after a step and before any reset, in the field frame."""
+
+    our_pose: torch.Tensor
+    opponent_pose: torch.Tensor
+    command: torch.Tensor
+    upside_down: torch.Tensor
+    arena_half_m: torch.Tensor
+    holes: torch.Tensor
 
 
 @dataclass
@@ -43,6 +56,7 @@ class Step:
     final_obs: torch.Tensor
     final_privileged: torch.Tensor
     episode: dict[str, torch.Tensor] = field(default_factory=dict)
+    tracked: TrackedState | None = None
 
     @property
     def done(self) -> torch.Tensor:

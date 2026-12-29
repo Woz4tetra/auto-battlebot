@@ -48,7 +48,7 @@ from auto_battlebot.perception.sensing_model import (
     TruePoses,
 )
 from auto_battlebot.rl import obs_spec
-from auto_battlebot.rl.env import SOURCES, EnvSpec, Step
+from auto_battlebot.rl.env import SOURCES, EnvSpec, Step, TrackedState
 from auto_battlebot.rl.envs.opponents import (
     BEHAVIOURS,
     HIST_XY,
@@ -488,6 +488,7 @@ class WarpNavEnv:
             obs_spec_version=obs_spec.OBS_SPEC_VERSION,
             policy_dt_s=cfg.policy_dt_s,
             max_episode_steps=self.max_steps,
+            robot=cfg.robot,
         )
         self.gen = torch.Generator(device=self.device)
         self.gen.manual_seed(seed)
@@ -1443,6 +1444,7 @@ class WarpNavEnv:
         truncated = (self.steps >= self.max_steps) & ~terminated
 
         obs, priv = self._observe(tr)
+        tracked = self._tracked(action, tr["up_z"] < 0.0)
         done = terminated | truncated
         episode: dict[str, torch.Tensor] = {}
         final_obs, final_priv = obs, priv
@@ -1471,6 +1473,20 @@ class WarpNavEnv:
             final_obs=final_obs,
             final_privileged=final_priv,
             episode=episode,
+            tracked=tracked,
+        )
+
+    def _tracked(self, action: torch.Tensor, upside_down: torch.Tensor) -> TrackedState:
+        """The poses the observation was built from, copied before a reset can overwrite them."""
+        hole = self.slot_present & (self.slot_kind == obs_spec.HOLE)
+        slots = torch.cat([self.slot_xy, self.slot_r[..., None]], 2)
+        return TrackedState(
+            our_pose=self.our_tracked,
+            opponent_pose=self.opp_tracked,
+            command=action,
+            upside_down=upside_down,
+            arena_half_m=self.arena_half.clone(),
+            holes=slots.where(hole[..., None], math.nan),
         )
 
     def _policy_opponent_command(
@@ -1607,6 +1623,10 @@ class WarpNavEnv:
             sig = (zeros, zeros, zeros)
             measured = obs_spec.MeasurementInputs(zeros, false, zeros, false)
         self.last_speed, self.last_rate = our_v, our_w
+        self.our_tracked = torch.cat([our_xy, our_yaw[:, None]], 1)
+        self.opp_tracked = torch.cat([opp_xy, opp_yaw[:, None]], 1).where(
+            present[:, None], math.nan
+        )
 
         hz_xy, hz_r, hz_kind, hz_vel, hz_present = self._hazards()
         inp = obs_spec.ObsInputs(

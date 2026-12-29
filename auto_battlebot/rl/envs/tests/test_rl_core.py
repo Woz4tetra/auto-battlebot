@@ -23,7 +23,6 @@ from auto_battlebot.rl.export.bundle_policy import (
 )
 from auto_battlebot.rl.export.rtneural import run_json
 from auto_battlebot.rl.learners.ppo import Ppo, PpoConfig
-from auto_battlebot.rl.policies.base import PolicyState
 from auto_battlebot.rl.policies.mlp import MlpGaussianConfig, MlpGaussianPolicy, RunningNorm
 from auto_battlebot.rl.policies.scripted import PursuitConfig, PursuitPolicy
 from auto_battlebot.rl.sidestep import Sidestep, SidestepConfig
@@ -822,55 +821,18 @@ def test_warp_command_chain_signs_match_the_app() -> None:
     assert float(turned.median()) > 0.05
 
 
-class FinishEveryStepEnv:
-    def __init__(self) -> None:
-        self.num_worlds = 3
-        self.device = torch.device("cpu")
-        self.spec = EnvSpec(("o",), (), 0, 0.02, 2)
-        self.calls = 0
+def test_toy_evaluation_scores_every_world_from_its_tracks() -> None:
+    from auto_battlebot.rl.envs.toy import ToyConfig, ToyEnv
+    from auto_battlebot.rl.evaluate import score_episodes
 
-    def reset(self, seed: int) -> tuple[torch.Tensor, torch.Tensor]:
-        return torch.zeros(3, 1), torch.zeros(3, 0)
-
-    def step(self, action: torch.Tensor) -> Step:
-        self.calls += 1
-        done = torch.tensor([True, self.calls >= 2, True])
-        episode = {
-            "strikes": torch.full((3,), float(self.calls)),
-            "hits_taken": torch.zeros(3),
-            "first_strike_s": torch.full((3,), 0.1),
-            "first_hit_s": torch.full((3,), float("inf")),
-        }
-        zeros = torch.zeros(3, 1)
-        return Step(
-            zeros,
-            torch.zeros(3, 0),
-            torch.zeros(3),
-            done,
-            torch.zeros_like(done),
-            zeros,
-            torch.zeros(3, 0),
-            episode,
-        )
-
-
-class ZeroPolicy:
-    def act(
-        self, obs: torch.Tensor, state: PolicyState | None, deterministic: bool
-    ) -> tuple[torch.Tensor, None]:
-        return torch.zeros(obs.shape[0], 2), None
-
-    def reset_state(self, state: PolicyState | None, done: torch.Tensor) -> None:
-        return None
-
-
-def test_evaluate_scores_first_episode_per_world_only() -> None:
-    from auto_battlebot.rl.evaluate import evaluate
-
-    env = FinishEveryStepEnv()
-    metrics = evaluate(ZeroPolicy(), env, seed=0)  # type: ignore[arg-type]
-    assert env.calls == 2
-    assert metrics.strikes_per_episode == pytest.approx(4 / 3)
+    env = ToyEnv(ToyConfig(worlds=4, episode_s=2.0), "cpu", seed=1)
+    policy = PursuitPolicy(env.spec, PursuitConfig(max_linear_command=0.5))
+    scores, totals = score_episodes(policy, env, seed=1)
+    assert [s.totals.unit_id for s in scores] == [f"world_{i}" for i in range(4)]
+    for score in scores:
+        assert score.total("weapon_exposure").denominator == pytest.approx(2.0)
+        assert score.total("tracked").numerator == pytest.approx(2.0)
+    assert totals["strikes"].shape == (4,)
 
 
 def test_run_json_applies_kernel_orientation_and_every_activation() -> None:

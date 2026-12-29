@@ -1,4 +1,4 @@
-"""Score field RL sessions with the sim's episode metrics (`auto_battlebot/rl/metrics.py`)."""
+"""Score field RL sessions with `auto_battlebot/eval/nav/`, the scorer the sim episodes use."""
 
 from __future__ import annotations
 
@@ -6,15 +6,19 @@ import argparse
 import csv
 import math
 import subprocess
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, field
 from datetime import datetime
-from enum import Enum, IntEnum
 from pathlib import Path
 
 import cv2
 import numpy as np
 from mcap.reader import make_reader
 
+from auto_battlebot.eval.nav.events import Event, EventKind
+from auto_battlebot.eval.nav.profile import NavProfile, load_profile
+from auto_battlebot.eval.nav.scorer import BoutScore, score_bout
+from auto_battlebot.eval.nav.series import Interval, NavSeries, hold_last, intervals_where
 from auto_battlebot.json_types import to_float
 from auto_battlebot.paths import REPO_ROOT
 from auto_battlebot.recording.diag_io import iter_diagnostic_statuses
@@ -24,14 +28,11 @@ from auto_battlebot.recording.mcap_io import (
     iter_messages,
     iter_video_frames,
 )
+from auto_battlebot.recording.robot_telemetry import decode_robot_telemetry
+from auto_battlebot.recording.sysid_io import ESPNOW_TELEMETRY_TOPIC
 
 REPO = REPO_ROOT
 OPPONENT_LABELS = ("mrs_buff_mk3", "opponent")
-ARC_HALF_RAD = math.radians(60.0)
-DANGER_MARGIN_M = 0.10
-ENGAGEMENT_GAP_S = 0.5
-STILL_SPEED_MPS = 0.2
-MAX_SAMPLE_WEIGHT_S = 0.2
 VIDEO_FPS = 60.0
 CLIP_SPEED = 0.5
 CLIP_PRE_S = 1.5
@@ -41,213 +42,207 @@ CLIP_CROP = 0.5
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 
 
-class TrackColumn(IntEnum):
-    T = 0
-    OUR_X = 1
-    OUR_Y = 2
-    OUR_YAW = 3
-    OPP_X = 4
-    OPP_Y = 5
-    OPP_YAW = 6
-    OUR_U = 7
-    OUR_V = 8
-    OPP_U = 9
-    OPP_V = 10
+@dataclass(frozen=True)
+class Session:
+    """One recording as scorer input, with seconds counted from its first message."""
 
-
-C = TrackColumn
-
-
-class EventKind(str, Enum):
-    STRIKE = "strike"
-    HIT = "hit"
+    path: Path
+    start_ns: int
+    series: NavSeries
+    intervals: list[Interval]
+    our_pixel: np.ndarray
+    opponent_pixel: np.ndarray
+    arming_recorded: bool
 
 
 @dataclass
-class Event:
-    kind: EventKind
-    t0_wall_s: float
-    t1_wall_s: float
-    elapsed_from_first_message_s: float
-    closest_dist_m: float
-    our_bearing_deg: float
-    their_bearing_deg: float
+class _Samples:
+    """Timestamped rows of one recorded signal."""
+
+    t_s: list[float] = field(default_factory=list)
+    rows: list[tuple[float, ...]] = field(default_factory=list)
+
+    def add(self, t_s: float, *row: float) -> None:
+        self.t_s.append(t_s)
+        self.rows.append(row)
+
+    def times(self) -> np.ndarray:
+        return np.array(self.t_s)
+
+    def column(self, index: int) -> np.ndarray:
+        return np.array([row[index] for row in self.rows], dtype=float)
 
 
-def wrap(angle: np.ndarray) -> np.ndarray:
-    return (angle + np.pi) % (2 * np.pi) - np.pi
-
-
-def event_spans(t: np.ndarray, mask: np.ndarray) -> list[tuple[int, int]]:
-    """(first, last) indices of runs of `mask`, merging runs closer than ENGAGEMENT_GAP_S."""
-    spans: list[tuple[int, int]] = []
-    for i in np.flatnonzero(mask):
-        if spans and t[i] - t[spans[-1][1]] <= ENGAGEMENT_GAP_S:
-            spans[-1] = (spans[-1][0], int(i))
-        else:
-            spans.append((int(i), int(i)))
-    return spans
-
-
-def recording_start_s(path: Path) -> float:
+def recording_start_ns(path: Path) -> int:
     with open(path, "rb") as f:
         summary = make_reader(f).get_summary()
     assert summary is not None and summary.statistics is not None, f"{path} has no summary"
-    return summary.statistics.message_start_time / 1e9
+    return int(summary.statistics.message_start_time)
 
 
-def load_autonomy(path: Path) -> tuple[np.ndarray, np.ndarray]:
-    stamps, engaged = [], []
-    for log_time_ns, status in iter_diagnostic_statuses(path):
-        if status["hardware_id"] == "runner" and status["name"] == "runner":
-            stamps.append(log_time_ns / 1e9)
-            engaged.append(to_float(status["values"].get("autonomy_on_s", 0)) > 0)
-    return np.array(stamps), np.array(engaged, dtype=bool)
-
-
-def load_tracks(path: Path) -> np.ndarray:
-    """Rows indexed by TrackColumn; poses are NaN when either robot is untracked."""
-    rows = []
+def load_tracks(path: Path, start_ns: int) -> tuple[_Samples, tuple[float, float]]:
+    """Rows of both poses and pixels, NaN where a robot is untracked, and the arena half size."""
+    samples = _Samples()
+    sizes: Counter[tuple[float, float]] = Counter()
+    absent = (math.nan,) * 3
     for _, log_time_ns, data in iter_messages(path, [TRACKS_TOPIC]):
-        live = [r for r in decode_tracks(data).robots if not r.stale]
-        ours = [r for r in live if r.ours]
-        theirs = [r for r in live if not r.ours and r.label in OPPONENT_LABELS]
-        pose: tuple[float, ...] = (math.nan,) * 6
-        if ours and theirs:
-            o, p = ours[0], theirs[0]
-            pose = (o.x, o.y, o.yaw, p.x, p.y, p.yaw)
-        pixels: list[float] = []
-        for robots in (ours, theirs):
-            image = robots[0].image if robots else None
-            pixels += [*image] if image else [math.nan, math.nan]
-        rows.append((log_time_ns / 1e9, *pose, *pixels))
-    return np.array(rows)
+        tracks = decode_tracks(data)
+        if tracks.field_x > 0 and tracks.field_y > 0:
+            sizes[(tracks.field_x / 2, tracks.field_y / 2)] += 1
+        live = [r for r in tracks.robots if not r.stale]
+        ours = next((r for r in live if r.ours), None)
+        theirs = next((r for r in live if not r.ours and r.label in OPPONENT_LABELS), None)
+        row: tuple[float, ...] = ()
+        for robot in (ours, theirs):
+            row += (robot.x, robot.y, robot.yaw) if robot else absent
+        for robot in (ours, theirs):
+            row += robot.image if robot and robot.image else absent[:2]
+        samples.add((log_time_ns - start_ns) / 1e9, *row)
+    arena = sizes.most_common(1)[0][0] if sizes else (math.nan, math.nan)
+    return samples, arena
 
 
-def score(path: Path, a: np.ndarray, contact_m: float, wedge_half_rad: float) -> list[Event]:
-    """Print the session summary and its event list, and return the events."""
-    auto_t, auto_on = load_autonomy(path)
-    if not auto_on.any():
-        print(f"\n{path.name}: autonomy never engaged")
-        return []
-    t = a[:, C.T]
-    on = auto_on[np.clip(np.searchsorted(auto_t, t) - 1, 0, len(auto_on) - 1)]
-    both = ~np.isnan(a[:, C.OUR_X])
-
-    dx, dy = a[:, C.OPP_X] - a[:, C.OUR_X], a[:, C.OPP_Y] - a[:, C.OUR_Y]
-    dist = np.hypot(dx, dy)
-    opponent_off_our_heading = np.abs(wrap(np.arctan2(dy, dx) - a[:, C.OUR_YAW]))
-    us_off_opponent_heading = np.abs(wrap(np.arctan2(-dy, -dx) - a[:, C.OPP_YAW]))
-    in_arc = us_off_opponent_heading < ARC_HALF_RAD
-    contact = dist < contact_m
-    dt = np.minimum(np.diff(t, append=t[-1]), MAX_SAMPLE_WEIGHT_S)
-    speed = np.hypot(np.gradient(a[:, C.OUR_X], t), np.gradient(a[:, C.OUR_Y], t))
-
-    m = on & both
-    auto_s = float(np.sum(dt[on]))
-    tm = t[m]
-    strikes = event_spans(tm, (contact & (opponent_off_our_heading < wedge_half_rad) & ~in_arc)[m])
-    hits = event_spans(tm, (contact & in_arc)[m])
-    danger = m & (dist < contact_m + DANGER_MARGIN_M) & in_arc
-    still = m & ~contact & (speed < STILL_SPEED_MPS)
-    first_engage = t[on][0]
-    first_strike = tm[strikes[0][0]] - first_engage if strikes else math.nan
-
-    def pct(mask: np.ndarray) -> float:
-        return 100 * float(np.sum(dt[mask])) / auto_s
-
-    print(f"\n{path.name}")
-    print(f"  autonomy time       {auto_s:6.1f} s, both tracked {100 * m.sum() / on.sum():.0f}%")
-    print(f"  strikes             {len(strikes)}  ({len(strikes) / auto_s * 60:.1f}/min)")
-    print(f"  hits taken          {len(hits)}  ({len(hits) / auto_s * 60:.1f}/min)")
-    print(f"  strikes/hit taken   {len(strikes) / max(len(hits), 1):.2f}")
-    print(f"  danger time         {pct(danger):.0f}%")
-    print(f"  still (no contact)  {pct(still):.0f}%")
-    print(f"  median distance     {np.median(dist[m]):.2f} m")
-    print(
-        f"  pointed at opp      {100 * np.mean(opponent_off_our_heading[m] < wedge_half_rad):.0f}%"
-    )
-    print(
-        f"  behind opp (>120d)  {100 * np.mean(us_off_opponent_heading[m] > 2 * math.pi / 3):.0f}%"
-    )
-    print(f"  first strike        {first_strike:.1f} s after first engage")
-
-    start = recording_start_s(path)
-    dist_m, us_deg, opp_deg = (
-        dist[m],
-        np.degrees(opponent_off_our_heading[m]),
-        np.degrees(us_off_opponent_heading[m]),
-    )
-    events = []
-    for kind, spans in ((EventKind.STRIKE, strikes), (EventKind.HIT, hits)):
-        for i0, i1 in spans:
-            closest = i0 + int(np.argmin(dist_m[i0 : i1 + 1]))
-            events.append(
-                Event(
-                    kind,
-                    float(tm[i0]),
-                    float(tm[i1]),
-                    float(tm[i0] - start),
-                    float(dist_m[closest]),
-                    float(us_deg[closest]),
-                    float(opp_deg[closest]),
-                )
-            )
-    events.sort(key=lambda e: e.t0_wall_s)
-    print("\n  event   elapsed s  wall clock     dur s  min dist m  our bearing  their bearing")
-    for e in events:
-        wall = datetime.fromtimestamp(e.t0_wall_s).strftime("%H:%M:%S.%f")[:-3]
-        print(
-            f"  {e.kind.value:<6}  {e.elapsed_from_first_message_s:9.2f}  {wall}"
-            f"  {e.t1_wall_s - e.t0_wall_s:5.2f}"
-            f"  {e.closest_dist_m:10.2f}  {e.our_bearing_deg:10.0f}d  {e.their_bearing_deg:12.0f}d"
+def load_robot_state(path: Path, start_ns: int) -> _Samples:
+    """Rows of driving (armed, SA on, ESP-NOW command applied), upside down and guard scale."""
+    samples = _Samples()
+    for _, log_time_ns, data in iter_messages(path, [ESPNOW_TELEMETRY_TOPIC]):
+        row = decode_robot_telemetry(data)
+        driving = all(row.get(k) is True for k in ("armed", "autonomy_enabled", "espnow_active"))
+        guard = row.get("guard_scale")
+        samples.add(
+            (log_time_ns - start_ns) / 1e9,
+            float(driving),
+            float(row.get("is_upside_down") is True),
+            math.nan if guard is None else to_float(guard, "guard_scale"),
         )
-    return events
+    return samples
 
 
-def render_clips(path: Path, a: np.ndarray, events: list[Event], out_dir: Path) -> None:
+def load_diagnostics(path: Path, start_ns: int) -> tuple[_Samples, _Samples, bool]:
+    """Autonomy switch rows, requested command rows, and whether the arena is free of hazards."""
+    switch, command = _Samples(), _Samples()
+    hazard_counts = []
+    for log_time_ns, status in iter_diagnostic_statuses(path):
+        t_s = (log_time_ns - start_ns) / 1e9
+        values = status["values"]
+        if status["hardware_id"] == "runner" and status["name"] == "runner":
+            switch.add(t_s, float(to_float(values.get("autonomy_on_s", 0)) > 0))
+        elif status["name"] == "process" and "linear_x_in" in values:
+            command.add(t_s, to_float(values["linear_x_in"]), to_float(values["angular_z_in"]))
+        elif status["hardware_id"] == "hazards" and "static_count" in values:
+            hazard_counts.append(to_float(values["static_count"]))
+    return switch, command, bool(hazard_counts) and max(hazard_counts) == 0
+
+
+def load_session(path: Path, profile: NavProfile) -> Session:
+    start_ns = recording_start_ns(path)
+    tracks, arena = load_tracks(path, start_ns)
+    if not tracks.rows:
+        raise ValueError(f"{path} carries no {TRACKS_TOPIC}; there is nothing to score")
+    robot = load_robot_state(path, start_ns)
+    switch, command, no_hazards = load_diagnostics(path, start_ns)
+    gate = robot if robot.rows else switch
+    max_gap_s = profile.sampling.max_sample_s
+    t_s = tracks.times()
+    rows = np.array(tracks.rows)
+    commands = np.array(command.rows).reshape(-1, 2)
+    series = NavSeries(
+        t_s=t_s,
+        our_pose=rows[:, 0:3],
+        opponent_pose=rows[:, 3:6],
+        arena_half_m=arena,
+        command=hold_last(t_s, command.times(), commands, max_gap_s) if command.rows else None,
+        upside_down=hold_last(t_s, robot.times(), robot.column(1), max_gap_s)
+        if robot.rows
+        else None,
+        guard_scale=hold_last(t_s, robot.times(), robot.column(2), max_gap_s)
+        if robot.rows
+        else None,
+        holes=np.empty((0, 3)) if no_hazards else None,
+    )
+    return Session(
+        path=path,
+        start_ns=start_ns,
+        series=series,
+        intervals=intervals_where(gate.times(), gate.column(0) > 0, max_gap_s) if gate.rows else [],
+        our_pixel=rows[:, 6:8],
+        opponent_pixel=rows[:, 8:10],
+        arming_recorded=bool(robot.rows),
+    )
+
+
+def score(session: Session, profile: NavProfile) -> BoutScore:
+    """The recording's autonomous intervals as one unit."""
+    return score_bout(session.path.stem, session.series, session.intervals, profile)
+
+
+def print_score(session: Session, result: BoutScore) -> None:
+    active_s = sum(i.end_s - i.start_s for i in session.intervals)
+    print(f"\n{session.path.name}  {result.totals.metric_version}")
+    print(f"  autonomous          {active_s:.1f} s in {len(session.intervals)} intervals")
+    if not session.arming_recorded:
+        print("  no robot telemetry: gated on the autonomy switch alone, arming unknown")
+    for m in result.totals.metrics:
+        rate = f"{m.numerator / m.denominator:9.3f}" if m.denominator > 0 else "  unknown"
+        print(
+            f"  {m.name:<26}{rate} {m.units:<9}"
+            f" {m.numerator:8.2f} / {m.denominator:7.2f}  {m.better.value}"
+        )
+    print(
+        "\n  event          elapsed s  wall clock    active s  credit s  min dist m"
+        "  our bearing  their bearing"
+    )
+    for e in result.events:
+        wall = datetime.fromtimestamp(session.start_ns / 1e9 + e.start_s)
+        print(
+            f"  {e.kind.value:<13}  {e.start_s:9.2f}  {wall.strftime('%H:%M:%S.%f')[:-3]}"
+            f"  {e.active_s:8.2f}  {e.credited_s:8.2f}  {e.closest_m:10.2f}"
+            f"  {e.our_bearing_deg:10.0f}d  {e.their_bearing_deg:12.0f}d"
+            f"{'  wedge in edge gap' if e.wedge_in_edge_gap else ''}"
+        )
+
+
+def render_clips(session: Session, events: list[Event], out_dir: Path) -> None:
     """Write one slowed, cropped clip per event plus review.csv."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    clips = [
-        (e, out_dir / f"{e.kind.value}_{e.elapsed_from_first_message_s:07.2f}s.mp4") for e in events
-    ]
-    last_t = max(e.t1_wall_s for e in events) + CLIP_POST_S
+    clips = [(e, out_dir / f"{e.kind.value}_{e.start_s:07.2f}s.mp4") for e in events]
+    last_t = max(e.end_s for e in events) + CLIP_POST_S
     encoders: dict[int, subprocess.Popen] = {}
     crops: dict[int, tuple[int, int]] = {}
-    track_t = a[:, C.T]
-    for stamp_ns, frame in iter_video_frames(path):
-        t = stamp_ns / 1e9
+    track_t = session.series.t_s
+    for stamp_ns, frame in iter_video_frames(session.path):
+        t = (stamp_ns - session.start_ns) / 1e9
         if t > last_t:
             break
         for i, (e, clip_path) in enumerate(clips):
-            if not e.t0_wall_s - CLIP_PRE_S <= t <= e.t1_wall_s + CLIP_POST_S:
-                if i in encoders and t > e.t1_wall_s + CLIP_POST_S:
+            if not e.start_s - CLIP_PRE_S <= t <= e.end_s + CLIP_POST_S:
+                if i in encoders and t > e.end_s + CLIP_POST_S:
                     close(encoders.pop(i))
                 continue
             fh, fw = frame.shape[:2]
             if i not in crops:
-                crops[i] = crop_origin(a, e.t0_wall_s, fw, fh)
+                crops[i] = crop_origin(session, e.start_s, fw, fh)
             x0, y0 = crops[i]
             crop = frame[y0 : y0 + int(fh * CLIP_CROP), x0 : x0 + int(fw * CLIP_CROP)]
             scale = CLIP_WIDTH / crop.shape[1]
             img = cv2.resize(crop, (CLIP_WIDTH, int(crop.shape[0] * scale) // 2 * 2))
             h, w = img.shape[:2]
-            row = a[max(int(np.searchsorted(track_t, t, side="right")) - 1, 0)]
+            row = max(int(np.searchsorted(track_t, t, side="right")) - 1, 0)
             for (u, v), color, name in (
-                ((row[C.OUR_U], row[C.OUR_V]), (40, 40, 230), "ours"),
-                ((row[C.OPP_U], row[C.OPP_V]), (230, 160, 20), "opp"),
+                (session.our_pixel[row], (40, 40, 230), "ours"),
+                (session.opponent_pixel[row], (230, 160, 20), "opp"),
             ):
                 if not math.isnan(u):
                     center = (int((u * fw - x0) * scale), int((v * fh - y0) * scale))
                     cv2.circle(img, center, 50, color, 2, cv2.LINE_AA)
                     offset = (center[0] - 20, center[1] + (-58 if name == "ours" else 72))
                     cv2.putText(img, name, offset, FONT, 0.6, color, 2, cv2.LINE_AA)
-            if e.t0_wall_s <= t <= e.t1_wall_s:
+            if e.start_s <= t <= e.end_s:
                 cv2.rectangle(img, (0, 0), (w - 1, h - 1), (0, 0, 255), 8)
             label = (
-                f"{e.kind.upper()}  elapsed {e.elapsed_from_first_message_s:.2f}s  "
-                f"t {t - e.t0_wall_s:+.2f}s  "
-                f"dist {e.closest_dist_m:.2f}m  their bearing {e.their_bearing_deg:.0f}d  "
+                f"{e.kind.value.upper()}  elapsed {e.start_s:.2f}s  "
+                f"t {t - e.start_s:+.2f}s  "
+                f"dist {e.closest_m:.2f}m  their bearing {e.their_bearing_deg:.0f}d  "
                 f"{CLIP_SPEED:g}x"
             )
             cv2.rectangle(img, (0, 0), (w, 30), (0, 0, 0), -1)
@@ -270,8 +265,8 @@ def render_clips(path: Path, a: np.ndarray, events: list[Event], out_dir: Path) 
                 [
                     clip_path.name,
                     e.kind.value,
-                    f"{e.elapsed_from_first_message_s:.2f}",
-                    f"{e.closest_dist_m:.2f}",
+                    f"{e.start_s:.2f}",
+                    f"{e.closest_m:.2f}",
                     f"{e.their_bearing_deg:.0f}",
                     "",
                     "",
@@ -280,12 +275,12 @@ def render_clips(path: Path, a: np.ndarray, events: list[Event], out_dir: Path) 
     print(f"\n  wrote {len(clips)} clips and review.csv to {out_dir}")
 
 
-def crop_origin(a: np.ndarray, t: float, fw: int, fh: int) -> tuple[int, int]:
+def crop_origin(session: Session, t: float, fw: int, fh: int) -> tuple[int, int]:
     """Top-left pixel of a CLIP_CROP window centered between the robots at time t."""
-    row = a[max(int(np.searchsorted(a[:, C.T], t, side="right")) - 1, 0)]
-    u, v = np.nanmean(row[[C.OUR_U, C.OPP_U]]), np.nanmean(row[[C.OUR_V, C.OPP_V]])
-    if math.isnan(u):
-        u = v = 0.5
+    row = max(int(np.searchsorted(session.series.t_s, t, side="right")) - 1, 0)
+    pixels = np.stack([session.our_pixel[row], session.opponent_pixel[row]])
+    pixels = pixels[np.isfinite(pixels).all(axis=1)]
+    u, v = pixels.mean(axis=0) if len(pixels) else (0.5, 0.5)
     cw, ch = int(fw * CLIP_CROP), int(fh * CLIP_CROP)
     x0 = int(np.clip(u * fw - cw / 2, 0, fw - cw))
     y0 = int(np.clip(v * fh - ch / 2, 0, fh - ch))
@@ -309,13 +304,7 @@ def close(encoder: subprocess.Popen) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("recordings", nargs="+", type=Path)
-    parser.add_argument(
-        "--contact-m",
-        type=float,
-        default=0.20,
-        help="center distance counted as contact: the two half-widths plus pose noise",
-    )
-    parser.add_argument("--wedge-half-deg", type=float, default=35.0)
+    parser.add_argument("--profile", default="mr_stabs_mk2", help="nav scoring profile")
     parser.add_argument(
         "--clips",
         nargs="+",
@@ -324,12 +313,14 @@ def main() -> None:
     )
     parser.add_argument("--clips-dir", type=Path, default=REPO / "data/rl/field_clips")
     args = parser.parse_args()
+    profile = load_profile(args.profile)
     for path in args.recordings:
-        tracks = load_tracks(path)
-        events = score(path, tracks, args.contact_m, math.radians(args.wedge_half_deg))
-        selected = [e for e in events if args.clips and e.kind.value in args.clips]
+        session = load_session(path, profile)
+        result = score(session, profile)
+        print_score(session, result)
+        selected = [e for e in result.events if args.clips and e.kind.value in args.clips]
         if selected:
-            render_clips(path, tracks, selected, args.clips_dir / path.stem)
+            render_clips(session, selected, args.clips_dir / path.stem)
 
 
 if __name__ == "__main__":

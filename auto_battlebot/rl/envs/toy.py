@@ -17,7 +17,7 @@ from auto_battlebot.perception.sensing_model import (
     SensingModelFile,
     TruePoses,
 )
-from auto_battlebot.rl.env import SOURCES, EnvSpec, Step
+from auto_battlebot.rl.env import SOURCES, EnvSpec, Step, TrackedState
 from auto_battlebot.rl.torch_plant import (
     CommandDelay,
     TorchPlantParams,
@@ -366,6 +366,7 @@ class ToyEnv:
         truncated = self.steps >= self.max_steps
         terminated = torch.zeros_like(truncated)
         obs, priv = self._observe()
+        tracked = self._tracked(action)
         done = truncated | terminated
         episode: dict[str, torch.Tensor] = {}
         if bool(done.any()):
@@ -388,6 +389,18 @@ class ToyEnv:
             final_obs=final_obs,
             final_privileged=final_priv,
             episode=episode,
+            tracked=tracked,
+        )
+
+    def _tracked(self, action: torch.Tensor) -> TrackedState:
+        n = self.num_worlds
+        return TrackedState(
+            our_pose=self.our_tracked,
+            opponent_pose=self.opp_tracked,
+            command=action,
+            upside_down=torch.zeros(n, dtype=torch.bool, device=self.device),
+            arena_half_m=torch.full((n, 2), self.cfg.arena_half_m, device=self.device),
+            holes=torch.zeros(n, 0, 3, device=self.device),
         )
 
     def _potential(self) -> torch.Tensor:
@@ -439,6 +452,9 @@ class ToyEnv:
             opp_v, opp_w = torch.zeros(n, 2, device=self.device), zeros
             pos_sigma, head_sigma, opp_age, opp_stale = zeros, zeros, zeros, zeros
             known = torch.ones(n, dtype=torch.bool, device=self.device)
+
+        self.our_tracked = torch.cat([our_xy, our_yaw[:, None]], 1)
+        self.opp_tracked = torch.cat([opp_xy, opp_yaw[:, None]], 1).where(known[:, None], math.nan)
 
         c, s = torch.cos(our_yaw), torch.sin(our_yaw)
         rel = opp_xy - our_xy
