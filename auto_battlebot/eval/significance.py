@@ -7,6 +7,12 @@ import argparse
 import numpy as np
 import pandas as pd
 
+from auto_battlebot.eval.bootstrap import (
+    percentile_interval,
+    resample_index,
+    resample_ratio,
+    verdict,
+)
 from auto_battlebot.eval.dataset import LEVELS
 from auto_battlebot.eval.metrics import (
     HEADING_ACC_KEY,
@@ -27,39 +33,30 @@ DETECTION_METRICS = ("recall", "precision", "f1", "localization_recall")
 KEYPOINT_METRICS = ("kp_err_px", PCK_KEY, "kp_heading_err_deg", HEADING_ACC_KEY)
 
 
-def _resample_ratio(
-    per_frame_num: np.ndarray, per_frame_den: np.ndarray, resample_idx: np.ndarray
-) -> np.ndarray:
-    """Ratio sum(num)/sum(den) over each resampled frame set; nan where den == 0."""
-    n = per_frame_num[resample_idx].sum(axis=1)
-    d = per_frame_den[resample_idx].sum(axis=1)
-    return np.where(d > 0, n / np.where(d > 0, d, 1.0), np.nan)
-
-
 def _metric_samples(stats: dict, metric: str, level: str, idx: np.ndarray) -> np.ndarray:
     """Bootstrap distribution of metric over the resamples in idx."""
     if metric in DETECTION_METRICS:
         c = stats["pr"][level]
         tp, fp, fn, wr = c["tp"], c["fp"], c["fn"], c["wrong"]
         if metric == "recall":
-            return _resample_ratio(tp, tp + wr + fn, idx)
+            return resample_ratio(tp, tp + wr + fn, idx)
         if metric == "precision":
-            return _resample_ratio(tp, tp + wr + fp, idx)
+            return resample_ratio(tp, tp + wr + fp, idx)
         if metric == "localization_recall":
-            return _resample_ratio(tp + wr, tp + wr + fn, idx)
-        p = _resample_ratio(tp, tp + wr + fp, idx)
-        r = _resample_ratio(tp, tp + wr + fn, idx)
+            return resample_ratio(tp + wr, tp + wr + fn, idx)
+        p = resample_ratio(tp, tp + wr + fp, idx)
+        r = resample_ratio(tp, tp + wr + fn, idx)
         s = p + r
         return np.where(s > 0, 2 * p * r / np.where(s > 0, s, 1.0), 0.0)
     k = stats["kp"]
     if metric == "kp_err_px":
-        return _resample_ratio(k["err_sum"], k["err_cnt"], idx)
+        return resample_ratio(k["err_sum"], k["err_cnt"], idx)
     if metric == PCK_KEY:
-        return _resample_ratio(k["pck_cnt"], k["err_cnt"], idx)
+        return resample_ratio(k["pck_cnt"], k["err_cnt"], idx)
     if metric == "kp_heading_err_deg":
-        return _resample_ratio(k["head_err_sum"], k["head_cnt"], idx)
+        return resample_ratio(k["head_err_sum"], k["head_cnt"], idx)
     if metric == HEADING_ACC_KEY:
-        return _resample_ratio(k["head_correct"], k["head_cnt"], idx)
+        return resample_ratio(k["head_correct"], k["head_cnt"], idx)
     raise KeyError(metric)
 
 
@@ -68,10 +65,8 @@ def run_significance(
 ) -> pd.DataFrame:
     """Paired-bootstrap each candidate against the baseline on the same resampled frames."""
     n = stats_by_candidate[baseline]["n_frames"]
-    rng = np.random.default_rng(args.seed)
-    idx = rng.integers(0, n, size=(args.bootstrap, n))
+    idx = resample_index(n, args.bootstrap, args.seed)
     full = np.arange(n)[None, :]
-    lo_pct, hi_pct = 100 * args.alpha / 2, 100 * (1 - args.alpha / 2)
 
     plan = [(m, level) for level in LEVELS for m in DETECTION_METRICS]
     available = keypoint_metrics_from_stats(stats_by_candidate[baseline]["kp"])
@@ -88,16 +83,7 @@ def run_significance(
             diff = _metric_samples(cand, metric, level, idx) - _metric_samples(
                 base, metric, level, idx
             )
-            if np.all(np.isnan(diff)):
-                lo = hi = float("nan")
-                verdict = "n/a"
-            else:
-                lo, hi = (float(v) for v in np.nanpercentile(diff, [lo_pct, hi_pct]))
-                if lo > 0 or hi < 0:
-                    improved = (cand_pt - base_pt > 0) == (metric in HIGHER_IS_BETTER)
-                    verdict = "better" if improved else "worse"
-                else:
-                    verdict = "ns"
+            lo, hi = percentile_interval(diff, args.alpha)
             rows.append(
                 {
                     "candidate": name,
@@ -109,7 +95,7 @@ def run_significance(
                     "delta": cand_pt - base_pt,
                     "ci_low": lo,
                     "ci_high": hi,
-                    "verdict": verdict,
+                    "verdict": verdict(cand_pt - base_pt, lo, hi, metric in HIGHER_IS_BETTER),
                 }
             )
     return pd.DataFrame(rows)
