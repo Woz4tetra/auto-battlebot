@@ -197,6 +197,18 @@ def test_one_touch_restarts_the_disengaged_clock() -> None:
     assert not result.of(EventKind.DISENGAGED)
 
 
+def test_a_lost_opponent_is_not_disengaged() -> None:
+    result = score(bout(held(FAR, 20), opponent_pose=held(UNTRACKED, 20)))
+    assert not result.of(EventKind.DISENGAGED)
+
+
+def test_disengaged_runs_through_a_dropout_and_counts_only_tracked_time() -> None:
+    result = score(bout(held(FAR, 10), held(UNTRACKED, 1), held(FAR, 10)))
+    (event,) = result.of(EventKind.DISENGAGED)
+    assert (event.start_s, event.end_s) == pytest.approx((0.0, 21.0))
+    assert event.credited_s == pytest.approx(20.0)
+
+
 def test_an_unrecorded_signal_has_no_denominator() -> None:
     result = score(bout(held(FAR, 1), arena_half_m=(math.nan, math.nan)))
     for name in ("stuck", "flips", "hazard_entries", "guard_limited", "command_saturated"):

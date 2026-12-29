@@ -267,6 +267,16 @@ class _IntervalScorer:
             events.append(self.event(EventKind.STUCK, mask, span, wedge_in_edge_gap=trapped))
         return events
 
+    def disengaged(self) -> list[Event]:
+        apart = ~self.state.contact
+        seen_apart = apart & self.state.tracked
+        needed_s = self.profile.disengaged.min_s - _DURATION_TOLERANCE_S
+        return [
+            self.event(EventKind.DISENGAGED, seen_apart, span)
+            for span in self.spans(apart, bridge=False)
+            if self.seconds(seen_apart, span) >= needed_s
+        ]
+
     def contacts(self, active_s_before: float) -> list[Contact]:
         elapsed = active_s_before + np.cumsum(self.weight_s) - self.weight_s
         bearing = np.degrees(self.state.their_bearing)
@@ -285,9 +295,7 @@ class _IntervalScorer:
             *self.stuck(),
             *self.lasting(EventKind.FLIP, state.upside_down, profile.flip.min_s, bridge=False),
             *self.lasting(EventKind.HAZARD_ENTRY, state.in_hole, 0.0),
-            *self.lasting(
-                EventKind.DISENGAGED, ~state.contact, profile.disengaged.min_s, bridge=False
-            ),
+            *self.disengaged(),
         ], not_closing
 
 

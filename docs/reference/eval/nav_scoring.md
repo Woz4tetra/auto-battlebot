@@ -53,7 +53,7 @@ Mk3's tracked heading to our centre.
 | `stuck` | Slow within `stuck.wall_gap_m` of a wall for `stuck.min_s`, with no back wedge. Marked `wedge_in_edge_gap` when the wedge was at the wall under command for over half of it |
 | `flip` | Upside down for `flip.min_s` |
 | `hazard_entry` | Our centre inside a hole |
-| `disengaged` | No contact for `disengaged.min_s` |
+| `disengaged` | No contact for `disengaged.min_s` with both robots tracked. A dropout does not restart the clock, and its time does not count |
 
 Samples of one kind up to `contact.merge_gap_s` apart join into one event. The gap earns no time:
 `active_s` sums only the samples that met the rule, and the minimum durations apply to it. A longer
