@@ -29,6 +29,7 @@ dependencies = [
   "av",
   "pyyaml>=6.0",
   "pandas",
+  "pyarrow",
   "onnxscript",
   "natsort",
   "gdown",
