@@ -23,18 +23,48 @@ contact with the weapon end, not a strike.
 
 ![Mk3 with its tracked heading, seconds into the recording](assets/2026-12-29_mk3_front_keypoint.jpg)
 
+## Mk2's pose is its axle
+
+The hull has to sit 0.043 m ahead of the tracked pose. I checked the recordings, the CAD and the
+simulator:
+
+| Check | 22-09-22 | 02-16-22 |
+| --- | --- | --- |
+| Published Mk2 pose against its keypoint midpoint, median | 45.4 mm behind | 44.9 mm behind |
+| Published Mk3 pose against its keypoint midpoint, median | 10.4 mm ahead | 10.5 mm ahead |
+| Recorded body cube against the pose, Mk2 / Mk3 | 43 mm ahead / 0 | 43 mm ahead / 0 |
+
+- In the CAD, Mk2's keypoint midpoint is 45.45 mm ahead of the axle, so the published pose is the
+  axle. The motion agrees roughly: turning below 0.4 m/s, the point that does not slip sideways is
+  29 to 51 mm behind the midpoint. Faster turns slide too much to use.
+- Mk3's CAD model has its bounding-box centre 10.4 mm ahead of its keypoint midpoint, so her pose is
+  her footprint centre. Warp and the lockstep world centre her 0.2225 by 0.2535 m box on her pose.
+- Mk2's collision mesh, resting on the skid, spans 0.025 m behind the axle to 0.1105 m ahead.
+
 ## Before and after
 
-| | Before | After |
+| | Old scorer | Shared scorer |
 | --- | --- | --- |
 | Autonomous time | 85.4 s | 60.0 s |
-| Strikes / back wedges | 13 (9.1/min) | 14, 11.34 s |
-| Pins | not scored | 4, 6.20 s credited |
+| Strikes / back wedges | 13 (9.1/min) | 14, 13.90 s |
+| Pins | not scored | 5, 8.83 s credited |
 | Hits taken | 3 (2.1/min) | 3 (3.0/min) |
 | Danger time / weapon exposure | 1.47 s, 1.7% | 1.60 s, 2.7% |
 | Still without contact / stuck | 35.1 s, 41% | 4.94 s in 2 events, both at the edge gap |
 | Both robots tracked | 88% | 83% |
-| Net exchange | not scored | +8.5 s/min |
+| Net exchange | not scored | +13.7 s/min |
+
+The first version of the shared scorer centred Mk2's hull on the axle. Moving it changed these:
+
+| | Hull on the axle | Hull 0.043 m ahead |
+| --- | --- | --- |
+| Back wedges | 14, 11.34 s | 14, 13.90 s |
+| Pins | 4, 6.20 s | 5, 8.83 s |
+| Net exchange | +8.5 s/min | +13.7 s/min |
+| Hits, exposure, stuck | 3, 1.60 s, 4.94 s | 3, 1.60 s, 4.94 s |
+
+On 02-16-22 net exchange went from +5.9 to +14.2 s/min, wedge time from 10.80 to 16.45 s, pins from
+3.96 to 6.38 s and exposure from 1.05 to 1.18 s. Hits stayed at 3.
 
 ## Why each number moved
 
@@ -50,14 +80,14 @@ Running the old rules on the new intervals separates the gate from the rules.
   The scorer counts 60.0 s because the time between an interval's start and its first track sample
   is dropped, about 27 ms on each of 17 intervals. No strike or hit was in the removed time, so the
   gate changes rates and leaves the counts alone.
-- **Strikes to back wedges.** The old rule needed centres within 0.20 m and the opponent within 35
-  degrees of our nose. The new one measures from the wedge box to Mk3's footprint, so corner and
-  angled contacts count: 27.24, 35.68, 45.52 and 81.48 s are new. The strikes at 31.48, 32.59 and
-  33.46 s are one wedge of 1.85 s, and those at 200.06 and 200.77 s are one of 2.90 s. The other
-  eight strikes match one wedge each.
+- **Strikes to back wedges.** The old rule needed the poses within 0.20 m and the opponent within 35
+  degrees of our nose. The new one measures from the wedge box to Mk3's footprint. The 13 strikes
+  fall inside 8 wedges, because contacts up to 0.5 s apart are one event. The other 6 wedges had no
+  strike: 35.68, 40.74, 44.82, 46.24, 46.94 and 81.24 s. Those at 40.74, 46.24 and 46.94 s hold
+  under 0.1 s of contact each.
 - **Hits.** The same three contacts, at 28.73, 85.81 and 200.12 s. The rate rises with the shorter
   denominator.
-- **Exposure.** Hull gap within 0.10 m replaced centre distance within 0.30 m, which adds 0.13 s.
+- **Exposure.** Hull gap within 0.10 m replaced pose distance within 0.30 m, which adds 0.13 s.
   The rest of the rise from 1.7% to 2.7% is the denominator.
 - **Stuck.** Still time counted a parked robot anywhere. Stuck needs a wall, so it keeps 4.94 s, at
   190.4 and 192.4 s. The video shows Mk2's nose against the 2x4 there.
@@ -65,23 +95,38 @@ Running the old rules on the new intervals separates the gate from the rules.
 
 ## What limits these numbers
 
-Mk2's tracked heading was visibly wrong during contact and at the wall. At 27.4, 85.0, 85.3 and
-190.4 to 191.0 s the footprint drawn from the track is roughly 40 to 90 degrees off the robot in the video, judged by eye.
-Wedge contact and the edge-gap mark depend on that heading. The scorer has no precision or recall
-until #251.
+Mk2's tracked heading was visibly wrong during contact and at the wall. With the hull in the right
+place, the drawn footprint is still turned roughly 40 to 90 degrees from the robot in the video at
+27.4, 85.3, 190.4 to 191.0 and 230.5 s, judged by eye. Wedge contact and the edge-gap mark depend on
+that heading. The scorer has no precision or recall on recordings until #251.
 
 ## Simulated episodes
 
 The checkpoint `rl_nav_ppo_p4_s7_2026-10-18_04-04-10` on 128 `EVAL` holdout episodes, seed 2026, run
-twice because Warp is not reproducible. The tracked columns are the shared scorer. The contact columns are
-the environment's own MuJoCo counts, which the scorer never sees.
+twice because Warp is not reproducible. Each run is scored with both hull positions, so the columns
+differ only in geometry. The contact column is the environment's own MuJoCo count, which the scorer
+never sees.
 
-| Per episode | Tracked, run 1 | Contact, run 1 | Tracked, run 2 | Contact, run 2 |
-| --- | --- | --- | --- | --- |
-| Back wedges / strikes | 5.08 | 5.71 | 5.05 | 5.76 |
-| Hits taken | 1.47 | 2.22 | 1.45 | 2.08 |
-| Flips | 0.08 | 0.15 | 0.10 | 0.12 |
-| Hole entries | 0.04 | 0.07 | 0.05 | 0.09 |
+| Per episode, run 1 / run 2 | Hull on the axle | Hull 0.043 m ahead | MuJoCo contact |
+| --- | --- | --- | --- |
+| Back wedges / strikes | 4.84 / 5.09 | 4.63 / 5.03 | 5.45 / 5.95 |
+| Hits taken | 1.45 / 1.55 | 1.70 / 1.87 | 2.71 / 2.20 |
+| Flips | 0.09 / 0.12 | 0.09 / 0.12 | 0.15 / 0.13 |
+| Hole entries | 0.04 / 0.06 | 0.04 / 0.06 | 0.06 / 0.08 |
+
+| Policy steps against contact, run 1 / run 2 | Hull on the axle | Hull 0.043 m ahead |
+| --- | --- | --- |
+| Hull contact, precision | 0.31 / 0.24 | 0.37 / 0.29 |
+| Hull contact, recall | 0.49 / 0.44 | 0.76 / 0.72 |
+| Wedge outside the arc, precision | 0.34 / 0.31 | 0.31 / 0.30 |
+| Wedge outside the arc, recall | 0.38 / 0.38 | 0.68 / 0.71 |
+
+The new position finds contact far more often and brings the hit count closer. The wedge count moved
+slightly further from the strike count, and its correlation with strikes across episodes fell from
+0.94 and 0.95 to 0.89 in both runs. Wedge steps nearly doubled while wedge events fell, so more touches
+join into one event. About two thirds of the steps scored as contact had none in MuJoCo: the scorer
+accepts a 2 cm gap and reads estimated poses. `contact.gap_m` stays at its first guess until #251.
 
 The environment counts another hit for every 0.5 s spent in the arc, and counts a pitch over 80
-degrees as a flip. Net exchange was -12.7 and -12.6 s/min, and weapon exposure 9.0% and 9.8%.
+degrees as a flip. With the hull in place, net exchange was -11.9 and -13.1 s/min, and weapon
+exposure 10.7% and 7.5%.

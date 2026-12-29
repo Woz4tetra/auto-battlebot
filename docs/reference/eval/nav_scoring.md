@@ -41,18 +41,34 @@ to `runner/autonomy_on_s`, and the report says arming is unknown.
 
 ## Events
 
-Each interval is scored on its own, so no event spans two. Geometry uses the footprints in the
-profile. Contact means the two hulls are within `contact.gap_m`. The weapon arc is measured from
-Mk3's tracked heading to our centre.
+Each interval is scored on its own, so no event spans two. Contact means the two hulls are within
+`contact.gap_m`.
+
+Mk2's tracked pose is its axle and Mk3's is its footprint centre. `our_robot.footprint_center_x_m`
+puts Mk2's hull 0.043 m ahead of the pose, from 0.0255 m behind the axle to 0.1115 m ahead. The
+wedge box runs from `wedge_back_x_m` ahead of the axle to the nose of that hull. Tests hold the
+offset and both sizes to `config/_common.toml`, and Mk2's hull to its collision mesh within 2 mm.
+
+| Quantity | Measured from | In training (`warp_nav.py`) |
+| --- | --- | --- |
+| Hull gap, wedge gap, wall gaps | Mk2's hull and wedge boxes | MuJoCo contacts on the collision mesh |
+| Weapon arc: bearing off Mk3's heading | axle | axle for the danger term, the contact point for hits and strikes |
+| Centre distance: closing rule, `min dist` | axle | axle in the danger term |
+| Hazard entry | axle | axle in the hole term |
+| `our bearing`: Mk3 off our heading | axle | axle in the observation |
+| Our speed, for pins and stuck | axle | axle |
+
+Tracks give no contact point, so contacts use the axle's bearing too. One arc for every rule means
+a contact is either a hit candidate or a back wedge, never both.
 
 | Event | Rule |
 | --- | --- |
-| `hit_taken` | Contact inside the arc, and the centres closed by `hit.closing_distance_m` within `hit.closing_window_s`. With no track in that window it counts |
+| `hit_taken` | Contact inside the arc, and the distance from our axle to Mk3's centre fell by `hit.closing_distance_m` within `hit.closing_window_s`. With no track in that window it counts |
 | `back_wedge` | Our wedge box within `contact.gap_m` of the opponent, outside the arc |
 | `pin` | A back wedge held `pin.min_s` with the opponent slow, or moving with us while we drive forward. Credit stops at `pin.cap_s` |
 | `stuck` | Slow within `stuck.wall_gap_m` of a wall for `stuck.min_s`, with no back wedge. Marked `wedge_in_edge_gap` when the wedge was at the wall under command for over half of it |
 | `flip` | Upside down for `flip.min_s` |
-| `hazard_entry` | Our centre inside a hole |
+| `hazard_entry` | Our axle inside a hole |
 | `disengaged` | No contact for `disengaged.min_s` with both robots tracked. A dropout does not restart the clock, and its time does not count |
 
 Samples of one kind up to `contact.merge_gap_s` apart join into one event. The gap earns no time:
