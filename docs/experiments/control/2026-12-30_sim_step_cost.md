@@ -1,8 +1,8 @@
 # Kinematic sim step cost, 30 December 2026
 
-The Python loop around the Mk2 MuJoCo plant costs about ten times the physics step it wraps. At
-1 ms physics the plant runs 8.1 times faster than real time on one megamind core. The bare
-`mj_step` on the same model and state runs 86.5 times faster.
+On one megamind core the Mk2 plant with its Python firmware mixer ran at 8.1× real time.
+The bare `mj_step` loop ran at 86.5× on the same model. It held the last actuator values
+and continued from the first loop's final state.
 
 This sizes the rate requirements in [the sparring sim plan](../../plans/sparring_sim_plan.md).
 
@@ -13,7 +13,9 @@ This sizes the rate requirements in [the sparring sim plan](../../plans/sparring
 - `simulation/sim_mr_stabs_mk2.toml`, `our_robot.mujoco.timestep` overridden to 1 ms, two moving
   hazard blocks placed in the arena
 - 500 ticks of 20 ms (10 s of sim time), command `(0.6, ±0.3)` with the sign flipped every 25 ticks
-- no firmware model, no opponent logic, no sensing model and no socket in the plant loop
+- `MujocoPlant.step` calls `ClosedLoopSim.step`, including the Python `FirmwareMixer`, motor
+  model and contact checks. The plant loop excludes the x86 firmware, opponent logic,
+  sensing model and socket.
 
 ## Results
 
@@ -30,19 +32,20 @@ Three runs of the script below.
 
 One earlier run at the config's own 2 ms timestep took 1.82 ms per 20 ms tick (11× real time).
 
-## What the numbers bound
+## What the numbers tell us
 
-- A 20 ms tick at 1 ms physics costs 2.5 ms in the Python loop (20 × 122.7 µs). A real-time
-  sparring bout spends 12% of each tick on physics before any firmware runs.
-- 91% of the Python loop's time is outside `mj_step` (11.6 of 122.7 µs is physics).
-- A native inner loop cannot beat 11.6 µs per 1 ms substep on this model. At a 50 Hz decision
-  rate that is at most 4,300 decisions per second per core.
+- A 20 ms tick took 2.45 ms on average (20 × 122.7 µs). Scaling that mean to four substeps
+  gives 0.49 ms. R1 needs a measured 99th percentile with the complete sparring workload.
+- The bare loop cost about 9% of the plant loop's mean. Its different inputs and contact
+  history make this a comparison of two workloads. Profile the full loop before deciding
+  which work to move to C++.
+- A 37-byte echo omits frame construction, queues and backpressure. Today's 640 × 360
+  frame carries 1,612,800 bytes of RGB and depth alone (3 + 4 bytes per pixel).
 
 ## Not measured
 
-- The cost of the compiled firmware and a `ctypes` call per loop pass. No x86 firmware build
-  exists yet.
-- The navigation binary's share of a lockstep tick.
+- The cost of the compiled firmware, its pass schedule or a `ctypes` call per pass.
+- A second dynamic robot, the navigation binary, the player link, recording or rendering.
 - Anything on pathfinder.
 
 ## Script
@@ -105,4 +108,49 @@ for _ in range(repeats):
     near.sendall(payload)
     near.recv(4096)
 print(f"socket round trip: {1e6 * (time.perf_counter() - start) / repeats:.1f} us")
+```
+
+## Four-step blocks, 31 December 2026
+
+On megamind at `1fc74911`, the plant, mixer and profile match `cd902467`. A separate count
+found 20 calls to `FirmwareMixer.step` in one 20 ms tick. The timed runs used a fresh plant
+each time, with the counter removed. Each run covered 2,500 calls of 4 ms and the same
+10 s drive as above. These are plant-only samples under the load at the time of the run.
+
+| Run | p50 (ms) | p95 (ms) | p99 (ms) | Max (ms) |
+|---|---:|---:|---:|---:|
+| 1 | 0.7394 | 0.8040 | 0.8554 | 1.0748 |
+| 2 | 0.7466 | 0.8518 | 0.9006 | 1.0502 |
+| 3 | 0.7399 | 0.8091 | 0.8624 | 1.0612 |
+
+To repeat the block measurement, keep the imports and setup through `blocks` above and
+replace the remaining script with this loop.
+
+```python
+from unittest.mock import patch
+
+import numpy as np
+
+from auto_battlebot.mujoco_sim.firmware import FirmwareMixer
+
+
+def reset_plant():
+    plant = make_plant(cfg.our_robot, cfg.arena.width, cfg.arena.height, [], blocks)
+    plant.set_moving_blocks([(0.3, 0.1, 0, 0.168), (0.85, 0.75, 0, 0.2)])
+    return plant
+
+
+plant = reset_plant()
+with patch.object(FirmwareMixer, "step", autospec=True, side_effect=FirmwareMixer.step) as calls:
+    plant.step(0.6, 0.3, 0.020)
+    assert calls.call_count == 20
+
+for _ in range(3):
+    plant = reset_plant()
+    samples = []
+    for i in range(2500):
+        start = time.perf_counter_ns()
+        plant.step(0.6, 0.3 if i % 250 < 125 else -0.3, 0.004)
+        samples.append((time.perf_counter_ns() - start) / 1e6)
+    print(np.round(np.percentile(samples, [50, 95, 99, 100]), 4))
 ```
