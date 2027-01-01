@@ -69,7 +69,7 @@
 <title>agent</title>
 <path fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.4" d="M663.31,-732.35C663.31,-732.35 520.31,-732.35 520.31,-732.35 514.31,-732.35 508.31,-726.35 508.31,-720.35 508.31,-720.35 508.31,-700.35 508.31,-700.35 508.31,-694.35 514.31,-688.35 520.31,-688.35 520.31,-688.35 663.31,-688.35 663.31,-688.35 669.31,-688.35 675.31,-694.35 675.31,-700.35 675.31,-700.35 675.31,-720.35 675.31,-720.35 675.31,-726.35 669.31,-732.35 663.31,-732.35"/>
 <text text-anchor="middle" x="591.81" y="-713.75" font-family="Helvetica,sans-Serif" font-size="12.00">Agent report&#45;back</text>
-<text text-anchor="middle" x="591.81" y="-700.75" font-family="Helvetica,sans-Serif" font-size="12.00">auto_battlebot.ci.status</text>
+<text text-anchor="middle" x="591.81" y="-700.75" font-family="Helvetica,sans-Serif" font-size="12.00">forge status &#45;&#45;wait</text>
 </g>
 <!-- ts_serve -->
 <g id="node6" class="node">
@@ -106,7 +106,7 @@
 <polyline fill="none" stroke="#facc15" stroke-width="1.4" points="749.31,-901.59 749.31,-895.59 "/>
 <polyline fill="none" stroke="#facc15" stroke-width="1.4" points="755.31,-895.59 749.31,-895.59 "/>
 <text text-anchor="middle" x="627.81" y="-882.99" font-family="Helvetica,sans-Serif" font-size="12.00">read&#45;only token</text>
-<text text-anchor="middle" x="627.81" y="-869.99" font-family="Helvetica,sans-Serif" font-size="12.00">~/.config/auto&#45;battlebot/forgejo_token</text>
+<text text-anchor="middle" x="627.81" y="-869.99" font-family="Helvetica,sans-Serif" font-size="12.00">~/.config/forge/forgejo_token</text>
 </g>
 <!-- token&#45;&gt;agent -->
 <g id="edge8" class="edge">
