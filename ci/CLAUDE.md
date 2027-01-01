@@ -38,40 +38,13 @@ Topology diagram: `docs/diagrams/forgejo_ci_topology.svg`.
 Set up a dev machine's remotes, `forgejo` SSH host and branch prefix with
 `scripts/setup_git_remotes.sh --prefix <name> --identity <key>` (`docs/setup/git_remotes.md`).
 
-```bash
-git remote -v   # origin = forgejo:beb/auto-battlebot.git (fetch, push); github = fetch only, push DISABLED
-scripts/forge branch new <slug> --problem "<sentence>" --criterion "<check>"  # issue + branch <prefix>/<issue>-<slug> off origin/main
-scripts/forge branch new <slug> --problem ... --criterion ... -w .claude/worktrees/<name>  # same, in a new worktree
-scripts/forge branch new <slug> --issue N [-w .claude/worktrees/<name>]  # branch <prefix>/N-<slug> for open issue N, no new issue
-scripts/forge branch new --field <slug> --problem ... --criterion ...  # Forgejo down: field/<slug>, no issue, no fetch
-scripts/forge branch promote [field/<slug>]  # open the stored issue, rename to <prefix>/<issue>-<slug>
-scripts/forge branch push-github  # push the current field/ branch to GitHub by URL
-scripts/forge branch prune [--yes]  # list, or remove, local branches and worktrees of merged PRs
-scripts/forge pr create [-t <title>] [-b <body>]  # PR from the current branch into main, Closes #<issue>; no -F, use -b "$(cat <file>)"
-scripts/forge pr view --comments # current branch's PR, with review comments
-scripts/forge pr edit [N] -t <title> -b <body> | -F <file>  # change a PR's title or body, default: current branch's PR
-scripts/forge pr close [N] [-c <comment>]  # close without merging, default: current branch's PR; its issue stays open
-scripts/forge pr list
-scripts/forge issue list [-s open|closed|all] [-l <label>] [-S <words>]  # issues only, no PRs
-scripts/forge issue view N --comments
-scripts/forge issue create -t <title> -b <body> | -F <file>  # issue with no branch
-scripts/forge issue edit N -t <title> -b <body> | -F <file>
-scripts/forge issue close N [-c <comment>]  # also reopen
-scripts/forge issue comment N "<body>" | -F <file>  # prefixed 'Claude: '
-scripts/forge run list
-scripts/forge run view [N|URL] --log-failed
-scripts/forge status --wait HEAD  # exit 0 success, 1 failure, 2 pending, 3 unknown or dirty, 4 unreachable
-```
+`git remote -v` then shows `origin` at `forgejo:beb/auto-battlebot.git` for fetch and push, and
+`github` with push `DISABLED`.
 
-- `scripts/forge` hands over to the installed `forge`, a uv tool from `beb/forge-cli`.
+- Branches, PRs, issues and CI status go through `forge`, a uv tool from `beb/forge-cli`. Its
+  README lists the commands, options and exit codes, and `forge <group> --help` prints them.
   `scripts/setup_git_remotes.sh` installs it and its Claude Code plugin, whose PreToolUse hooks are
-  the branch guard and the CI wait guard. The `beb/forge-cli` README covers how
-  the commands, config and hooks behave. Change them there, in their own PR.
-- `-F <file>` exists only on `pr edit`, `issue create`, `issue edit` and `issue comment`. `pr create`
-  and `pr reply` reject it with `unrecognized arguments` and post nothing; pass a body file as
-  `-b "$(cat <file>)"`. Check the URL `pr create` prints before moving on.
-- `issue comment` and `issue close -c` prefix the body with `Claude: `, as `pr reply` does,
-  because the token posts as the user. `issue create` and `issue edit` do not.
+  the branch guard and the CI wait guard. Change any of them there, in their own PR.
 - `push-github` pushes by the `github` fetch URL because the remote's push URL is `DISABLED`. A
   GitHub-only `field/` branch is never touched by `github-sync`, which deletes only branches it
   pushed itself.
@@ -101,20 +74,21 @@ scripts/forge status --wait HEAD  # exit 0 success, 1 failure, 2 pending, 3 unkn
   `workflow_dispatch` always runs. Forgejo runs `schedule` only from the default branch, so a
   nightly change takes effect after it merges.
 - A failed nightly opens a Forgejo issue. The `report` job (`needs` both verify callers, `if:
-  failure()`) runs `python3 -m auto_battlebot.ci.nightly_issue` with `github.token`. It names each
-  failed job and its failed steps, leaving out the runner's `Set up job` and `Complete job`, in the
-  title `Nightly failed: <job> / <steps>; ...`. An open issue with that exact title gets a comment
-  instead of a second issue. `--dry-run --run-id <id>` prints what a past run would post, given
-  `GITHUB_SERVER_URL`, `GITHUB_REPOSITORY` and `FORGEJO_TOKEN`.
-- `auto_battlebot/ci/forge_api.py` is the client for `nightly_issue` and `playback comment`. Jobs
-  use it, not `forge`, because no runner has `forge` installed.
+  failure()`) runs `forge run report-failure --job-names` with `github.token`. The title is
+  `Nightly failed: <job> / <steps>; ...`, without the runner's `Set up job` and `Complete job`. An
+  open issue with that exact title gets a comment instead of a second issue.
+- Workflows call `"$HOME/bin/forge"`, which only megamind's `ci` has, so those jobs run on `x86`.
+  It needs forge-cli 0.3.0 or later and no config, and it does not update itself. To upgrade it,
+  run `uv build --wheel` in a `beb/forge-cli` checkout, then as `ci` run
+  `~/forge-cli/bin/pip install --no-index <wheel>`. bs_dodo's nightly uses the same install.
 - `compare.yml` checks out the dispatched `main` for the harness and adds worktrees
   `sides/base` (merge base) and `sides/head` (`refs/pull/<n>/head`). Each side gets this
   checkout's `ci/link_data.sh --data-only` and `ci/build_engines.sh --root sides/<side>`, and a
   release build of `auto_battlebot` in `sides/<side>/build/`; `playback check --app-root sides/<side>` runs that
   build from that tree, so its `config/` applies. Base runs first and writes `compare_ref/`; head
-  is gated on it with `--runs 1`. Neither side's gate fails the run. Start it from Actions >
-  compare > Run workflow.
+  is gated on it with `--runs 1`. Neither side's gate fails the run. The Jetson job passes the
+  comment's text to a `comment` job on x86, which posts it with `forge issue comment`. Start it from
+  Actions > compare > Run workflow.
 - `ci/link_data.sh` links `~ci/ci-data/{svo,models,third_party/foxglove}` and a venv into the
   checkout, re-points the venv's editable install at it (`pip install -e . --no-deps`), and runs
   `npm ci --prefix web` with a cache in `~ci/ci-data/npm`. `--data-only` links `~ci/venv` and

@@ -97,7 +97,7 @@ stamp_build_version() {
 }
 warn_on_ci_status() {
     local out
-    if ! out=$(timeout 15 "$PROJECT_ROOT/scripts/forge" --timeout 5 status --root "$PROJECT_ROOT" HEAD 2>&1); then
+    if ! out=$(timeout 15 forge --timeout 5 status --root "$PROJECT_ROOT" HEAD 2>&1); then
         echo "WARNING: deploying a commit without green CI: ${out//$'\n'/; }"
     fi
 }

@@ -12,7 +12,7 @@ Every branch starts from a Forgejo issue, experiment and throwaway branches incl
 reach `main` only through a Forgejo PR, one PR per independent change.
 
 1. Open the issue and branch off `origin/main` in one step:
-   `scripts/forge branch new <slug> --problem "<sentence>" --criterion "<check>" ...
+   `forge branch new <slug> --problem "<sentence>" --criterion "<check>" ...
    -w .claude/worktrees/<name>`. It names the branch `<prefix>/<issue>-<slug>`.
    `--problem` is one sentence naming the problem, not the fix. Each `--criterion` is one
    checkable condition for done (a test passes, a metric clears a number, a doc says X).
@@ -20,7 +20,7 @@ reach `main` only through a Forgejo PR, one PR per independent change.
    without opening another.
 2. Set up the worktree: `docs/guides/git_worktrees.md`.
 3. Once the change is committed and `scripts/lint` and `scripts/verify --changed` pass, push the
-   branch and open the PR with `scripts/forge pr create -b "$(cat <file>)"` (it has no `-F`),
+   branch and open the PR with `forge pr create -b "$(cat <file>)"` (it has no `-F`),
    which adds `Closes #<issue>` to the body. Don't wait to be asked. Say in the PR body what is
    not yet run (a hardware check, a replay).
 
@@ -158,13 +158,13 @@ checks only the `src/*.cpp` the branch changed) and refuses the push on a failur
 skips it; use that only when the user asks. Review happens on the Forgejo PR. CI, forge and
 mirror details: `ci/CLAUDE.md`.
 
-After a push, start `scripts/forge status --wait HEAD` as a background Bash task
+After a push, start `forge status --wait HEAD` as a background Bash task
 right away, before any edit, and keep answering the user. When it exits, report the result with
 the run URL; a red run reopens the task. Don't close a task while its wait runs. The wait holds a
 per-worktree lock, and the `forge` plugin's wait guard refuses edits and git writes (commit, push,
 rebase, reset, checkout) in that worktree until it exits. Push a `<prefix>/<issue>-<slug>` branch to Forgejo without
 asking; push to `main` or to GitHub only when the user asks.
-`scripts/forge run view --log-failed` prints the failed steps' logs.
+`forge run view --log-failed` prints the failed steps' logs.
 ## Docs layout
 
 `docs/README.md` indexes every folder. A new doc goes in the first folder that fits:
