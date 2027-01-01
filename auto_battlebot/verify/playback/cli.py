@@ -6,7 +6,6 @@ import argparse
 import sys
 from pathlib import Path
 
-from auto_battlebot.ci.status import forge_from_env
 from auto_battlebot.paths import REPO_ROOT
 from auto_battlebot.verify.playback import compare_comment, metrics_report
 from auto_battlebot.verify.playback.check import check
@@ -57,10 +56,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--out", type=Path, help=f"Default: a new file in {metrics_report.SPOOL_DIR}"
     )
     report.add_argument("--spool", action="store_true", help="Spool the document as well as --out")
-    comment = actions.add_parser("comment", help="Post a compare run's PR comment")
-    comment.add_argument("--pr", type=int, required=True)
+    comment = actions.add_parser("comment", help="Print a compare run's PR comment")
     comment.add_argument("--base", type=Path, required=True, help="The base side's report")
     comment.add_argument("--head", type=Path, required=True, help="The head side's report")
+    comment.add_argument("--run-url", help="Link to the compare run")
     post = actions.add_parser("post", help="Post every spooled report document")
     post.add_argument("--spool", type=Path, default=metrics_report.SPOOL_DIR)
     history = actions.add_parser("history", help="Print one metric's history")
@@ -106,8 +105,7 @@ def main(argv: list[str] | None = None) -> int:
         return report(args)
     if args.action == "comment":
         base, head = (metrics_report.Report.read(path) for path in (args.base, args.head))
-        forge = forge_from_env()
-        print(f"commented on PR {args.pr}: {compare_comment.post(args.pr, base, head, forge)}")
+        print(compare_comment.body(base, head, args.run_url), end="")
         return 0
     if args.action == "post":
         return metrics_report.post(args.spool)

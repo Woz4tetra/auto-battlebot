@@ -105,8 +105,9 @@ A code file (`.py`, `.cpp`, `.hpp`, `.sh`, `.ts`, `.svelte`, ...) that selects n
 `scripts/lint` sets `core.hooksPath` to `scripts/git-hooks` on its first run, which enables
 `pre-commit` (comment budget on staged files) and `pre-push`.
 
-- `pre-push` reads the refs git is about to push from stdin. A push that only deletes branches
-  skips lint.
+- `pre-push` passes the refs git is about to push to `forge pre-push`, which refuses a Forgejo
+  branch not named `<prefix>/<issue>-<slug>`. Without `forge` installed it prints a warning and goes
+  on. A push that only deletes branches skips lint.
 - Otherwise it runs `scripts/lint --dry-run` over the working tree and exits 1 on a failure,
   which aborts the push. A full dry run took 27 s on the dev box (2026-11-28).
 - It checks the working tree, not the pushed commits, so commit or stash edits first for the

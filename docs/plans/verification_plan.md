@@ -18,7 +18,7 @@ The decisions come from a grilling session on 2026-11-15. The full question and 
 - Phase 1.5 done 2026-11-21; see [Outcome](#outcome-2026-11-21).
 - Phase 2 done 2026-11-21 except grading the 2026-10-25 recordings, which are on neither this
   laptop nor megamind; see [Phase 2 outcome](#phase-2-outcome-2026-11-21).
-- Phase 3 done 2026-11-22 except `--sim`, which waits on nav plan WP-14; see
+- Phase 3 done 2026-11-22 except `--sim`, which waits on #255; see
   [Phase 3 outcome](#phase-3-outcome-2026-11-22).
 
 ## What went wrong
@@ -271,7 +271,7 @@ How it works now: `docs/reference/tools/playback_regression.md`. Measurements:
 - Real-time tier: p95 loop latency 3.50-3.58 ms and 0.17-0.28% frame drops over 5 A/A runs; 189 s.
 - No baseline yet for the Jetson classes; there `--playback` falls back to metric tolerances
   against the x86 baseline until one is recorded on the CI Jetson (phase 5).
-- `--sim` still exits 2: it runs the nav plan 3.5 smoke tier, which lands with nav plan WP-14.
+- `--sim` still exits 2: it runs the nav plan 3.5 smoke tier, which lands with #255.
 
 ### Phase 4: feature map
 
@@ -582,5 +582,5 @@ The script never sends autonomous drive commands; the user drives. HIL runs on d
 
 1. Grade the three 2026-10-25 recordings with `scripts/verify_mcap` when the ZED Box is reachable.
 2. Record lockstep and real-time baselines on the CI Jetson once WP-V13 brings it up.
-3. Wire `--sim` to the nav plan smoke tier when nav plan WP-14 lands.
+3. Wire `--sim` to the nav plan smoke tier when #255 lands.
 4. Start phase 4 (WP-V11a) on go-ahead.
