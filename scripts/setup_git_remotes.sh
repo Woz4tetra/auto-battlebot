@@ -15,7 +15,7 @@ Usage: scripts/setup_git_remotes.sh --prefix <name> [--identity <key>] [--no-aut
 Set up a dev machine to push to Forgejo: origin at $ORIGIN_URL,
 a fetch-only "github" remote (push URL DISABLED; forge branch push-github still
 works), a "forgejo" host in ~/.ssh/config, branch_prefix in
-~/.config/auto-battlebot/forgejo.toml, and core.hooksPath. Safe to re-run.
+~/.config/forge/forgejo.toml, and core.hooksPath. Safe to re-run.
 
   --prefix <name>    branch prefix for forge branch new, e.g. benw
   --identity <key>   private key registered on Forgejo (default ~/.ssh/id_ed25519,
@@ -47,7 +47,8 @@ fi
 
 ROOT="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
 SSH_CONFIG="$HOME/.ssh/config"
-CONFIG_DIR="$HOME/.config/auto-battlebot"
+CONFIG_DIR="$HOME/.config/forge"
+LEGACY_CONFIG_DIR="$HOME/.config/auto-battlebot"
 FORGE_TOML="$CONFIG_DIR/forgejo.toml"
 TOKEN_FILE="$CONFIG_DIR/forgejo_token"
 TODO=()
@@ -104,11 +105,21 @@ ensure_remotes() {
     echo "git: origin -> $ORIGIN_URL, github -> $GITHUB_URL (push DISABLED), hooks -> scripts/git-hooks"
 }
 
+copy_legacy_config() {
+    local name
+    for name in forgejo.toml forgejo_token; do
+        if [ -f "$LEGACY_CONFIG_DIR/$name" ] && [ ! -e "$CONFIG_DIR/$name" ]; then
+            cp -p "$LEGACY_CONFIG_DIR/$name" "$CONFIG_DIR/$name"
+            echo "forge: copied $LEGACY_CONFIG_DIR/$name to $CONFIG_DIR"
+        fi
+    done
+}
+
 ensure_forge_config() {
     mkdir -p "$CONFIG_DIR"
+    copy_legacy_config
     if [ ! -f "$FORGE_TOML" ]; then
-        printf 'url = "%s"\nrepo = "%s"\nbranch_prefix = "%s"\n' \
-            "$FORGEJO_WEB" "$FORGEJO_REPO" "$PREFIX" >"$FORGE_TOML"
+        printf 'url = "%s"\nbranch_prefix = "%s"\n' "$FORGEJO_WEB" "$PREFIX" >"$FORGE_TOML"
         echo "forge: wrote $FORGE_TOML"
     elif grep -qE '^[[:space:]]*branch_prefix[[:space:]]*=' "$FORGE_TOML"; then
         sed -i -E "s|^[[:space:]]*branch_prefix[[:space:]]*=.*|branch_prefix = \"$PREFIX\"|" "$FORGE_TOML"

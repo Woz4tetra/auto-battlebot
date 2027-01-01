@@ -5,6 +5,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Iterator
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -12,6 +13,7 @@ import pytest
 
 from auto_battlebot.ci import status
 from auto_battlebot.ci.field import UNREACHABLE_HINT
+from auto_battlebot.ci.origin import NotOnForgejoError
 from auto_battlebot.json_types import JsonValue
 
 SHA = "a" * 40
@@ -142,14 +144,83 @@ def test_a_dirty_tree_is_unknown_before_any_request(tmp_path: Path) -> None:
     assert result.code == status.UNKNOWN and "dirty" in result.lines[0]
 
 
-def test_forge_config_comes_from_toml_and_token_file(tmp_path: Path) -> None:
-    (tmp_path / "forgejo.toml").write_text('url = "https://forge/forgejo/"\nrepo = "beb/r"\n')
-    (tmp_path / "token").write_text("abc\n")
-    loaded = status.load_forge(tmp_path / "forgejo.toml", tmp_path / "token")
-    assert loaded == status.Forge("https://forge/forgejo", "beb/r", "abc")
+@dataclass(frozen=True)
+class Home:
+    config: Path
+    legacy: Path
+    checkout: Path
 
 
-def test_forge_config_reads_the_branch_prefix(tmp_path: Path) -> None:
-    (tmp_path / "forgejo.toml").write_text('url = "u"\nrepo = "r"\nbranch_prefix = "benw/"\n')
-    loaded = status.load_forge(tmp_path / "forgejo.toml", tmp_path / "missing")
-    assert loaded.branch_prefix == "benw"
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Home:
+    dirs = Home(tmp_path / "forge", tmp_path / "legacy", tmp_path / "checkout")
+    for directory in (dirs.config, dirs.legacy, dirs.checkout):
+        directory.mkdir()
+    monkeypatch.setattr(status, "CONFIG_DIR", dirs.config)
+    monkeypatch.setattr(status, "LEGACY_CONFIG_DIR", dirs.legacy)
+    git_repo(dirs.checkout)
+    status.git(dirs.checkout, "remote", "add", "origin", "forgejo:beb/home-apps.git")
+    return dirs
+
+
+def write_config(directory: Path, text: str, token: str) -> None:
+    (directory / "forgejo.toml").write_text(text)
+    (directory / "forgejo_token").write_text(f"{token}\n")
+
+
+def test_the_repo_comes_from_origin_and_an_argument_overrides_it(home: Home) -> None:
+    write_config(home.config, 'url = "https://f/forgejo/"\nbranch_prefix = "benw/"\n', "abc")
+    assert status.load_forge(home.checkout) == status.Forge(
+        "https://f/forgejo", "beb/home-apps", "abc", "benw"
+    )
+    assert status.load_forge(home.checkout, "beb/other").repo == "beb/other"
+
+
+def test_the_legacy_config_works_until_the_new_one_exists(home: Home) -> None:
+    write_config(home.legacy, 'url = "https://old"\nrepo = "beb/auto-battlebot"\n', "old")
+    assert status.load_forge(home.checkout) == status.Forge("https://old", "beb/home-apps", "old")
+    write_config(home.config, 'url = "https://new"\n', "new")
+    assert status.load_forge(home.checkout) == status.Forge("https://new", "beb/home-apps", "new")
+
+
+def test_a_config_repo_does_not_stand_in_for_a_github_origin(
+    home: Home, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_config(home.config, 'url = "https://f"\nrepo = "beb/auto-battlebot"\n', "abc")
+    status.git(home.checkout, "remote", "set-url", "origin", "git@github.com:me/x.git")
+    with pytest.raises(NotOnForgejoError):
+        status.load_forge(home.checkout)
+    assert status.main(["--root", str(home.checkout)]) == status.UNKNOWN
+    assert "github.com:me/x.git is not a repo on https://f" in capsys.readouterr().out
+
+
+def test_wait_returns_at_once_for_a_commit_without_workflows(
+    stub: Stub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    polls: list[str] = []
+    monkeypatch.setattr(status, "wait", lambda probe: polls.append("wait") or probe())
+    root = git_repo(tmp_path)
+    result = status.run("HEAD", root, forge(stub), timeout=5, wait_for_result=True)
+    assert result.code == status.UNKNOWN and "no workflow files" in result.lines[-1]
+    assert polls == []
+
+
+def test_a_status_from_outside_ci_counts_without_workflows(stub: Stub, tmp_path: Path) -> None:
+    root = git_repo(tmp_path)
+    sha = status.git(root, "rev-parse", "HEAD")
+    stub.routes[f"/api/v1/repos/beb/auto-battlebot/commits/{sha}/status"] = combined(
+        "success", ("external", "success")
+    )
+    result = status.run("HEAD", root, forge(stub), timeout=5, wait_for_result=True)
+    assert result.code == status.SUCCESS
+
+
+def test_workflows_are_found_from_a_subdirectory(tmp_path: Path) -> None:
+    root = git_repo(tmp_path)
+    (root / ".forgejo" / "workflows").mkdir(parents=True)
+    (root / ".forgejo" / "workflows" / "push.yml").write_text("on: push\n")
+    (root / "sub").mkdir()
+    status.git(root, "add", ".")
+    status.git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "ci")
+    assert status.has_workflows(root / "sub", "HEAD")
+    assert not status.has_workflows(root / "sub", "HEAD~1")

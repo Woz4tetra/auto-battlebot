@@ -105,6 +105,7 @@ def test_status_run_holds_the_lock_only_while_waiting(
         return status.Result(status.SUCCESS, [])
 
     monkeypatch.setattr(status, "wait", fake_wait)
+    monkeypatch.setattr(status, "has_workflows", lambda root, sha: True)
     forge = status.Forge("http://127.0.0.1:9", "o/r", None)
     head = git(trees.main, "rev-parse", "HEAD")
     status.run("HEAD", trees.main, forge, 1.0, True)

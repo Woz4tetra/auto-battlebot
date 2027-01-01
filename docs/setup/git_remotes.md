@@ -18,20 +18,36 @@ The script is safe to re-run. It:
 - sets `origin` to `forgejo:beb/auto-battlebot.git` for fetch and push
 - adds or resets `github` to `git@github.com:Woz4tetra/auto-battlebot.git` with push `DISABLED`
 - sets `core.hooksPath` to `scripts/git-hooks`, which enables the pre-push check
-- writes `branch_prefix` into `~/.config/auto-battlebot/forgejo.toml`, creating the file with
-  `url` and `repo` when it is missing
+- copies `forgejo.toml` and `forgejo_token` from `~/.config/auto-battlebot/` to `~/.config/forge/`
+  when only the old directory has them, and leaves the originals for older branches
+- writes `branch_prefix` into `~/.config/forge/forgejo.toml`, creating the file with `url` when it
+  is missing
 - runs `ssh -T forgejo` and fetches `origin`
 
 Without `--identity` it uses `~/.ssh/id_ed25519` and generates it when missing. It exits 1 with a
-`TODO:` line when Forgejo refuses the key or `~/.config/auto-battlebot/forgejo_token` is missing:
+`TODO:` line when Forgejo refuses the key or `~/.config/forge/forgejo_token` is missing:
 
 - Key: add the printed public key at
   `https://genericservername.tail291fd.ts.net/forgejo/user/settings/keys`, then re-run.
 - Token: make one with `write:repository` and `write:issue` at
   `https://genericservername.tail291fd.ts.net/forgejo/user/settings/applications` and save it to
-  `~/.config/auto-battlebot/forgejo_token` with mode 600.
+  `~/.config/forge/forgejo_token` with mode 600.
 
 `--no-auth-check` skips the ssh login and the fetch.
+
+## Use forge in another repo
+
+`forge` works in any checkout whose `origin` is on this Forgejo. Link it onto the `PATH` once per
+machine, from the main checkout rather than a worktree:
+
+```bash
+ln -s "$PWD/scripts/forge" ~/.local/bin/forge
+git -C ~/<repo> remote set-url origin forgejo:beb/<repo>.git
+cd ~/<repo> && forge pr list
+```
+
+The link runs whatever branch the main checkout has checked out. In a checkout whose `origin` is
+elsewhere, `forge` exits 2 and names the remote. `-R owner/repo` overrides `origin`.
 
 ## Check
 

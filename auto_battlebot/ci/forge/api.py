@@ -11,7 +11,15 @@ from typing import TypeAlias
 
 from auto_battlebot.ci.field import GATEWAY_CODES
 from auto_battlebot.ci.status import Forge
-from auto_battlebot.json_types import JsonValue, ParsedTable, ParsedValue, as_dict, as_int, as_list
+from auto_battlebot.json_types import (
+    JsonValue,
+    ParsedTable,
+    ParsedValue,
+    as_dict,
+    as_int,
+    as_list,
+    as_str,
+)
 
 QueryValue: TypeAlias = "str | int | list[str] | None"
 Query: TypeAlias = "dict[str, QueryValue]"
@@ -31,6 +39,9 @@ class Endpoint:
 
     method: str
     path: str
+
+
+REPO = Endpoint("GET", "")
 
 
 RUNS = Endpoint("GET", "/actions/runs")
@@ -81,6 +92,7 @@ CREATE_REVIEW = Endpoint("POST", "/pulls/{index}/reviews")
 
 
 ENDPOINTS = (
+    REPO,
     RUNS,
     RUN_JOBS,
     JOB,
@@ -366,6 +378,9 @@ class Client:
     ) -> JsonValue:
         reply: JsonValue = json.loads(self.request(endpoint, params, body, **path))
         return reply
+
+    def default_branch(self) -> str:
+        return as_str(as_dict(self.json(REPO), "repo")["default_branch"], "default_branch")
 
     def runs(self, params: Query) -> list[Run]:
         found = as_dict(self.json(RUNS, params), "runs").get("workflow_runs") or []
