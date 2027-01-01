@@ -209,24 +209,16 @@ Jobs run any pushed code, so `ci` reaches Forgejo and the public internet and no
 
 ## GitHub mirror
 
-`github-sync` (`home-apps-github-sync`) runs `auto_battlebot/ci/github_sync.py`:
+`github-sync` (`home-apps-github-sync`) mirrors every Forgejo branch except `ci/*`, plus new tags,
+to GitHub. The script, its settings and deploy steps are in `beb/forge-cli`, `github-sync/README.md`.
 
-- Mirrors every Forgejo branch except `ci/*`, plus new tags, to GitHub with a deploy key.
-  Workflows that push a branch must name it `ci/<name>`.
-- Triggers: the Forgejo webhook to `http://github-sync:8080/hook` (push, create, delete, pull
-  request; HMAC `X-Forgejo-Signature`), on start, every 10 min, and 30 s after a failed run.
-- `main` never force-pushes: a diverged GitHub `main` logs `error main` every run until Forgejo
-  catches up. Other branches push with `--force-with-lease`. It deletes only GitHub branches it
-  recorded in `/data/sync_state.json`; GitHub-only branches (`amro/playback`) stay.
+- Workflows that push a branch must name it `ci/<name>`.
+- A diverged GitHub `main` is never overwritten: the service logs `error main` until Forgejo
+  catches up. Branches made on GitHub (`amro/playback`) stay.
 - No GitHub ruleset. The only way left to diverge is GitHub's web UI; don't edit or merge there.
-- Files in `~/home-apps/github-sync/`: `sync.env` (`FORGEJO_TOKEN` read-only, `WEBHOOK_SECRET`),
-  `github_deploy_key`, `Dockerfile` (copy of `ci/github_sync.Dockerfile`), `github_sync.py`,
-  `data/`. Deploy a change:
-  ```bash
-  scp auto_battlebot/ci/github_sync.py genericservername:home-apps/github-sync/github_sync.py
-  ssh genericservername 'cd ~/home-apps && docker compose up -d --build github-sync'
-  ssh genericservername 'docker logs home-apps-github-sync'
-  ```
+- `~/home-apps/github-sync/` on genericservername holds `sync.env` (`FORGEJO_TOKEN` read-only,
+  `WEBHOOK_SECRET`), `github_deploy_key`, `data/`, and the deployed copies of the script and
+  `Dockerfile`. Logs: `ssh genericservername 'docker logs home-apps-github-sync'`.
 - Fork PRs on GitHub: read the whole diff first (`.forgejo/workflows/`, `scripts/`, `install/`,
   CMake, `conftest.py`), then `git fetch github pull/<N>/head:pr-<N>`, push it to `origin`, and
   open a Forgejo PR. GitHub marks the fork PR merged once `main` syncs.
