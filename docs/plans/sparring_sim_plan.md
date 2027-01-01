@@ -854,7 +854,7 @@ host wrappers and firmware changes. Document the mapping in `docs/reference/tool
 
 ## Forgejo issue drafts
 
-One issue per row. Use `scripts/forge branch new` for each. The local IDs below are
+One issue per row. Use `forge branch new` for each. The local IDs below are
 stable across phases. A dependency means its exit test passed. A Forgejo number points
 to related work and the last column specifies the evidence we need from it.
 
