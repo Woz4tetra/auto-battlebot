@@ -88,21 +88,19 @@ Forgejo itself. auto-battlebot keeps only what its own workflows run. `review-ru
 | --- | --- |
 | `ci/forgejo-runner.service` | `forgejo-runner/forgejo-runner.service` |
 | `ci/forgejo-runner-x86-limits.conf` | `forgejo-runner/forgejo-runner-x86-limits.conf` |
-| `ci/github_sync.Dockerfile` | `github-sync/Dockerfile` (already a copy there) |
-| `auto_battlebot/ci/github_sync.py` and `auto_battlebot/ci/tests/test_github_sync.py` | `github-sync/` (`FORGEJO_REPO` already parameterizes the repo) |
-| `ci/CLAUDE.md` "Runner isolation" (`ci_egress.nft`, tailnet grant), "GitHub mirror", "Forgejo setup" | `forgejo-runner/README.md`, `github-sync/README.md`, the home-apps README Forgejo row |
+| `ci/CLAUDE.md` "Runner isolation" (`ci_egress.nft`, tailnet grant), "Forgejo setup" | `forgejo-runner/README.md`, the home-apps README Forgejo row |
 
 - Stays in auto-battlebot: `.forgejo/workflows/`, `ci/link_data.sh`, `ci/build_engines.sh`,
-  `ci/tests/`, `auto_battlebot/ci/forge/`, `auto_battlebot/ci/status.py`, and the parts of
-  `ci/CLAUDE.md` about this repo's workflows, venvs, CI data and test matrix.
+  `ci/tests/`, and the parts of `ci/CLAUDE.md` about this repo's workflows,
+  venvs, CI data and test matrix.
 - `forgejo-runner/` holds the host-mode runner pieces for megamind and compute-1: the unit, the
   x86 limits drop-in, the `ci_egress.nft` table (today only on the hosts), and an install script
   that creates `ci` before loading the table. It never runs on genericservername; home-apps
   `deploy/` stays for the genericservername stack.
 - `ci/CLAUDE.md` keeps the Machines table with one line per box pointing at the home-apps README
   for setup, so agents in this repo still find the runners.
-- github-sync moves with its test. home-apps has no Python test runner yet, so add `pytest` in
-  `github-sync/` or keep the test here against a vendored copy; pick one when the move starts.
+- The `github-sync` script, `Dockerfile` and tests are in `beb/forge-cli`. home-apps keeps the
+  deployed copies.
 - One PR per repo: the home-apps commit adds the files, then an auto-battlebot PR deletes them and
   rewrites the doc paths. Deploys keep working throughout, since every box already reads its copy
   from the host, not from the auto-battlebot checkout.

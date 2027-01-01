@@ -9,7 +9,7 @@ Branch from `origin/main` by hand. `isolation: "worktree"` in an agent call bran
 base.
 
 ```bash
-scripts/forge branch new <slug> --problem "<sentence>" \
+forge branch new <slug> --problem "<sentence>" \
   --criterion "<check>" -w .claude/worktrees/<name>
 cd .claude/worktrees/<name>
 ```

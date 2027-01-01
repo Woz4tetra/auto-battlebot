@@ -38,28 +38,6 @@
           }
         ]
       }
-    ],
-    "PreToolUse": [
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "cd \"$CLAUDE_PROJECT_DIR\" && python3 -m auto_battlebot.ci.branch_guard",
-            "statusMessage": "Checking branch creation"
-          }
-        ]
-      },
-      {
-        "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "cd \"$CLAUDE_PROJECT_DIR\" && python3 -m auto_battlebot.ci.wait_guard",
-            "statusMessage": "Checking for a running CI wait"
-          }
-        ]
-      }
     ]
   },
   "enabledPlugins": {
