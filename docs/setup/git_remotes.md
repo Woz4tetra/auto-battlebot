@@ -18,20 +18,35 @@ The script is safe to re-run. It:
 - sets `origin` to `forgejo:beb/auto-battlebot.git` for fetch and push
 - adds or resets `github` to `git@github.com:Woz4tetra/auto-battlebot.git` with push `DISABLED`
 - sets `core.hooksPath` to `scripts/git-hooks`, which enables the pre-push check
-- writes `branch_prefix` into `~/.config/auto-battlebot/forgejo.toml`, creating the file with
-  `url` and `repo` when it is missing
+- copies `forgejo.toml` and `forgejo_token` from `~/.config/auto-battlebot/` to `~/.config/forge/`
+  when only the old directory has them, and leaves the originals for older branches
+- writes `branch_prefix` into `~/.config/forge/forgejo.toml`, creating the file with `url` when it
+  is missing
 - runs `ssh -T forgejo` and fetches `origin`
+- installs or upgrades `forge` with `uv tool install`, and its Claude Code plugin when `claude` is
+  on the `PATH`
 
 Without `--identity` it uses `~/.ssh/id_ed25519` and generates it when missing. It exits 1 with a
-`TODO:` line when Forgejo refuses the key or `~/.config/auto-battlebot/forgejo_token` is missing:
+`TODO:` line when Forgejo refuses the key or `~/.config/forge/forgejo_token` is missing:
 
 - Key: add the printed public key at
   `https://genericservername.tail291fd.ts.net/forgejo/user/settings/keys`, then re-run.
 - Token: make one with `write:repository` and `write:issue` at
   `https://genericservername.tail291fd.ts.net/forgejo/user/settings/applications` and save it to
-  `~/.config/auto-battlebot/forgejo_token` with mode 600.
+  `~/.config/forge/forgejo_token` with mode 600.
 
-`--no-auth-check` skips the ssh login and the fetch.
+`--no-auth-check` skips the ssh login, the fetch and the installs.
+
+## Use forge in another repo
+
+`forge` works in any checkout whose `origin` is on this Forgejo:
+
+```bash
+git -C ~/<repo> remote set-url origin forgejo:beb/<repo>.git
+cd ~/<repo> && forge init && forge pr list
+```
+
+Setup, commands and hooks are in the `beb/forge-cli` README.
 
 ## Check
 

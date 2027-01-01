@@ -38,74 +38,20 @@ Topology diagram: `docs/diagrams/forgejo_ci_topology.svg`.
 Set up a dev machine's remotes, `forgejo` SSH host and branch prefix with
 `scripts/setup_git_remotes.sh --prefix <name> --identity <key>` (`docs/setup/git_remotes.md`).
 
-```bash
-git remote -v   # origin = forgejo:beb/auto-battlebot.git (fetch, push); github = fetch only, push DISABLED
-scripts/forge branch new <slug> --problem "<sentence>" --criterion "<check>"  # issue + branch <prefix>/<issue>-<slug> off origin/main
-scripts/forge branch new <slug> --problem ... --criterion ... -w .claude/worktrees/<name>  # same, in a new worktree
-scripts/forge branch new <slug> --issue N [-w .claude/worktrees/<name>]  # branch <prefix>/N-<slug> for open issue N, no new issue
-scripts/forge branch new --field <slug> --problem ... --criterion ...  # Forgejo down: field/<slug>, no issue, no fetch
-scripts/forge branch promote [field/<slug>]  # open the stored issue, rename to <prefix>/<issue>-<slug>
-scripts/forge branch push-github  # push the current field/ branch to GitHub by URL
-scripts/forge branch prune [--yes]  # list, or remove, local branches and worktrees of merged PRs
-scripts/forge pr create [-t <title>] [-b <body>]  # PR from the current branch into main, Closes #<issue>; no -F, use -b "$(cat <file>)"
-scripts/forge pr view --comments # current branch's PR, with review comments
-scripts/forge pr edit [N] -t <title> -b <body> | -F <file>  # change a PR's title or body, default: current branch's PR
-scripts/forge pr close [N] [-c <comment>]  # close without merging, default: current branch's PR; its issue stays open
-scripts/forge pr list
-scripts/forge issue list [-s open|closed|all] [-l <label>] [-S <words>]  # issues only, no PRs
-scripts/forge issue view N --comments
-scripts/forge issue create -t <title> -b <body> | -F <file>  # issue with no branch
-scripts/forge issue edit N -t <title> -b <body> | -F <file>
-scripts/forge issue close N [-c <comment>]  # also reopen
-scripts/forge issue comment N "<body>" | -F <file>  # prefixed 'Claude: '
-scripts/forge run list
-scripts/forge run view [N|URL] --log-failed
-python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure, 2 pending, 3 unknown or dirty, 4 unreachable
-```
+`git remote -v` then shows `origin` at `forgejo:beb/auto-battlebot.git` for fetch and push, and
+`github` with push `DISABLED`.
 
-- `scripts/forge` runs `python -m auto_battlebot.ci.forge` with the checkout's `venv/bin/python`
-  (else `python3`) and the checkout's root first on `PYTHONPATH`, so a worktree runs its own
-  copy, from any directory, with no venv sourced.
-- `forge` and `status` read `~/.config/auto-battlebot/forgejo.toml` (`url`, `repo`, and the
-  optional `branch_prefix`, e.g. `"benw"`) and `~/.config/auto-battlebot/forgejo_token` (a
-  `write:repository` and `write:issue` token).
-- `branch new` writes the issue body as `## Problem` and an `## Acceptance criteria` checklist.
-  Both flags are required unless `--issue N` is given, which takes neither; `--criterion` repeats.
-- `branch new --issue N` reads issue N and refuses a closed or missing one. It does not combine
-  with `--field`.
-- `branch new` always starts from `origin/main` and has no base option.
-- `status --wait` holds a shared `flock` on `<git-dir>/ci-wait.lock` and writes
-  `<git-dir>/ci-wait/<sha>.<id>` while it polls. `auto_battlebot.ci.wait_guard` (PreToolUse) probes
-  the lock with a non-blocking exclusive `flock` and refuses Write, Edit, MultiEdit, NotebookEdit,
-  and git commit, push, pull, rebase, reset, merge, cherry-pick, revert, am, stash, restore,
-  switch, and checkout in that worktree. It finds the worktree from `file_path` or from the Bash
-  `cwd` plus a leading `cd` or `git -C`. The kernel drops the lock when the wait exits or dies, so
-  a stale file blocks nothing. Other worktrees and edits outside a repository are not affected.
-  Shell writes (`sed -i`, `>`) are not parsed.
-- `-F <file>` exists only on `pr edit`, `issue create`, `issue edit` and `issue comment`. `pr create`
-  and `pr reply` reject it with `unrecognized arguments` and post nothing; pass a body file as
-  `-b "$(cat <file>)"`. Check the URL `pr create` prints before moving on.
-- `issue comment` and `issue close -c` prefix the body with `Claude: `, as `pr reply` does,
-  because the token posts as the user. `issue create` and `issue edit` do not.
-- `branch new --field` stores the issue body in `branch.<name>.description`; `promote` reads it
-  back, or takes `--problem` and `--criterion` instead. `push-github` pushes by the `github`
-  fetch URL because the remote's push URL is `DISABLED`. A GitHub-only `field/` branch is never
-  touched by `github-sync`, which deletes only branches it pushed itself.
-- `branch prune` runs `git fetch --prune origin`, then matches local branches to merged PRs by
-  the head label (Forgejo rewrites `head.ref` to `refs/pull/N/head` once it deletes the branch).
-  It skips a branch with an open PR, a tip that is not the PR head or behind it, the main
-  checkout's branch, the current worktree, a locked worktree, and a worktree with uncommitted or
-  untracked changes. Without `--yes` it only prints `branch PR worktree action` rows. With
-  `--yes` it runs `git worktree remove` (never `--force`) and `git branch -D`. `--pages` (default
-  10) caps the closed-PR pages of 50 it reads.
-- Forgejo counts as unreachable on a connection error, a timeout, an HTTP 502, 503 or 504, or a
-  failed `git fetch origin main`.
-- `branch new` takes the branch number from the issue Forgejo creates, so two machines or agents
-  starting branches at once never get the same number. Issues and PRs share one counter, so the
-  PR number is never the branch number.
+- Branches, PRs, issues and CI status go through `forge`, a uv tool from `beb/forge-cli`. Its
+  README lists the commands, options and exit codes, and `forge <group> --help` prints them.
+  `scripts/setup_git_remotes.sh` installs it and its Claude Code plugin, whose PreToolUse hooks are
+  the branch guard and the CI wait guard. Change any of them there, in their own PR.
+- `push-github` pushes by the `github` fetch URL because the remote's push URL is `DISABLED`. A
+  GitHub-only `field/` branch is never touched by `github-sync`, which deletes only branches it
+  pushed itself.
+- Issues and PRs share one counter, so the PR number is never the branch number.
 - `main` protection: no direct pushes, PR required, required checks `push / verify jetson (push)`
   and `push / verify x86 (push)`. Merged head branches are deleted by default.
-- `scripts/deploy_to_jetson.sh` runs `ci.status HEAD` (5 s timeout, 15 s cap) before rsync and
+- `scripts/deploy_to_jetson.sh` runs `forge status HEAD` (5 s timeout, 15 s cap) before rsync and
   prints one `WARNING:` line on anything but success. It never refuses.
 
 ## Workflows
@@ -128,17 +74,21 @@ python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure
   `workflow_dispatch` always runs. Forgejo runs `schedule` only from the default branch, so a
   nightly change takes effect after it merges.
 - A failed nightly opens a Forgejo issue. The `report` job (`needs` both verify callers, `if:
-  failure()`) runs `python3 -m auto_battlebot.ci.nightly_issue` with `github.token`. It names each
-  failed job and its failed steps, leaving out the runner's `Set up job` and `Complete job`, in the
-  title `Nightly failed: <job> / <steps>; ...`. An open issue with that exact title gets a comment
-  instead of a second issue. `--dry-run --run-id <id>` prints what a past run would post.
+  failure()`) runs `forge run report-failure --job-names` with `github.token`. The title is
+  `Nightly failed: <job> / <steps>; ...`, without the runner's `Set up job` and `Complete job`. An
+  open issue with that exact title gets a comment instead of a second issue.
+- Workflows call `"$HOME/bin/forge"`, which only megamind's `ci` has, so those jobs run on `x86`.
+  It needs forge-cli 0.3.0 or later and no config, and it does not update itself. To upgrade it,
+  run `uv build --wheel` in a `beb/forge-cli` checkout, then as `ci` run
+  `~/forge-cli/bin/pip install --no-index <wheel>`. bs_dodo's nightly uses the same install.
 - `compare.yml` checks out the dispatched `main` for the harness and adds worktrees
   `sides/base` (merge base) and `sides/head` (`refs/pull/<n>/head`). Each side gets this
   checkout's `ci/link_data.sh --data-only` and `ci/build_engines.sh --root sides/<side>`, and a
   release build of `auto_battlebot` in `sides/<side>/build/`; `playback check --app-root sides/<side>` runs that
   build from that tree, so its `config/` applies. Base runs first and writes `compare_ref/`; head
-  is gated on it with `--runs 1`. Neither side's gate fails the run. Start it from Actions >
-  compare > Run workflow.
+  is gated on it with `--runs 1`. Neither side's gate fails the run. The Jetson job passes the
+  comment's text to a `comment` job on x86, which posts it with `forge issue comment`. Start it from
+  Actions > compare > Run workflow.
 - `ci/link_data.sh` links `~ci/ci-data/{svo,models,third_party/foxglove}` and a venv into the
   checkout, re-points the venv's editable install at it (`pip install -e . --no-deps`), and runs
   `npm ci --prefix web` with a cache in `~ci/ci-data/npm`. `--data-only` links `~ci/venv` and
@@ -259,24 +209,16 @@ Jobs run any pushed code, so `ci` reaches Forgejo and the public internet and no
 
 ## GitHub mirror
 
-`github-sync` (`home-apps-github-sync`) runs `auto_battlebot/ci/github_sync.py`:
+`github-sync` (`home-apps-github-sync`) mirrors every Forgejo branch except `ci/*`, plus new tags,
+to GitHub. The script, its settings and deploy steps are in `beb/forge-cli`, `github-sync/README.md`.
 
-- Mirrors every Forgejo branch except `ci/*`, plus new tags, to GitHub with a deploy key.
-  Workflows that push a branch must name it `ci/<name>`.
-- Triggers: the Forgejo webhook to `http://github-sync:8080/hook` (push, create, delete, pull
-  request; HMAC `X-Forgejo-Signature`), on start, every 10 min, and 30 s after a failed run.
-- `main` never force-pushes: a diverged GitHub `main` logs `error main` every run until Forgejo
-  catches up. Other branches push with `--force-with-lease`. It deletes only GitHub branches it
-  recorded in `/data/sync_state.json`; GitHub-only branches (`amro/playback`) stay.
+- Workflows that push a branch must name it `ci/<name>`.
+- A diverged GitHub `main` is never overwritten: the service logs `error main` until Forgejo
+  catches up. Branches made on GitHub (`amro/playback`) stay.
 - No GitHub ruleset. The only way left to diverge is GitHub's web UI; don't edit or merge there.
-- Files in `~/home-apps/github-sync/`: `sync.env` (`FORGEJO_TOKEN` read-only, `WEBHOOK_SECRET`),
-  `github_deploy_key`, `Dockerfile` (copy of `ci/github_sync.Dockerfile`), `github_sync.py`,
-  `data/`. Deploy a change:
-  ```bash
-  scp auto_battlebot/ci/github_sync.py genericservername:home-apps/github-sync/github_sync.py
-  ssh genericservername 'cd ~/home-apps && docker compose up -d --build github-sync'
-  ssh genericservername 'docker logs home-apps-github-sync'
-  ```
+- `~/home-apps/github-sync/` on genericservername holds `sync.env` (`FORGEJO_TOKEN` read-only,
+  `WEBHOOK_SECRET`), `github_deploy_key`, `data/`, and the deployed copies of the script and
+  `Dockerfile`. Logs: `ssh genericservername 'docker logs home-apps-github-sync'`.
 - Fork PRs on GitHub: read the whole diff first (`.forgejo/workflows/`, `scripts/`, `install/`,
   CMake, `conftest.py`), then `git fetch github pull/<N>/head:pr-<N>`, push it to `origin`, and
   open a Forgejo PR. GitHub marks the fork PR merged once `main` syncs.

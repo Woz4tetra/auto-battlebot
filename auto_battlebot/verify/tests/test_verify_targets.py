@@ -328,6 +328,14 @@ def test_both_nightly_boxes_replay_lockstep_and_only_the_jetson_real_time() -> N
     assert cli.nightly_tiers("jetson", nightly=True) == ("realtime",)
 
 
+@pytest.mark.parametrize(("name", "job"), [("nightly.yml", "report"), ("compare.yml", "comment")])
+def test_jobs_that_call_forge_run_on_the_box_that_has_it(name: str, job: str) -> None:
+    jobs = as_dict(workflow_yaml(name)["jobs"], "jobs")
+    calls = [key for key, value in jobs.items() if "bin/forge" in str(value)]
+    assert calls == [job]
+    assert as_dict(jobs[job], job)["runs-on"] == "x86"
+
+
 def test_only_a_nightly_that_passed_on_both_boxes_records_its_sha() -> None:
     jobs = as_dict(workflow_yaml("nightly.yml")["jobs"], "jobs")
     record = as_dict(jobs["record"], "record")
