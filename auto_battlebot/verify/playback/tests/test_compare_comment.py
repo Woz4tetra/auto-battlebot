@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
-
-from auto_battlebot.ci.status import forge_from_env
 from auto_battlebot.verify.playback import compare_comment
 from auto_battlebot.verify.playback.metrics_report import ClipEntry, Report
 
@@ -48,14 +45,3 @@ def test_a_side_without_results_is_named_instead_of_tabled() -> None:
     assert "- `sphinx`: no base result: sphinx: app exited 139 with 0 MCAPs" in text
     assert "| sphinx |" not in text
     assert text.rstrip().endswith("Inside the nightly gate.")
-
-
-def test_the_workflow_token_wins_over_the_config_file(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("GITHUB_SERVER_URL", "https://h/forgejo/")
-    monkeypatch.setenv("GITHUB_REPOSITORY", "beb/auto-battlebot")
-    monkeypatch.setenv("FORGEJO_TOKEN", "t")
-    forge = forge_from_env()
-    assert (forge.url, forge.repo, forge.token) == ("https://h/forgejo", "beb/auto-battlebot", "t")
-    assert (
-        compare_comment.run_url(forge, 70) == "https://h/forgejo/beb/auto-battlebot/actions/runs/70"
-    )

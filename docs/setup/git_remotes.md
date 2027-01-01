@@ -23,6 +23,8 @@ The script is safe to re-run. It:
 - writes `branch_prefix` into `~/.config/forge/forgejo.toml`, creating the file with `url` when it
   is missing
 - runs `ssh -T forgejo` and fetches `origin`
+- installs or upgrades `forge` with `uv tool install`, and its Claude Code plugin when `claude` is
+  on the `PATH`
 
 Without `--identity` it uses `~/.ssh/id_ed25519` and generates it when missing. It exits 1 with a
 `TODO:` line when Forgejo refuses the key or `~/.config/forge/forgejo_token` is missing:
@@ -33,21 +35,18 @@ Without `--identity` it uses `~/.ssh/id_ed25519` and generates it when missing. 
   `https://genericservername.tail291fd.ts.net/forgejo/user/settings/applications` and save it to
   `~/.config/forge/forgejo_token` with mode 600.
 
-`--no-auth-check` skips the ssh login and the fetch.
+`--no-auth-check` skips the ssh login, the fetch and the installs.
 
 ## Use forge in another repo
 
-`forge` works in any checkout whose `origin` is on this Forgejo. Link it onto the `PATH` once per
-machine, from the main checkout rather than a worktree:
+`forge` works in any checkout whose `origin` is on this Forgejo:
 
 ```bash
-ln -s "$PWD/scripts/forge" ~/.local/bin/forge
 git -C ~/<repo> remote set-url origin forgejo:beb/<repo>.git
-cd ~/<repo> && forge pr list
+cd ~/<repo> && forge init && forge pr list
 ```
 
-The link runs whatever branch the main checkout has checked out. In a checkout whose `origin` is
-elsewhere, `forge` exits 2 and names the remote. `-R owner/repo` overrides `origin`.
+Setup, commands and hooks are in the `beb/forge-cli` README.
 
 ## Check
 

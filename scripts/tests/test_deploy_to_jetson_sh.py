@@ -25,7 +25,7 @@ FAKE_SSH = '#!/bin/sh\necho "$@" >> "$FAKE_SSH_LOG"\nexit 1\n'
 
 
 def run_deploy(
-    tmp_path: Path, gitignore: str, ci_status: str | None = None
+    tmp_path: Path, gitignore: str, ci_status: str = "exit 3"
 ) -> tuple[subprocess.CompletedProcess, Path]:
     project = tmp_path / "project"
     (project / "scripts").mkdir(parents=True)
@@ -33,17 +33,15 @@ def run_deploy(
     (project / "config" / "profiles.toml").write_text("")
     shutil.copy(REPO / "scripts" / "deploy_to_jetson.sh", project / "scripts")
     shutil.copy(REPO / "scripts" / "jetson_ssh.sh", project / "scripts")
+    shutil.copy(REPO / "scripts" / "forge", project / "scripts")
     (project / "src.txt").write_text("code\n")
     (project / ".gitignore").write_text(gitignore)
     (project / "ignored.txt").write_text("local\n")
     subprocess.run(["git", "init", "-q"], cwd=project, check=True)
-    if ci_status is not None:
-        (project / "venv" / "bin").mkdir(parents=True)
-        (project / "venv" / "bin" / "python").write_text(f"#!/bin/sh\n{ci_status}\n")
-        (project / "venv" / "bin" / "python").chmod(0o755)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for name, body in (("rsync", FAKE_RSYNC), ("ssh", FAKE_SSH)):
+    fake_forge = f"#!/bin/sh\n{ci_status}\n"
+    for name, body in (("rsync", FAKE_RSYNC), ("ssh", FAKE_SSH), ("forge", fake_forge)):
         (bin_dir / name).write_text(body)
         (bin_dir / name).chmod(0o755)
     dest = tmp_path / "remote"
@@ -93,8 +91,8 @@ def test_a_red_commit_warns_and_still_deploys(tmp_path):
         result.stdout
     )
     assert (dest / "src.txt").exists()
-    args = (tmp_path / "project" / "venv" / "bin" / "args").read_text()
-    assert args.startswith("-m auto_battlebot.ci.status --timeout 5")
+    args = (tmp_path / "bin" / "args").read_text()
+    assert args.split() == ["--timeout", "5", "status", "--root", str(tmp_path / "project"), "HEAD"]
 
 
 def test_a_green_commit_deploys_without_a_warning(tmp_path):

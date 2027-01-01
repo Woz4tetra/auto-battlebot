@@ -1,5 +1,10 @@
 #!/bin/bash
-ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
-PYTHON="$ROOT/venv/bin/python"
-[ -x "$PYTHON" ] || PYTHON=python3
-PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" exec "$PYTHON" "$ROOT/auto_battlebot/ci/forge/__main__.py" "$@"
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+mapfile -t CANDIDATES < <(type -aP forge)
+for candidate in "${CANDIDATES[@]}"; do
+    if [ "$(readlink -f "$candidate")" != "$SELF" ]; then
+        exec "$candidate" "$@"
+    fi
+done
+echo "forge is not installed. Run: uv tool install git+ssh://forgejo/beb/forge-cli.git" >&2
+exit 127

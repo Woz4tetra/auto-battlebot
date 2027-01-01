@@ -96,11 +96,8 @@ stamp_build_version() {
     echo "$GIT_VERSION" > "$PROJECT_ROOT/.build_version"
 }
 warn_on_ci_status() {
-    local python="$PROJECT_ROOT/venv/bin/python"
-    [ -x "$python" ] || python=python3
     local out
-    if ! out=$(cd "$PROJECT_ROOT" &&
-        timeout 15 "$python" -m auto_battlebot.ci.status --timeout 5 --root "$PROJECT_ROOT" HEAD 2>&1); then
+    if ! out=$(timeout 15 "$PROJECT_ROOT/scripts/forge" --timeout 5 status --root "$PROJECT_ROOT" HEAD 2>&1); then
         echo "WARNING: deploying a commit without green CI: ${out//$'\n'/; }"
     fi
 }

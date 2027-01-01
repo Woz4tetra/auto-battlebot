@@ -7,6 +7,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from auto_battlebot.paths import REPO_ROOT
 
 SCRIPT = REPO_ROOT / "scripts" / "setup_git_remotes.sh"
@@ -96,6 +98,45 @@ def test_copies_the_legacy_config_and_leaves_it_in_place(tmp_path: Path) -> None
     assert 'branch_prefix = "benw"' in (config / "forgejo.toml").read_text()
     assert (config / "forgejo_token").read_text() == "t\n"
     assert (config / "forgejo_token").stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("uv_exit", [0, 1])
+def test_installs_forge_and_its_plugin_once_forgejo_accepts_the_key(
+    tmp_path: Path, uv_exit: int
+) -> None:
+    repo, home, bin_dir = clone(tmp_path), tmp_path / "home", tmp_path / "bin"
+    config = home / ".config" / "forge"
+    config.mkdir(parents=True)
+    (config / "forgejo_token").write_text("t\n")
+    bin_dir.mkdir()
+    log = tmp_path / "log"
+    for name, body in [
+        ("ssh", "echo 'successfully authenticated with the key named k, but'"),
+        ("uv", f'echo "uv $*" >>{log}; exit {uv_exit}'),
+        ("claude", f'echo "claude $*" >>{log}'),
+    ]:
+        (bin_dir / name).write_text(f"#!/bin/sh\n{body}\n")
+        (bin_dir / name).chmod(0o755)
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": f"url.{remote}.insteadOf",
+        "GIT_CONFIG_VALUE_0": "forgejo:beb/auto-battlebot.git",
+    }
+    script = str(repo / "scripts" / SCRIPT.name)
+    result = subprocess.run([script, "--prefix", "benw"], env=env, capture_output=True, text=True)
+    assert result.returncode == uv_exit, result.stdout + result.stderr
+    assert ("uv could not install forge" in result.stdout) == bool(uv_exit)
+    assert log.read_text().splitlines() == [
+        "uv tool install --quiet --upgrade git+ssh://forgejo/beb/forge-cli.git",
+        "claude plugin marketplace add git@forgejo:beb/forge-cli.git",
+        "claude plugin install forge@forge-cli",
+        "claude plugin update forge@forge-cli",
+    ]
 
 
 def test_refuses_a_missing_given_identity(tmp_path: Path) -> None:

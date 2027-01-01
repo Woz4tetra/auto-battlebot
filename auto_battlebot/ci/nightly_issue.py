@@ -8,11 +8,10 @@ import sys
 from dataclasses import dataclass
 from typing import Protocol
 
-from auto_battlebot.ci.forge.api import Client, Issue, Job, Query
-from auto_battlebot.ci.forge.runs import RED
-from auto_battlebot.ci.status import forge_from_env
+from auto_battlebot.ci.forge_api import Client, Issue, Job, forge_from_env
 
 TITLE_PREFIX = "Nightly failed: "
+RED = frozenset({"failure", "cancelled"})
 RUNNER_STEPS = frozenset({"Set up job", "Complete job"})
 
 
@@ -21,11 +20,11 @@ class IssueClient(Protocol):
 
     def job(self, job_id: int) -> Job: ...
 
-    def issues(self, params: Query) -> list[Issue]: ...
+    def open_issues(self, search: str) -> list[Issue]: ...
 
-    def create_issue(self, title: str, body: str) -> tuple[int, str]: ...
+    def create_issue(self, title: str, body: str) -> str: ...
 
-    def create_issue_comment(self, number: int, body: str) -> str: ...
+    def comment(self, number: int, body: str) -> str: ...
 
 
 @dataclass(frozen=True)
@@ -67,7 +66,7 @@ def title(found: list[Failure]) -> str:
 def body(found: list[Failure], run_url: str, sha: str) -> str:
     lines = [f"Nightly run {run_url} failed at commit {sha}.", "", "Failed:", ""]
     lines += [f"- {failure.label()}" for failure in found]
-    lines += ["", "Logs: `python -m auto_battlebot.ci.forge run view " + run_url + " --log-failed`"]
+    lines += ["", "Logs: `scripts/forge run view " + run_url + " --log-failed`"]
     return "\n".join(lines) + "\n"
 
 
@@ -78,12 +77,11 @@ def report(client: IssueClient, run_id: int, run_url: str, sha: str, own_job: st
         return None
     name = title(found)
     text = body(found, run_url, sha)
-    open_issues = client.issues({"state": "open", "q": TITLE_PREFIX.strip(), "limit": 50})
-    for issue in open_issues:
+    for issue in client.open_issues(TITLE_PREFIX.strip()):
         if issue.title == name:
-            client.create_issue_comment(issue.number, text)
+            client.comment(issue.number, text)
             return issue.html_url
-    return client.create_issue(name, text)[1]
+    return client.create_issue(name, text)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -97,7 +95,7 @@ def main(argv: list[str] | None = None) -> int:
     client = Client(forge)
     run_id = args.run_id if args.run_id is not None else int(os.environ["GITHUB_RUN_ID"])
     run_number = args.run_number or os.environ.get("GITHUB_RUN_NUMBER", str(run_id))
-    run_url = f"{forge.url}/{forge.repo}/actions/runs/{run_number}"
+    run_url = forge.run_url(run_number)
     sha = os.environ.get("GITHUB_SHA", "")
     if args.dry_run:
         found = run_failures(client, run_id, args.job)

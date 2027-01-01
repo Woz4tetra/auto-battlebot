@@ -25,7 +25,7 @@ reach `main` only through a Forgejo PR, one PR per independent change.
    not yet run (a hardware check, a replay).
 
 - Never create a branch with `git checkout -b`, `git switch -c`, `git worktree add -b`, or
-  `git branch <name>`. A PreToolUse hook (`auto_battlebot/ci/branch_guard.py`) blocks them for
+  `git branch <name>`. A PreToolUse hook (the `forge` plugin's branch guard) blocks them for
   any name outside `field/`, and `scripts/git-hooks/pre-push` refuses a push to Forgejo of any
   branch not named `<prefix>/<issue>-<slug>`.
 - `gh` talks to GitHub, a read-only mirror, so never use it for PRs. Never merge a PR; the user
@@ -36,12 +36,11 @@ reach `main` only through a Forgejo PR, one PR per independent change.
 
 ### When Forgejo is down
 
-`forge` and `ci.status` print `Forgejo unreachable` and the next step (`forge` exits 3,
-`ci.status` exits 4). Don't diagnose, restart, or ssh into the server unless the user asks.
+`forge` prints `Forgejo unreachable` and the next step, and exits 3 (`forge status` exits 4). Don't diagnose, restart, or ssh into the server unless the user asks.
 
 - Start work with `forge branch new --field <slug> --problem ... --criterion ...`. It makes
   `field/<slug>` off the last-fetched `origin/main` with no network call and stores the ticket.
-- Run `scripts/lint` and `scripts/verify` in place of CI. Skip the `ci.status --wait` step.
+- Run `scripts/lint` and `scripts/verify` in place of CI. Skip the `forge status --wait` step.
 - Push to GitHub only when the user asks: `forge branch push-github`.
 - Once Forgejo is back: `forge branch promote` opens the stored issue and renames the branch to
   its number, then push and `forge pr create` as usual.
@@ -159,10 +158,10 @@ checks only the `src/*.cpp` the branch changed) and refuses the push on a failur
 skips it; use that only when the user asks. Review happens on the Forgejo PR. CI, forge and
 mirror details: `ci/CLAUDE.md`.
 
-After a push, start `python -m auto_battlebot.ci.status --wait HEAD` as a background Bash task
+After a push, start `scripts/forge status --wait HEAD` as a background Bash task
 right away, before any edit, and keep answering the user. When it exits, report the result with
 the run URL; a red run reopens the task. Don't close a task while its wait runs. The wait holds a
-per-worktree lock, and the `wait_guard` PreToolUse hook refuses edits and git writes (commit, push,
+per-worktree lock, and the `forge` plugin's wait guard refuses edits and git writes (commit, push,
 rebase, reset, checkout) in that worktree until it exits. Push a `<prefix>/<issue>-<slug>` branch to Forgejo without
 asking; push to `main` or to GitHub only when the user asks.
 `scripts/forge run view --log-failed` prints the failed steps' logs.
