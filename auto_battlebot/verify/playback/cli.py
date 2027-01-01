@@ -6,7 +6,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from auto_battlebot.ci.status import forge_from_env
+from auto_battlebot.ci.forge_api import forge_from_env
 from auto_battlebot.paths import REPO_ROOT
 from auto_battlebot.verify.playback import compare_comment, metrics_report
 from auto_battlebot.verify.playback.check import check

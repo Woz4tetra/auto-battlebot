@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 
 from auto_battlebot.ci import nightly_issue
-from auto_battlebot.ci.forge.api import Issue, Job, Query, Step
+from auto_battlebot.ci.forge_api import Issue, Job, Step
 
 
 def job(name: str, status: str, steps: dict[str, str]) -> Job:
@@ -13,23 +13,21 @@ def job(name: str, status: str, steps: dict[str, str]) -> Job:
         id=hash(name),
         name=name,
         status=status,
-        attempt=1,
-        steps=tuple(Step(i, step, state) for i, (step, state) in enumerate(steps.items())),
-        api={},
+        steps=tuple(Step(step, state) for step, state in steps.items()),
     )
 
 
 def issue(number: int, title: str) -> Issue:
-    return Issue(number, title, "open", "beb", (), f"https://forge/issues/{number}", "")
+    return Issue(number, title, f"https://forge/issues/{number}")
 
 
 @dataclass
 class FakeClient:
     run_jobs: list[Job]
-    open_issues: list[Issue] = field(default_factory=list)
+    issues: list[Issue] = field(default_factory=list)
     created: list[tuple[str, str]] = field(default_factory=list)
     comments: list[tuple[int, str]] = field(default_factory=list)
-    queries: list[Query] = field(default_factory=list)
+    searches: list[str] = field(default_factory=list)
 
     def jobs(self, run_id: int) -> list[Job]:
         return [replace(j, steps=()) for j in self.run_jobs]
@@ -37,15 +35,15 @@ class FakeClient:
     def job(self, job_id: int) -> Job:
         return next(j for j in self.run_jobs if j.id == job_id)
 
-    def issues(self, params: Query) -> list[Issue]:
-        self.queries.append(params)
-        return self.open_issues
+    def open_issues(self, search: str) -> list[Issue]:
+        self.searches.append(search)
+        return self.issues
 
-    def create_issue(self, title: str, body: str) -> tuple[int, str]:
+    def create_issue(self, title: str, body: str) -> str:
         self.created.append((title, body))
-        return 99, "https://forge/issues/99"
+        return "https://forge/issues/99"
 
-    def create_issue_comment(self, number: int, body: str) -> str:
+    def comment(self, number: int, body: str) -> str:
         self.comments.append((number, body))
         return f"https://forge/issues/{number}#c"
 
@@ -74,7 +72,7 @@ def test_opens_an_issue_naming_the_failed_job_and_step() -> None:
     assert title == "Nightly failed: verify x86 / gtest tsan"
     assert "https://forge/runs/300" in body and "abc123" in body
     assert "- verify x86 / gtest tsan" in body
-    assert client.queries[0]["state"] == "open"
+    assert client.searches == ["Nightly failed:"]
 
 
 def test_comments_on_the_open_issue_for_the_same_failure() -> None:
@@ -91,7 +89,7 @@ def test_a_passing_run_opens_nothing() -> None:
         [job("verify x86", "success", {"gtest": "success"}), job("report", "running", {})]
     )
     assert report(client) is None
-    assert client.created == [] and client.comments == [] and client.queries == []
+    assert client.created == [] and client.comments == [] and client.searches == []
 
 
 def test_a_failed_job_without_a_failed_step_is_still_reported() -> None:

@@ -93,8 +93,8 @@ Forgejo itself. auto-battlebot keeps only what its own workflows run. `review-ru
 | `ci/CLAUDE.md` "Runner isolation" (`ci_egress.nft`, tailnet grant), "GitHub mirror", "Forgejo setup" | `forgejo-runner/README.md`, `github-sync/README.md`, the home-apps README Forgejo row |
 
 - Stays in auto-battlebot: `.forgejo/workflows/`, `ci/link_data.sh`, `ci/build_engines.sh`,
-  `ci/tests/`, `auto_battlebot/ci/forge/`, `auto_battlebot/ci/status.py`, and the parts of
-  `ci/CLAUDE.md` about this repo's workflows, venvs, CI data and test matrix.
+  `ci/tests/`, `auto_battlebot/ci/forge_api.py`, and the parts of `ci/CLAUDE.md`
+  about this repo's workflows, venvs, CI data and test matrix.
 - `forgejo-runner/` holds the host-mode runner pieces for megamind and compute-1: the unit, the
   x86 limits drop-in, the `ci_egress.nft` table (today only on the hosts), and an install script
   that creates `ci` before loading the table. It never runs on genericservername; home-apps

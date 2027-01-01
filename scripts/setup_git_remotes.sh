@@ -6,6 +6,8 @@ FORGEJO_SSH_PORT=2222
 FORGEJO_WEB=https://genericservername.tail291fd.ts.net/forgejo
 FORGEJO_REPO=beb/auto-battlebot
 ORIGIN_URL="forgejo:$FORGEJO_REPO.git"
+FORGE_CLI_TOOL=git+ssh://forgejo/beb/forge-cli.git
+FORGE_CLI_MARKETPLACE=git@forgejo:beb/forge-cli.git
 GITHUB_URL=git@github.com:Woz4tetra/auto-battlebot.git
 
 usage() {
@@ -15,12 +17,13 @@ Usage: scripts/setup_git_remotes.sh --prefix <name> [--identity <key>] [--no-aut
 Set up a dev machine to push to Forgejo: origin at $ORIGIN_URL,
 a fetch-only "github" remote (push URL DISABLED; forge branch push-github still
 works), a "forgejo" host in ~/.ssh/config, branch_prefix in
-~/.config/forge/forgejo.toml, and core.hooksPath. Safe to re-run.
+~/.config/forge/forgejo.toml, core.hooksPath, the forge command, and its
+Claude Code plugin. Safe to re-run.
 
   --prefix <name>    branch prefix for forge branch new, e.g. benw
   --identity <key>   private key registered on Forgejo (default ~/.ssh/id_ed25519,
                      generated when missing)
-  --no-auth-check    skip the ssh login check against Forgejo
+  --no-auth-check    skip the ssh login check and the forge install, which need Forgejo
 EOF
 }
 
@@ -133,6 +136,28 @@ ensure_forge_config() {
     fi
 }
 
+install_forge() {
+    if ! command -v uv >/dev/null; then
+        TODO+=("Install uv (https://docs.astral.sh/uv/), then re-run to install forge.")
+    elif uv tool install --quiet --upgrade "$FORGE_CLI_TOOL"; then
+        echo "forge: installed from $FORGE_CLI_TOOL"
+    else
+        TODO+=("uv could not install forge from $FORGE_CLI_TOOL.")
+    fi
+}
+
+install_forge_plugin() {
+    if ! command -v claude >/dev/null; then
+        echo "claude: not installed, skipped the forge plugin"
+    elif claude plugin marketplace add "$FORGE_CLI_MARKETPLACE" >/dev/null &&
+        claude plugin install forge@forge-cli >/dev/null &&
+        claude plugin update forge@forge-cli >/dev/null; then
+        echo "claude: installed the forge plugin"
+    else
+        TODO+=("claude could not install forge@forge-cli from $FORGE_CLI_MARKETPLACE.")
+    fi
+}
+
 check_auth() {
     local reply
     reply=$(ssh -F "$SSH_CONFIG" -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
@@ -141,6 +166,8 @@ check_auth() {
         echo "ssh: $(grep -o "authenticated with the key named [^,]*" <<<"$reply")"
         git -C "$ROOT" fetch -q --prune origin
         echo "git: fetched origin"
+        install_forge
+        install_forge_plugin
         return 0
     fi
     TODO+=("Forgejo refused $IDENTITY. Add this public key at $FORGEJO_WEB/user/settings/keys, then re-run:
