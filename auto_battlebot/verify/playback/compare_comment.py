@@ -1,8 +1,7 @@
-"""The PR comment a compare run posts: base against head metrics, differing topics, red checks."""
+"""The PR comment for a compare run: base against head metrics, differing topics, red checks."""
 
 from __future__ import annotations
 
-from auto_battlebot.ci.forge_api import Client, Forge
 from auto_battlebot.verify.playback.metrics_report import ClipEntry, Report
 
 HEADING = "Playback compare"
@@ -64,10 +63,3 @@ def body(base_report: Report, head_report: Report, run_url: str | None = None) -
         f"Over the nightly gate: {', '.join(failed)}." if failed else "Inside the nightly gate."
     )
     return "\n".join(lines + ["", *details, "", verdict, ""])
-
-
-def post(pr: int, base_report: Report, head_report: Report, forge: Forge) -> str:
-    """Post the comment and return its URL."""
-    run = head_report.forgejo_run
-    url = forge.run_url(run) if run is not None else None
-    return Client(forge).comment(pr, body(base_report, head_report, url))

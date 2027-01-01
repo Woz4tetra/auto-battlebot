@@ -163,9 +163,9 @@ hashes and scores the output.
 
 `.forgejo/workflows/compare.yml` replays the lockstep clips at a PR's merge base, stores them in a
 fresh `compare_ref/`, then replays the head once and gates it on the base. `playback comment`
-posts one PR comment: a table of base and head values for each metric in `METRIC_TOLERANCE`
-with `**over**` past tolerance, each clip's differing topics, new red checks, and the clips over
-the gate. Both documents go to the spool as `kind: compare`, `side: base` and `side: head`, with
+prints the PR comment, and the workflow's `comment` job posts it with `forge`. It holds a table of
+base and head values for each metric in `METRIC_TOLERANCE` with `**over**` past tolerance, each
+clip's differing topics, new red checks, and the clips over the gate. Both documents go to the spool as `kind: compare`, `side: base` and `side: head`, with
 `base_sha` and `pr` set, and `metrics post` sends them. The run never fails on the gate.
 
 ## Report document

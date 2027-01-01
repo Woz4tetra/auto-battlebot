@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from auto_battlebot.verify.playback import compare_comment
+from pathlib import Path
+
+import pytest
+
+from auto_battlebot.verify.playback import cli, compare_comment
 from auto_battlebot.verify.playback.metrics_report import ClipEntry, Report
 
 
@@ -45,3 +49,14 @@ def test_a_side_without_results_is_named_instead_of_tabled() -> None:
     assert "- `sphinx`: no base result: sphinx: app exited 139 with 0 MCAPs" in text
     assert "| sphinx |" not in text
     assert text.rstrip().endswith("Inside the nightly gate.")
+
+
+def test_comment_prints_the_body_with_its_run_link(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base, head = side("aaaaaaaa", 0.8, []), side("bbbbbbbb", 0.9, [])
+    paths = [str(base.write(tmp_path / "base.json")), str(head.write(tmp_path / "head.json"))]
+    url = "https://f/runs/70"
+    assert cli.main(["comment", "--base", paths[0], "--head", paths[1], "--run-url", url]) == 0
+    printed = capsys.readouterr().out
+    assert printed == compare_comment.body(base, head, url) and printed.endswith("\n")
