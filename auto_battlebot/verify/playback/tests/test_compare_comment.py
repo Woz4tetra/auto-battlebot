@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
-from auto_battlebot.ci.status import forge_from_env
-from auto_battlebot.verify.playback import compare_comment
+from auto_battlebot.verify.playback import cli, compare_comment
 from auto_battlebot.verify.playback.metrics_report import ClipEntry, Report
 
 
@@ -50,12 +51,12 @@ def test_a_side_without_results_is_named_instead_of_tabled() -> None:
     assert text.rstrip().endswith("Inside the nightly gate.")
 
 
-def test_the_workflow_token_wins_over_the_config_file(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("GITHUB_SERVER_URL", "https://h/forgejo/")
-    monkeypatch.setenv("GITHUB_REPOSITORY", "beb/auto-battlebot")
-    monkeypatch.setenv("FORGEJO_TOKEN", "t")
-    forge = forge_from_env()
-    assert (forge.url, forge.repo, forge.token) == ("https://h/forgejo", "beb/auto-battlebot", "t")
-    assert (
-        compare_comment.run_url(forge, 70) == "https://h/forgejo/beb/auto-battlebot/actions/runs/70"
-    )
+def test_comment_prints_the_body_with_its_run_link(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base, head = side("aaaaaaaa", 0.8, []), side("bbbbbbbb", 0.9, [])
+    paths = [str(base.write(tmp_path / "base.json")), str(head.write(tmp_path / "head.json"))]
+    url = "https://f/runs/70"
+    assert cli.main(["comment", "--base", paths[0], "--head", paths[1], "--run-url", url]) == 0
+    printed = capsys.readouterr().out
+    assert printed == compare_comment.body(base, head, url) and printed.endswith("\n")
