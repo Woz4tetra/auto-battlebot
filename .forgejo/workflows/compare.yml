@@ -9,6 +9,8 @@ jobs:
   compare:
     name: compare PR ${{ inputs.pr }}
     runs-on: jetson
+    outputs:
+      comment: ${{ steps.comment.outputs.body }}
     env:
       PR: ${{ inputs.pr }}
     steps:
@@ -56,9 +58,22 @@ jobs:
           venv/bin/python -m auto_battlebot.verify.playback report --kind compare --side head \
             --sha "$HEAD_SHA" --base-sha "$BASE_SHA" --pr "$PR" --out head.json --spool
       - name: comment
-        env:
-          FORGEJO_TOKEN: ${{ github.token }}
-        run: venv/bin/python -m auto_battlebot.verify.playback comment --pr "$PR" --base base.json --head head.json
+        id: comment
+        run: |
+          venv/bin/python -m auto_battlebot.verify.playback comment --base base.json --head head.json \
+            --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_NUMBER" > comment.md
+          { echo "body<<END_OF_COMMENT"; cat comment.md; echo "END_OF_COMMENT"; } >> "$GITHUB_OUTPUT"
       - name: metrics post
         if: ${{ !cancelled() }}
         run: venv/bin/python -m auto_battlebot.verify.playback post
+  comment:
+    name: comment on PR ${{ inputs.pr }}
+    needs: compare
+    runs-on: x86
+    steps:
+      - name: post comment
+        env:
+          FORGEJO_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+          BODY: ${{ needs.compare.outputs.comment }}
+        run: '"$HOME/bin/forge" issue comment "$PR" "$BODY"'

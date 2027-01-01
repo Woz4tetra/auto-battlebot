@@ -12,7 +12,7 @@ its decisions. We use real fights to check whether the lessons carry over.
 sometimes asked for strong reverse and barely moved. If we retrain before we understand why,
 we risk teaching the new driver to compensate for a fault we intend to remove.
 
-[How we score a fight](#phase-2-score-a-fight) · [What the robot learns](#phase-5-teach-one-skill-at-a-time) · [Final test](#how-we-pick-the-winner) · [Engineering checks](#engineering-checks) · [Forgejo issue drafts](#forgejo-issue-drafts)
+[How we score a fight](#phase-2-score-a-fight) · [What the robot learns](#phase-5-teach-one-skill-at-a-time) · [Final test](#how-we-pick-the-winner) · [Engineering checks](#engineering-checks) · [Forgejo issues](#forgejo-issues)
 
 ## The plan in one minute
 
@@ -298,7 +298,7 @@ next candidate. Keep wheel damage and navigation for Mk3 and Mk4 as later projec
 
 ## Engineering checks
 
-Use these checks when implementing or reviewing a phase. The [issue drafts](#forgejo-issue-drafts)
+Use these checks when implementing or reviewing a phase. The [issues](#forgejo-issues)
 below split the work into changes that can be tested separately.
 
 <details>
@@ -450,87 +450,88 @@ once establishes only their combined effect.
 
 </details>
 
-## Forgejo issue drafts
+## Forgejo issues
 
-These are proposed issues. The WP codes identify work in this plan. Check for an existing
-ticket before filing. Use the title, one-sentence problem and each check in **Done when**
-as the Forgejo issue brief. Link dependencies by their real issue numbers when filed.
+Each row is a Forgejo issue with the same problem, dependencies and **Done when** checks.
+The issue body also gives the WP code that older revisions of this plan used.
 
-**Start with WP-02, WP-03 and WP-05.** WP-08, WP-12, WP-13 and WP-23 can proceed in
-parallel. WP-01 already has a [reverse report](../experiments/control/nav_eval/repro_1025.md)
-and WP-07 shipped the monitor. The follow-ups below address the remaining work.
+**Start with #242, #243 and #245.** #249, #253, #254 and #256 can proceed in
+parallel. The reverse test already has a
+[report](../experiments/control/nav_eval/repro_1025.md) and the
+[PerformanceMonitor](../reference/control/performance_monitor.md) has shipped, so neither has
+an issue.
 
 ### Phase 0 issues · Bench evidence
 
 | Issue | Problem | Needs | Done when |
 |---|---|---|---|
-| WP-02 · Calibrate the Mk2 thermal trip | The cutoff still uses a placeholder. | Operator temperature measurements | The report compares both estimates with measured rise. A controlled test shows drive cuts, stays off until disarm and logs the trip. |
-| WP-03 · Decide how fast Mk2 can accelerate | We lack the pitch measurements needed to choose the command rate limit. | Operator step recordings | The existing analysis reports lift at each step, checks rotor inertia and gives a keep-or-remove decision with a tested setting. |
+| #242 · Calibrate the Mk2 thermal trip | The cutoff still uses a placeholder. | Operator temperature measurements | The report compares both estimates with measured rise. A controlled test shows drive cuts, stays off until disarm and logs the trip. |
+| #243 · Decide how fast Mk2 can accelerate | We lack the pitch measurements needed to choose the command rate limit. | Operator step recordings | The existing analysis reports lift at each step, checks rotor inertia and gives a keep-or-remove decision with a tested setting. |
 
 ### Phase 1 issues · Baseline
 
 | Issue | Problem | Needs | Done when |
 |---|---|---|---|
-| WP-04 · Match drive limits on the robot and in simulation | The same policy request can reach the wheels differently. | WP-02, WP-03 | A test trace agrees through rate limiting, mixing and protection. Log the full-power fraction for WP-27. |
-| WP-05 · Correct Mk2 turn-rate estimates | Camera-only motion estimates misrepresent fast turns. | Timed gyro and track samples | The independent correlation and range checks pass. C++ and Python agree on the same test inputs. |
-| WP-06 · Test the fitted motion model in the estimator | A new predictor may worsen position estimates during gaps. | WP-05, WP-14, validated fit | Paired lockstep results record a keep-or-defer decision. Leave it out of the baseline if unproven. |
-| WP-07a · Finish preflight and replay checks | A configuration mismatch or bad field alignment can invalidate a bout. | WP-07, test recordings | Mismatches name the differing keys. Known calibration and phantom tracks trigger recorded diagnostics. Red bouts are identifiable. |
-| WP-27 · Record a rated three-controller baseline | We cannot compare real and simulated rankings from one policy. | WP-04, WP-05, WP-07a, driver | All three controllers have interleaved rated bouts with profile, voltage, start, warnings and bundle identity. Report the 99% guard check and preserve logs for rescoring. |
+| #244 · Match drive limits on the robot and in simulation | The same policy request can reach the wheels differently. | #242, #243 | A test trace agrees through rate limiting, mixing and protection. Log the full-power fraction for #248. |
+| #245 · Correct Mk2 turn-rate estimates | Camera-only motion estimates misrepresent fast turns. | Timed gyro and track samples | The independent correlation and range checks pass. C++ and Python agree on the same test inputs. |
+| #246 · Test the fitted motion model in the estimator | A new predictor may worsen position estimates during gaps. | #245, #255, validated fit | Paired lockstep results record a keep-or-defer decision. Leave it out of the baseline if unproven. |
+| #247 · Finish preflight and replay checks | A configuration mismatch or bad field alignment can invalidate a bout. | PerformanceMonitor (shipped), test recordings | Mismatches name the differing keys. Known calibration and phantom tracks trigger recorded diagnostics. Red bouts are identifiable. |
+| #248 · Record a rated three-controller baseline | We cannot compare real and simulated rankings from one policy. | #244, #245, #247, driver | All three controllers have interleaved rated bouts with profile, voltage, start, warnings and bundle identity. Report the 99% guard check and preserve logs for rescoring. |
 
 ### Phase 2 issues · Scoring
 
 | Issue | Problem | Needs | Done when |
 |---|---|---|---|
-| WP-08 · Score simulated and recorded bouts with one library | Two scorers can disagree about the same encounter. | Mk3 weapon orientation | Both callers use `auto_battlebot/eval/nav/` and return identical events for identical inputs. Tests cover pin caps and gaps. |
-| WP-09 · Review events against synchronized video | Reviewers cannot easily spot missed or mistimed events. | WP-08 event schema | Video, tracks and timeline seek together. Edits and segment approval survive a restart. |
-| WP-10 · Validate the scorer and freeze the Mk2 profile | Unchecked thresholds can favour the wrong driver. | WP-09, WP-14, WP-27, reviewed bouts and pins | Publish precision, recall and support per event. Apply the 80% rule. Freeze the penalty, limits and tolerances and rescore the baseline. |
-| WP-11 · Schedule blind pairs and split field bouts | Start position and test order can bias the verdict. | WP-08, WP-13 | A synthetic session tests random order, arm and autonomy boundaries, warning exclusions, ratings, pair matching and the ten-pair rule. |
+| #249 · Score simulated and recorded bouts with one library | Two scorers can disagree about the same encounter. | Mk3 weapon orientation | Both callers use `auto_battlebot/eval/nav/` and return identical events for identical inputs. Tests cover pin caps and gaps. |
+| #250 · Review events against synchronized video | Reviewers cannot easily spot missed or mistimed events. | #249 event schema | Video, tracks and timeline seek together. Edits and segment approval survive a restart. |
+| #251 · Validate the scorer and freeze the Mk2 profile | Unchecked thresholds can favour the wrong driver. | #250, #255, #248, reviewed bouts and pins | Publish precision, recall and support per event. Apply the 80% rule. Freeze the penalty, limits and tolerances and rescore the baseline. |
+| #252 · Schedule blind pairs and split field bouts | Start position and test order can bias the verdict. | #249, #254 | A synthetic session tests random order, arm and autonomy boundaries, warning exclusions, ratings, pair matching and the ten-pair rule. |
 
 ### Phase 3 issues · Repeatable tests
 
 | Issue | Problem | Needs | Done when |
 |---|---|---|---|
-| WP-12 · Version the six scenario groups | Changing starts or reusing training footage makes scores incomparable. | Dedicated Mk3 replay for the held-out group | A content hash identifies the manifest. Tests detect overlap across splits. Each required group has coverage before a full verdict. |
-| WP-13 · Store paired results and generate reports | An aggregate score hides uncertainty and regressions. | Metric and scenario schemas | Round-trip the Parquet rows, reject incompatible pairs and reproduce the paired intervals and per-group report from the store. |
-| WP-14 · Run the deployed controller in lockstep | We lack a measured noise floor for comparing controllers. | WP-08, WP-12, WP-13 | Run the baseline against itself, publish interval widths and meet the five-minute smoke target. Repeat after WP-10 freezes the profile. |
+| #253 · Version the six scenario groups | Changing starts or reusing training footage makes scores incomparable. | Dedicated Mk3 replay for the held-out group | A content hash identifies the manifest. Tests detect overlap across splits. Each required group has coverage before a full verdict. |
+| #254 · Store paired results and generate reports | An aggregate score hides uncertainty and regressions. | Metric and scenario schemas | Round-trip the Parquet rows, reject incompatible pairs and reproduce the paired intervals and per-group report from the store. |
+| #255 · Run the deployed controller in lockstep | We lack a measured noise floor for comparing controllers. | #249, #253, #254 | Run the baseline against itself, publish interval widths and meet the five-minute smoke target. Repeat after #251 freezes the profile. |
 
 ### Phase 4 issues · Simulator and handoff
 
 | Issue | Problem | Needs | Done when |
 |---|---|---|---|
-| WP-23 · Import the local Mk2 package | Loading the fit alone omits motor, grip and sensing behaviour. | A34 packet | A synthetic CI fixture loads after relocation, rejects invalid units and held-out inputs, and verifies forward, reverse, spin, disarm and partial guard. |
-| WP-28 · Trace one decision from exposure to motor voltage | Different clocks can apply a delay twice or pass future data to a controller. | WP-23, WP-14 | CPU and Warp pass the 100–147 ms example, late-frame and reset tests. Every decision advances the world by exactly 20 ms. |
-| WP-29 · Reproduce the full drive response in both solvers | The two backends can disagree on reverse grip and braking. | WP-23, WP-28 | Identical tapes exercise signed slip, braking, the delayed gyro and the time-varying guard. Report per-wheel error, lift and command latency. |
-| WP-24 · Accept or reject the imported dynamics | Both available drives influenced the fit. | WP-29, three sealed sessions, verified wheel telemetry | Report all four candidates against the frozen Phase 4 tests. Record a verdict by manoeuvre and keep the installed fit on failure or insufficient evidence. |
-| WP-15 · Check whether simulation ranks real drivers correctly | A simulator can reproduce speeds and still choose the wrong policy. | WP-10, WP-11, WP-14, WP-27 | Publish command, response, behaviour and ranking checks for all three controllers. Repeat after any accepted model change. |
-| WP-16 · Measure remaining wheel and camera errors | The current sampler misses long outages and the wheel telemetry has uncertain timing. | WP-15, timestamped wheel data, new labels | Report telemetry rate, delay, quantization and CRC errors. Test wheel residuals and camera errors separately on unseen data. Retain only verified improvements. |
-| WP-30 · Match training and deployed perception | The held camera pose and the real filter can recover differently after tracking loss. | WP-05, WP-16, WP-28 | Identical delivery traces give matching estimates, rejection reasons, coasting and recovery. A test catches a second noise or latency draw. |
-| WP-31 · Attribute accuracy gains and compute cost | Changing every model at once hides which change helped. | WP-14, WP-23, WP-29, WP-30 | Report the four physics and sensing combinations, individual component comparisons and throughput. Identify which changes merit matched training runs. |
+| #256 · Import the local Mk2 package | Loading the fit alone omits motor, grip and sensing behaviour. | A34 packet | A synthetic CI fixture loads after relocation, rejects invalid units and held-out inputs, and verifies forward, reverse, spin, disarm and partial guard. |
+| #257 · Trace one decision from exposure to motor voltage | Different clocks can apply a delay twice or pass future data to a controller. | #256, #255 | CPU and Warp pass the 100–147 ms example, late-frame and reset tests. Every decision advances the world by exactly 20 ms. |
+| #258 · Reproduce the full drive response in both solvers | The two backends can disagree on reverse grip and braking. | #256, #257 | Identical tapes exercise signed slip, braking, the delayed gyro and the time-varying guard. Report per-wheel error, lift and command latency. |
+| #259 · Accept or reject the imported dynamics | Both available drives influenced the fit. | #258, three sealed sessions, verified wheel telemetry | Report all four candidates against the frozen Phase 4 tests. Record a verdict by manoeuvre and keep the installed fit on failure or insufficient evidence. |
+| #260 · Check whether simulation ranks real drivers correctly | A simulator can reproduce speeds and still choose the wrong policy. | #251, #252, #255, #248 | Publish command, response, behaviour and ranking checks for all three controllers. Repeat after any accepted model change. |
+| #261 · Measure remaining wheel and camera errors | The current sampler misses long outages and the wheel telemetry has uncertain timing. | #260, timestamped wheel data, new labels | Report telemetry rate, delay, quantization and CRC errors. Test wheel residuals and camera errors separately on unseen data. Retain only verified improvements. |
+| #262 · Match training and deployed perception | The held camera pose and the real filter can recover differently after tracking loss. | #245, #261, #257 | Identical delivery traces give matching estimates, rejection reasons, coasting and recovery. A test catches a second noise or latency draw. |
+| #263 · Attribute accuracy gains and compute cost | Changing every model at once hides which change helped. | #255, #256, #258, #262 | Report the four physics and sensing combinations, individual component comparisons and throughput. Identify which changes merit matched training runs. |
 
 ### Phase 5 issues · Training and the final test
 
 | Issue | Problem | Needs | Done when |
 |---|---|---|---|
-| WP-17 · Freeze the v2 policy inputs | The actor can learn from values the robot cannot supply. | WP-05, WP-30 | Version the ordered fields, clipping, missing values and history. Python and C++ agree on sequences with gaps, overrides and resets. Legacy bundles still load. |
-| WP-18 · Compare yaw control and direct wheel control | The motor output floor and wall-turn fault can bias the steering comparison. | WP-02, WP-29, operator wall test | Reproduce the low-command plateau near 280 rad/s and explain the wall fault. Both modes pass lockstep. Firmware, monitor and bundle agree on mode. Human control retains the yaw loop. |
-| WP-25 · Train and export a policy with memory | Independent one-frame tests cannot verify recurrent state. | WP-17 | Recurrent PPO solves a memory task. A random-weight GRU passes a multi-step C++ self-test. Time the probe export and keep v1 bundles working. |
-| WP-26 · Test adaptation within a bout | A fixed episode cannot tell us whether the policy adapts to a change. | WP-12, WP-29 | CPU and Warp reproduce hidden changes and unchanged twins from the same seed. Disabling changes recovers the original world. |
-| WP-19 · Make Mk3 pushable | A prescribed opponent cannot resist a pin realistically. | Measured Mk2 and Mk3 push forces | A scripted test demonstrates a push, pin, escape and recovery from a hit. An idle Mk2 remains stable without an impact. |
-| WP-20 · Recreate rail traps, tracking loss and battery sag | The usual starts omit the failures seen in the box. | Rail measurements, fresh gap and battery logs, WP-30 | Turning in place sticks and backing out escapes in the rail fixture. Separate tests match the gap and voltage traces. |
-| WP-32 · Compare fitted and broader training conditions | One floor and two drives give a narrow range of grip. | WP-24 acceptance, WP-26 | Compare fitted rows, surface-only, voltage-only and combined draws with the installed randomizer. Verify partial resets and report ordinary and stress performance separately. |
-| WP-21 · Run and record the training stages | A combined retrain gives no way to identify a regression. | Frozen scoring, Phase 4 verdicts and the relevant stage issues | Submit one stage at a time. Record the inputs, seeds, budget, exported bundle, baseline rerun and pass or stop decision for each stage below. |
-| WP-22 · Train an Mk3 opponent if R3 needs it | Scripted pursuit may leave predictable weaknesses untested. | WP-19, R3 field exposure miss | Mk3 lands more hits on the frozen R3 policy with the paired interval above zero. Freeze that opponent before R4. |
-| WP-33 · Decide whether to replace `v1.09` | A simulated improvement may disappear in the box. | WP-11, WP-21, driver | Publish at least ten complete blind pairs, exclusions, paired intervals, limits, ratings and preferences. Apply every final criterion and name the policy to keep. |
+| #264 · Freeze the v2 policy inputs | The actor can learn from values the robot cannot supply. | #245, #262 | Version the ordered fields, clipping, missing values and history. Python and C++ agree on sequences with gaps, overrides and resets. Legacy bundles still load. |
+| #265 · Compare yaw control and direct wheel control | The motor output floor and wall-turn fault can bias the steering comparison. | #242, #258, operator wall test | Reproduce the low-command plateau near 280 rad/s and explain the wall fault. Both modes pass lockstep. Firmware, monitor and bundle agree on mode. Human control retains the yaw loop. |
+| #266 · Train and export a policy with memory | Independent one-frame tests cannot verify recurrent state. | #264 | Recurrent PPO solves a memory task. A random-weight GRU passes a multi-step C++ self-test. Time the probe export and keep v1 bundles working. |
+| #267 · Test adaptation within a bout | A fixed episode cannot tell us whether the policy adapts to a change. | #253, #258 | CPU and Warp reproduce hidden changes and unchanged twins from the same seed. Disabling changes recovers the original world. |
+| #268 · Make Mk3 pushable | A prescribed opponent cannot resist a pin realistically. | Measured Mk2 and Mk3 push forces | A scripted test demonstrates a push, pin, escape and recovery from a hit. An idle Mk2 remains stable without an impact. |
+| #269 · Recreate rail traps, tracking loss and battery sag | The usual starts omit the failures seen in the box. | Rail measurements, fresh gap and battery logs, #262 | Turning in place sticks and backing out escapes in the rail fixture. Separate tests match the gap and voltage traces. |
+| #270 · Compare fitted and broader training conditions | One floor and two drives give a narrow range of grip. | #259 acceptance, #267 | Compare fitted rows, surface-only, voltage-only and combined draws with the installed randomizer. Verify partial resets and report ordinary and stress performance separately. |
+| #271 · Run and record the training stages | A combined retrain gives no way to identify a regression. | Frozen scoring, Phase 4 verdicts and the relevant stage issues | Submit one stage at a time. Record the inputs, seeds, budget, exported bundle, baseline rerun and pass or stop decision for each stage below. |
+| #272 · Train an Mk3 opponent if R3 needs it | Scripted pursuit may leave predictable weaknesses untested. | #268, R3 field exposure miss | Mk3 lands more hits on the frozen R3 policy with the paired interval above zero. Freeze that opponent before R4. |
+| #273 · Decide whether to replace `v1.09` | A simulated improvement may disappear in the box. | #252, #271, driver | Publish at least ten complete blind pairs, exclusions, paired intervals, limits, ratings and preferences. Apply every final criterion and name the policy to keep. |
 
-Split WP-21 into separate experiment issues as each stage becomes eligible.
+Split #271 into separate experiment issues as each stage becomes eligible.
 
 | Experiment title | Ready when | Decision to publish |
 |---|---|---|
-| R1 · Choose the drive mode | WP-17 and WP-18 pass | Compare both modes against `v1.09` with flat walls and the original opponent. Require no headline clearly worse for integration. Use lockstep and field pairs to select the mode. |
-| R1b · Test memory | R1, WP-25 and WP-26 pass | Compare the MLP, GRU and reset GRU on changed and unchanged scenarios. Check the trained export against 4 ms. Choose the MLP if the GRU fails. |
-| R2 · Test physical contact | R1b has a decision and WP-19 passes | Measure wedge and pin gains over R1 and check exposure. |
-| R3 · Test wall recovery | R2 and WP-20 pass | Compare rail stalls with R2, run the full suite and record the field verdict. |
-| R4 · Test the opponent league | R3 misses the exposure target and WP-22 passes | Compare exposure with R3 on unseen human driving and repeat the blind test for the finalist. |
+| R1 · Choose the drive mode | #264 and #265 pass | Compare both modes against `v1.09` with flat walls and the original opponent. Require no headline clearly worse for integration. Use lockstep and field pairs to select the mode. |
+| R1b · Test memory | R1, #266 and #267 pass | Compare the MLP, GRU and reset GRU on changed and unchanged scenarios. Check the trained export against 4 ms. Choose the MLP if the GRU fails. |
+| R2 · Test physical contact | R1b has a decision and #268 passes | Measure wedge and pin gains over R1 and check exposure. |
+| R3 · Test wall recovery | R2 and #269 pass | Compare rail stalls with R2, run the full suite and record the field verdict. |
+| R4 · Test the opponent league | R3 misses the exposure target and #272 passes | Compare exposure with R3 on unseen human driving and repeat the blind test for the finalist. |
 
 ### Working agreements
 
@@ -541,7 +542,7 @@ Split WP-21 into separate experiment issues as each stage becomes eligible.
 - The operator handles driving, flashing, physical measurements, manual labels and ratings.
   Software tasks prepare the tools. Never send drive commands from an agent or change
   files under `data/`. Keep private recordings local.
-- Route training through WP-21 and `training/gpu_queue.py` with `--work` and `--profile`.
+- Route training through #271 and `training/gpu_queue.py` with `--work` and `--profile`.
   Record results in `docs/experiments/control/nav_eval/`. Keep a failed check visible.
 - This revision incorporates the A26–A34 test-box proposals. The earlier decisions Q1–Q57,
   amendments A1–A25 and original work assignments remain available with
