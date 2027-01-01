@@ -15,13 +15,17 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from auto_battlebot.ci.field import GATEWAY_CODES, UNREACHABLE_HINT
+from auto_battlebot.ci.origin import NotOnForgejoError, origin_repo
 from auto_battlebot.ci.wait_lock import hold
 from auto_battlebot.compat import tomllib
 from auto_battlebot.json_types import JsonValue, ParsedValue, as_dict, as_list
 
-CONFIG_DIR = Path.home() / ".config" / "auto-battlebot"
-CONFIG_FILE = CONFIG_DIR / "forgejo.toml"
-TOKEN_FILE = CONFIG_DIR / "forgejo_token"
+CONFIG_DIR = Path.home() / ".config" / "forge"
+LEGACY_CONFIG_DIR = Path.home() / ".config" / "auto-battlebot"
+CONFIG_NAME = "forgejo.toml"
+TOKEN_NAME = "forgejo_token"
+DEFAULT_SSH_HOST = "forgejo"
+WORKFLOW_DIRS = (".forgejo/workflows", ".gitea/workflows", ".github/workflows")
 SUCCESS, FAILURE, PENDING, UNKNOWN, UNREACHABLE = 0, 1, 2, 3, 4
 WAIT_POLL_S = 30.0
 WAIT_LIMIT_S = 45 * 60.0
@@ -72,16 +76,34 @@ class Result:
     lines: list[str]
 
 
-def load_forge(config: Path = CONFIG_FILE, token_file: Path = TOKEN_FILE) -> Forge:
-    """The forge from `forgejo.toml` (`url`, `repo`, `branch_prefix`) and the token beside it."""
-    data = tomllib.loads(config.read_text())
+def config_dir() -> Path:
+    """`~/.config/forge`, or `~/.config/auto-battlebot` when only that one has a config."""
+    if (CONFIG_DIR / CONFIG_NAME).exists() or not (LEGACY_CONFIG_DIR / CONFIG_NAME).exists():
+        return CONFIG_DIR
+    return LEGACY_CONFIG_DIR
+
+
+def load_forge(root: Path, repo: str | None = None) -> Forge:
+    """The forge from `forgejo.toml` and the token beside it, for `repo` or root's origin."""
+    directory = config_dir()
+    data = tomllib.loads((directory / CONFIG_NAME).read_text())
+    url = str(data["url"]).rstrip("/")
+    token_file = directory / TOKEN_NAME
     token = token_file.read_text().strip() if token_file.exists() else None
     prefix = str(data.get("branch_prefix", "")).strip("/")
-    return Forge(str(data["url"]).rstrip("/"), str(data["repo"]), token, prefix)
+    ssh_host = str(data.get("ssh_host", DEFAULT_SSH_HOST))
+    return Forge(url, repo or origin_repo(root, url, ssh_host), token, prefix)
+
+
+def load_error(error: Exception) -> str:
+    """What to print when `load_forge` raises."""
+    if isinstance(error, NotOnForgejoError):
+        return f"forge: {error}"
+    return f"Forgejo not configured ({config_dir() / CONFIG_NAME}): {error}"
 
 
 def forge_from_env() -> Forge:
-    """The forge a workflow runs against, else the one in forgejo.toml."""
+    """The forge a workflow runs against, else the one the current checkout's origin is on."""
     server, repo, token = (
         os.environ.get("GITHUB_SERVER_URL"),
         os.environ.get("GITHUB_REPOSITORY"),
@@ -89,7 +111,7 @@ def forge_from_env() -> Forge:
     )
     if server and repo and token:
         return Forge(server.rstrip("/"), repo, token)
-    return load_forge()
+    return load_forge(Path.cwd())
 
 
 def git(root: Path, *args: str) -> str:
@@ -158,27 +180,37 @@ def wait(
     return result
 
 
+def has_workflows(root: Path, sha: str) -> bool:
+    return bool(git(root, "ls-tree", "-r", "--full-tree", "--name-only", sha, *WORKFLOW_DIRS))
+
+
 def run(ref: str, root: Path, forge: Forge, timeout: float, wait_for_result: bool) -> Result:
     if git(root, "status", "--porcelain", "--untracked-files=no"):
         return Result(UNKNOWN, ["dirty tree: CI never saw these changes"])
     sha = git(root, "rev-parse", ref)
+    if not has_workflows(root, sha):
+        result = check(forge, sha, timeout)
+        if result.code == PENDING:
+            return Result(UNKNOWN, [*result.lines, "no workflow files, so no CI run to wait for"])
+        return result
     if wait_for_result:
         with hold(root, sha):
             return wait(lambda: check(forge, sha, timeout))
     return check(forge, sha, timeout)
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("ref", nargs="?", default="HEAD")
     parser.add_argument("--wait", action="store_true", help="Poll every 30 s, up to 45 min")
-    parser.add_argument("--timeout", type=float, default=10.0, help="HTTP timeout in seconds")
-    parser.add_argument("--root", type=Path, default=Path.cwd())
-    args = parser.parse_args(argv)
+    parser.add_argument("--root", type=Path, default=Path.cwd(), help=argparse.SUPPRESS)
+
+
+def report(args: argparse.Namespace, repo: str | None) -> int:
+    """Print the status of `args.ref` and return its exit code."""
     try:
-        forge = load_forge()
+        forge = load_forge(args.root, repo)
     except (OSError, KeyError, ValueError) as error:
-        print(f"Forgejo not configured ({CONFIG_FILE}): {error}")
+        print(load_error(error))
         return UNKNOWN
     try:
         result = run(args.ref, args.root, forge, args.timeout, args.wait)
@@ -187,6 +219,13 @@ def main(argv: list[str] | None = None) -> int:
         return UNKNOWN
     print("\n".join(result.lines))
     return result.code
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--timeout", type=float, default=10.0, help="HTTP timeout in seconds")
+    add_arguments(parser)
+    return report(parser.parse_args(argv), None)
 
 
 if __name__ == "__main__":

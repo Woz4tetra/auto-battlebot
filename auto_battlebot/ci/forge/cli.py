@@ -1,14 +1,14 @@
-"""Read Forgejo Actions runs and logs, open and read PRs and issues, start numbered branches."""
+"""Read Forgejo CI runs and logs, open and read PRs and issues, start numbered branches."""
 
 from __future__ import annotations
 
 import argparse
 import subprocess
 import sys
-from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
+from auto_battlebot.ci import status
 from auto_battlebot.ci.field import UNREACHABLE_HINT
 from auto_battlebot.ci.forge.api import Client, ForgeError, ForgeUnreachableError
 from auto_battlebot.ci.forge.issues import (
@@ -33,12 +33,12 @@ from auto_battlebot.ci.forge.pulls import (
     cmd_pr_view,
 )
 from auto_battlebot.ci.forge.runs import cmd_list, cmd_view
-from auto_battlebot.ci.status import CONFIG_FILE, load_forge
+from auto_battlebot.ci.status import load_error, load_forge
 
 
 def parser() -> argparse.ArgumentParser:
     top = argparse.ArgumentParser(prog="forge", description=__doc__)
-    top.add_argument("-R", "--repo", help="owner/repo, default from forgejo.toml")
+    top.add_argument("-R", "--repo", help="owner/repo, default: the current checkout's origin")
     top.add_argument("--timeout", type=float, default=30.0, help="HTTP timeout in seconds")
     groups = top.add_subparsers(dest="group", required=True)
     run = groups.add_parser("run", help="Workflow runs").add_subparsers(dest="cmd", required=True)
@@ -68,7 +68,7 @@ def parser() -> argparse.ArgumentParser:
     create = pr.add_parser("create", help="Open a PR from a pushed branch")
     create.add_argument("-t", "--title", help="Default: from the branch's commits")
     create.add_argument("-b", "--body", help="Default: from the branch's commits")
-    create.add_argument("-B", "--base", default="main")
+    create.add_argument("-B", "--base", help="Default: the repo's default branch")
     create.add_argument("-H", "--head", help="Default: the current branch")
     create.add_argument("--root", type=Path, default=Path.cwd(), help=argparse.SUPPRESS)
     create.set_defaults(handler=cmd_pr_create)
@@ -111,7 +111,7 @@ def parser() -> argparse.ArgumentParser:
     branch = groups.add_parser("branch", help="Branches").add_subparsers(dest="cmd", required=True)
     new = branch.add_parser(
         "new",
-        help="Open an issue, or take --issue N, and branch <prefix>/<N>-<slug> off origin/main",
+        help="Open an issue or take --issue N, then branch <prefix>/<N>-<slug> off default",
     )
     new.add_argument("slug", help="Short descriptor, e.g. adds-a-feature")
     new.add_argument("--problem", help="One sentence: the problem the branch solves")
@@ -158,6 +158,9 @@ def parser() -> argparse.ArgumentParser:
     )
     prune.add_argument("--root", type=Path, default=Path.cwd(), help=argparse.SUPPRESS)
     prune.set_defaults(handler=cmd_branch_prune)
+
+    commit = groups.add_parser("status", help="A commit's CI status", description=status.__doc__)
+    status.add_arguments(commit)
     return top
 
 
@@ -210,13 +213,13 @@ def add_issue_commands(groups: argparse._SubParsersAction[argparse.ArgumentParse
 
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
+    if args.group == "status":
+        return status.report(args, args.repo)
     try:
-        forge = load_forge()
+        forge = load_forge(getattr(args, "root", Path.cwd()), args.repo)
     except (OSError, KeyError, ValueError) as error:
-        print(f"Forgejo not configured ({CONFIG_FILE}): {error}", file=sys.stderr)
+        print(load_error(error), file=sys.stderr)
         return 2
-    if args.repo:
-        forge = replace(forge, repo=args.repo)
     try:
         code: int = args.handler(Client(forge, args.timeout), args, datetime.now(timezone.utc))
         return code

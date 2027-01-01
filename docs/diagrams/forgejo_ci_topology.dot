@@ -16,7 +16,7 @@ digraph ForgejoCiTopology {
     git_push [label="git push\n(origin = Forgejo)"];
     agent [label="Agent report-back\nauto_battlebot.ci.status"];
     deploy [label="scripts/deploy_to_jetson.sh\nstatus check"];
-    token [label="read-only token\n~/.config/auto-battlebot/forgejo_token" shape=note fillcolor="#FEF9C3" color="#FACC15"];
+    token [label="read-only token\n~/.config/forge/forgejo_token" shape=note fillcolor="#FEF9C3" color="#FACC15"];
   }
 
   github [label="GitHub\n(public mirror, no runner)" shape=ellipse fillcolor="#E2E8F0"];

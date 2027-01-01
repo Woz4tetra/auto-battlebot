@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import json
 import subprocess
 import threading
@@ -12,8 +13,9 @@ from typing import TypeAlias
 
 import pytest
 
-from auto_battlebot.ci import field
+from auto_battlebot.ci import field, status
 from auto_battlebot.ci.forge import api, cli, git, issues, prune, pulls, runs
+from auto_battlebot.ci.origin import NotOnForgejoError
 from auto_battlebot.ci.status import Forge
 from auto_battlebot.json_types import JsonValue
 
@@ -79,7 +81,7 @@ class Forgejo:
     """A stub Forgejo: routes keyed by GET path or (method, path), answering JSON, text, errors."""
 
     def __init__(self) -> None:
-        self.routes: dict[str | tuple[str, str], Route] = {}
+        self.routes: dict[str | tuple[str, str], Route] = {REPO: {"default_branch": "main"}}
         self.queries: list[tuple[str, dict[str, list[str]]]] = []
         self.posts: list[tuple[str, JsonValue]] = []
         self.patches: list[tuple[str, JsonValue]] = []
@@ -534,6 +536,50 @@ def issue_stub(stub: Forgejo, number: int) -> None:
     }
 
 
+def trunk_repo(tmp_path: Path, stub: Forgejo) -> Path:
+    """A clone whose default branch is `trunk` and that has no `main`."""
+    remote, root = tmp_path / "remote.git", tmp_path / "work"
+    run_git(tmp_path, "init", "-q", "--bare", "-b", "trunk", str(remote))
+    run_git(tmp_path, "init", "-q", "-b", "trunk", str(root))
+    run_git(root, "commit", "-q", "--allow-empty", "-m", "base")
+    run_git(root, "remote", "add", "origin", str(remote))
+    run_git(root, "push", "-q", "origin", "trunk")
+    run_git(root, "remote", "set-head", "origin", "trunk")
+    run_git(root, "commit", "-q", "--allow-empty", "-m", "local only")
+    stub.routes[REPO] = {"default_branch": "trunk"}
+    return root
+
+
+@pytest.mark.parametrize("extra", [["--field"], [], ["--issue", "9"]])
+def test_branch_new_starts_from_a_default_branch_that_is_not_main(
+    stub: Forgejo, tmp_path: Path, extra: list[str]
+) -> None:
+    root = trunk_repo(tmp_path, stub)
+    issue_stub(stub, 9)
+    stub.routes[f"{REPO}/issues/9"] = issue(9)
+    ticket = [] if "--issue" in extra else TICKET
+    args = cli.parser().parse_args(["branch", "new", "fix", *ticket, *extra, "--root", str(root)])
+    assert pulls.cmd_branch_new(stub.client(), args, NOW) == 0
+    assert run_git(root, "branch", "--show-current") in {"9-fix", "field/fix"}
+    assert run_git(root, "rev-parse", "HEAD") == run_git(root, "rev-parse", "origin/trunk")
+
+
+def test_pr_create_targets_the_default_branch_unless_given_a_base(
+    stub: Forgejo, tmp_path: Path
+) -> None:
+    root = trunk_repo(tmp_path, stub)
+    run_git(root, "switch", "-q", "-c", "9-fix")
+    stub.routes[("POST", f"{REPO}/pulls")] = pull(8, "9-fix")
+    for extra in ([], ["-t", "T", "-B", "release"]):
+        args = cli.parser().parse_args(["pr", "create", *extra, "--root", str(root)])
+        assert pulls.cmd_pr_create(stub.client(), args, NOW) == 0
+    sent = [body for _, body in stub.posts]
+    assert [(b["base"], b["title"]) for b in sent if isinstance(b, dict)] == [
+        ("trunk", "local only"),
+        ("release", "T"),
+    ]
+
+
 def upstream_of(root: Path, branch: str) -> str:
     return run_git(root, "for-each-ref", "--format=%(upstream)", f"refs/heads/{branch}")
 
@@ -818,11 +864,38 @@ def test_gateway_errors_are_unreachable(stub: Forgejo, code: int) -> None:
 def test_main_prints_the_field_hint_when_forgejo_is_down(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(cli, "load_forge", lambda: Forge("http://127.0.0.1:9", "beb/x", None))
+    dead = Forge("http://127.0.0.1:9", "beb/x", None)
+    monkeypatch.setattr(cli, "load_forge", lambda root, repo: dead)
     assert cli.main(["--timeout", "1", "pr", "list"]) == 3
     err = capsys.readouterr().err
     assert err.startswith("forge: http://127.0.0.1:9:")
     assert field.UNREACHABLE_HINT in err
+
+
+def test_main_passes_root_and_repo_to_load_forge(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[tuple[Path, str | None]] = []
+
+    def fake(root: Path, repo: str | None) -> Forge:
+        seen.append((root, repo))
+        raise NotOnForgejoError("stop")
+
+    monkeypatch.setattr(cli, "load_forge", fake)
+    assert cli.main(["pr", "view", "--root", "/some/checkout"]) == 2
+    assert cli.main(["-R", "beb/other", "issue", "list"]) == 2
+    assert seen == [(Path("/some/checkout"), None), (Path.cwd(), "beb/other")]
+
+
+def test_forge_status_reports_on_the_named_repo(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[tuple[str, bool, str | None]] = []
+
+    def fake(args: argparse.Namespace, repo: str | None) -> int:
+        seen.append((args.ref, args.wait, repo))
+        return status.UNREACHABLE
+
+    monkeypatch.setattr(status, "report", fake)
+    assert cli.main(["-R", "beb/x", "status", "--wait", "abc"]) == status.UNREACHABLE
+    assert cli.main(["status"]) == status.UNREACHABLE
+    assert seen == [("abc", True, "beb/x"), ("HEAD", False, None)]
 
 
 def issue(number: int, state: str = "open", labels: tuple[str, ...] = ()) -> JsonValue:

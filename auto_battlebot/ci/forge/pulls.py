@@ -91,11 +91,12 @@ def cmd_pr_reply(client: Client, args: argparse.Namespace, now: datetime) -> int
 
 def cmd_pr_create(client: Client, args: argparse.Namespace, now: datetime) -> int:
     head = args.head or current_branch(args.root)
+    base = args.base or client.default_branch()
     title, body = args.title, args.body
     if title is None:
-        title, filled = fill_from_commits(args.root, args.base, head)
+        title, filled = fill_from_commits(args.root, base, head)
         body = filled if body is None else body
-    print(client.create_pull(args.base, head, title, link_issue(head, body or "")).html_url)
+    print(client.create_pull(base, head, title, link_issue(head, body or "")).html_url)
     return 0
 
 
@@ -175,22 +176,27 @@ def track_same_name(root: Path, branch: str) -> None:
     git_out(root, "config", f"branch.{branch}.merge", f"refs/heads/{branch}")
 
 
-def fetch_main(root: Path) -> None:
+def fetch_default(client: Client, root: Path) -> str:
+    """Fetch the repo's default branch and return its remote-tracking name."""
+    base = client.default_branch()
     try:
-        git_out(root, "fetch", "origin", "main")
+        git_out(root, "fetch", "origin", base)
     except subprocess.CalledProcessError as error:
         raise ForgeUnreachableError(
-            f"git fetch origin main failed: {error.stderr.strip()}"
+            f"git fetch origin {base} failed: {error.stderr.strip()}"
         ) from error
+    return f"origin/{base}"
 
 
 def field_start(root: Path) -> str:
-    """origin/main as of the last fetch, so a field branch needs no network."""
-    try:
-        git_out(root, "rev-parse", "--verify", "-q", "origin/main")
-    except subprocess.CalledProcessError:
-        return "main"
-    return "origin/main"
+    """The default branch as of the last fetch, so a field branch needs no network."""
+    for ref in ("origin/HEAD", "origin/main"):
+        try:
+            git_out(root, "rev-parse", "--verify", "-q", f"refs/remotes/{ref}")
+        except subprocess.CalledProcessError:
+            continue
+        return ref
+    return "main"
 
 
 def open_issue_number(client: Client, number: int) -> tuple[int, str]:
@@ -205,10 +211,10 @@ def branch_existing_issue(client: Client, args: argparse.Namespace) -> int:
         raise ForgeError("--issue takes its problem and criteria from the issue; drop them")
     if args.field:
         raise ForgeError("--issue needs Forgejo; --field cannot use it")
-    fetch_main(args.root)
+    start = fetch_default(client, args.root)
     number, url = open_issue_number(client, args.issue)
     branch = branch_name(client.forge.branch_prefix, number, args.slug)
-    create_branch(args.root, branch, "origin/main", args.worktree)
+    create_branch(args.root, branch, start, args.worktree)
     track_same_name(args.root, branch)
     print(branch)
     print(url)
@@ -230,10 +236,10 @@ def cmd_branch_new(client: Client, args: argparse.Namespace, now: datetime) -> i
         print(branch)
         print("Run `forge branch promote` on it once Forgejo is back.")
         return 0
-    fetch_main(args.root)
+    start = fetch_default(client, args.root)
     number, url = client.create_issue(issue_title(args.slug), ticket.body())
     branch = branch_name(client.forge.branch_prefix, number, args.slug)
-    create_branch(args.root, branch, "origin/main", args.worktree)
+    create_branch(args.root, branch, start, args.worktree)
     track_same_name(args.root, branch)
     print(branch)
     print(url)

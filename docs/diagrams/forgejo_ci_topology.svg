@@ -106,7 +106,7 @@
 <polyline fill="none" stroke="#facc15" stroke-width="1.4" points="749.31,-901.59 749.31,-895.59 "/>
 <polyline fill="none" stroke="#facc15" stroke-width="1.4" points="755.31,-895.59 749.31,-895.59 "/>
 <text text-anchor="middle" x="627.81" y="-882.99" font-family="Helvetica,sans-Serif" font-size="12.00">read&#45;only token</text>
-<text text-anchor="middle" x="627.81" y="-869.99" font-family="Helvetica,sans-Serif" font-size="12.00">~/.config/auto&#45;battlebot/forgejo_token</text>
+<text text-anchor="middle" x="627.81" y="-869.99" font-family="Helvetica,sans-Serif" font-size="12.00">~/.config/forge/forgejo_token</text>
 </g>
 <!-- token&#45;&gt;agent -->
 <g id="edge8" class="edge">

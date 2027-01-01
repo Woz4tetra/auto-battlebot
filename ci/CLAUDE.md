@@ -60,20 +60,30 @@ scripts/forge issue close N [-c <comment>]  # also reopen
 scripts/forge issue comment N "<body>" | -F <file>  # prefixed 'Claude: '
 scripts/forge run list
 scripts/forge run view [N|URL] --log-failed
+scripts/forge status [<ref>] [--wait]  # the same check as ci.status below
 python -m auto_battlebot.ci.status --wait HEAD       # exit 0 success, 1 failure, 2 pending, 3 unknown or dirty, 4 unreachable
 ```
 
-- `scripts/forge` runs `python -m auto_battlebot.ci.forge` with the checkout's `venv/bin/python`
+- `scripts/forge` runs `auto_battlebot/ci/forge/__main__.py` with the checkout's `venv/bin/python`
   (else `python3`) and the checkout's root first on `PYTHONPATH`, so a worktree runs its own
-  copy, from any directory, with no venv sourced.
-- `forge` and `status` read `~/.config/auto-battlebot/forgejo.toml` (`url`, `repo`, and the
-  optional `branch_prefix`, e.g. `"benw"`) and `~/.config/auto-battlebot/forgejo_token` (a
-  `write:repository` and `write:issue` token).
+  copy, from any directory or through a symlink, with no venv sourced.
+- `forge` and `status` read `~/.config/forge/forgejo.toml` (`url`, and the optional
+  `branch_prefix`, e.g. `"benw"`, and `ssh_host`, default `"forgejo"`) and
+  `~/.config/forge/forgejo_token` (a `write:repository` and `write:issue` token). With no
+  `forgejo.toml` there, they read both files from `~/.config/auto-battlebot/`.
+- The repo is the `owner/name` in the checkout's `origin` URL. An `origin` that is neither on
+  `ssh_host` nor under `url` is refused with exit 2 (`status`: 3); `-R owner/repo` overrides it. A
+  `repo` key in `forgejo.toml` is ignored. Use from other repos: `docs/setup/git_remotes.md`.
 - `branch new` writes the issue body as `## Problem` and an `## Acceptance criteria` checklist.
   Both flags are required unless `--issue N` is given, which takes neither; `--criterion` repeats.
 - `branch new --issue N` reads issue N and refuses a closed or missing one. It does not combine
   with `--field`.
-- `branch new` always starts from `origin/main` and has no base option.
+- `branch new` starts from the repo's default branch, which it asks Forgejo for, and has no base
+  option. `--field` uses `origin/HEAD` as last fetched, then `origin/main`. `pr create` targets the
+  default branch unless `-B` is given.
+- `forge status` is `auto_battlebot.ci.status` with the same exit codes, so 3 is unknown and 4 is
+  unreachable there. A commit with no files under `.forgejo/workflows`, `.gitea/workflows` or
+  `.github/workflows` and no posted status exits 3 without polling.
 - `status --wait` holds a shared `flock` on `<git-dir>/ci-wait.lock` and writes
   `<git-dir>/ci-wait/<sha>.<id>` while it polls. `auto_battlebot.ci.wait_guard` (PreToolUse) probes
   the lock with a non-blocking exclusive `flock` and refuses Write, Edit, MultiEdit, NotebookEdit,

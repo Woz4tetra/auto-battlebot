@@ -50,18 +50,18 @@ def test_moves_origin_to_forgejo_and_keeps_github_fetch_only(tmp_path: Path) -> 
     assert "Host forgejo" in ssh and "Port 2222" in ssh
     assert f"IdentityFile {home / '.ssh' / 'id_ed25519'}" in ssh
     assert (home / ".ssh" / "id_ed25519.pub").exists()
-    toml = (home / ".config" / "auto-battlebot" / "forgejo.toml").read_text()
-    assert 'branch_prefix = "benw"' in toml and 'repo = "beb/auto-battlebot"' in toml
+    toml = (home / ".config" / "forge" / "forgejo.toml").read_text()
+    assert 'branch_prefix = "benw"' in toml and "repo =" not in toml
     assert result.returncode == 1 and "forgejo_token" in result.stdout
 
 
 def test_rerun_changes_nothing(tmp_path: Path) -> None:
     repo, home = clone(tmp_path), tmp_path / "home"
-    token = home / ".config" / "auto-battlebot" / "forgejo_token"
+    token = home / ".config" / "forge" / "forgejo_token"
     token.parent.mkdir(parents=True)
     token.write_text("t\n")
     assert run(repo, home, "--prefix", "benw").returncode == 0
-    files = [home / ".ssh" / "config", home / ".config" / "auto-battlebot" / "forgejo.toml"]
+    files = [home / ".ssh" / "config", home / ".config" / "forge" / "forgejo.toml"]
     before = [f.read_text() for f in files] + [git(repo, "config", "--list", "--local")]
     assert run(repo, home, "--prefix", "benw").returncode == 0
     after = [f.read_text() for f in files] + [git(repo, "config", "--list", "--local")]
@@ -73,7 +73,7 @@ def test_keeps_an_existing_forgejo_host_and_replaces_the_prefix(tmp_path: Path) 
     (home / ".ssh").mkdir(parents=True)
     (home / ".ssh" / "config").write_text("Host forgejo\n  IdentityFile ~/.ssh/mine\n")
     (home / ".ssh" / "mine").write_text("key\n")
-    config = home / ".config" / "auto-battlebot"
+    config = home / ".config" / "forge"
     config.mkdir(parents=True)
     (config / "forgejo.toml").write_text('url = "u"\nrepo = "r"\nbranch_prefix = "old"\n')
     run(repo, home, "--prefix", "benw", "--identity", str(home / ".ssh" / "mine"))
@@ -81,6 +81,21 @@ def test_keeps_an_existing_forgejo_host_and_replaces_the_prefix(tmp_path: Path) 
     assert (
         config / "forgejo.toml"
     ).read_text() == 'url = "u"\nrepo = "r"\nbranch_prefix = "benw"\n'
+
+
+def test_copies_the_legacy_config_and_leaves_it_in_place(tmp_path: Path) -> None:
+    repo, home = clone(tmp_path), tmp_path / "home"
+    legacy, config = home / ".config" / "auto-battlebot", home / ".config" / "forge"
+    legacy.mkdir(parents=True)
+    old = 'url = "u"\nrepo = "r"\nbranch_prefix = "old"\n'
+    (legacy / "forgejo.toml").write_text(old)
+    (legacy / "forgejo_token").write_text("t\n")
+    (legacy / "forgejo_token").chmod(0o600)
+    assert run(repo, home, "--prefix", "benw").returncode == 0
+    assert (legacy / "forgejo.toml").read_text() == old
+    assert 'branch_prefix = "benw"' in (config / "forgejo.toml").read_text()
+    assert (config / "forgejo_token").read_text() == "t\n"
+    assert (config / "forgejo_token").stat().st_mode & 0o777 == 0o600
 
 
 def test_refuses_a_missing_given_identity(tmp_path: Path) -> None:
