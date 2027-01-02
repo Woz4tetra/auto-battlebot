@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 import struct
-import time
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -164,15 +163,31 @@ class _Link:
         return a, b
 
 
-def test_pause_disarms_before_the_operator_callback_and_stops_the_program_clock() -> None:
+class _Clock:
+    """Stands in for the time module: only sleep moves it."""
+
+    def __init__(self) -> None:
+        self.now = 100.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+def test_pause_disarms_before_the_operator_callback_and_stops_the_program_clock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = _Clock()
+    monkeypatch.setattr(drive_protocol, "time", clock)
     link = _Link()
     program = _Program()
     seen: list[str] = []
-    started = time.monotonic()
 
     def on_pause(index: int, count: int) -> None:
         seen.append(link.events[-1][0])
-        time.sleep(0.2)
+        clock.sleep(0.2)
 
     result = play(
         link,  # type: ignore[arg-type]
@@ -183,9 +198,9 @@ def test_pause_disarms_before_the_operator_callback_and_stops_the_program_clock(
     )
     assert seen == ["disarm"]
     assert len(result.pauses) == 1
-    assert result.pauses[0].held_s >= 0.2
-    assert started <= result.pauses[0].t_start <= time.monotonic()
-    assert program.asked[-1] > 0.04
+    assert result.pauses[0].held_s == pytest.approx(0.2)
+    assert result.pauses[0].t_start == pytest.approx(100.02, abs=0.005)
+    assert program.asked[-1] == pytest.approx(0.055, abs=0.005)
     assert result.completed
 
 
