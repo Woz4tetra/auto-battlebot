@@ -78,6 +78,7 @@ def checkout(
         "GITHUB_ENV": str(work / "github_env"),
         "PYTHON_EXIT": str(python_exit),
         "NV_TEGRA_RELEASE_FILE": str(tmp_path / "no_tegra_release"),
+        "DOCKERENV_FILE": str(tmp_path / "no_dockerenv"),
     }
     return work, env
 
@@ -153,6 +154,24 @@ def test_a_pin_change_builds_a_second_venv_and_keeps_the_first(tmp_path: Path) -
     assert first in venv_dirs(env)
     assert len(venv_dirs(env)) == 2
     assert (work / "venv").resolve() != first.resolve()
+
+
+def test_a_container_gets_its_own_venv_for_each_base_image(tmp_path: Path) -> None:
+    work, env = checkout(tmp_path)
+    dockerfile = work / "docker" / "ci.Dockerfile"
+    dockerfile.parent.mkdir()
+    in_container = {"DOCKERENV_FILE": str(dockerfile)}
+    counts = []
+    for text, extra in (
+        ("FROM zed:1\nRUN true\n", {}),
+        ("FROM zed:1\nRUN true\n", in_container),
+        ("FROM zed:1\nRUN false\n", in_container),
+        ("FROM zed:2\nRUN false\n", in_container),
+    ):
+        dockerfile.write_text(text)
+        assert link_data(work, env, **extra).returncode == 0
+        counts.append(len(venv_dirs(env)))
+    assert counts == [1, 2, 2, 3]
 
 
 def test_link_data_keeps_only_the_newest_venvs(tmp_path: Path) -> None:

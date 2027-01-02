@@ -16,6 +16,9 @@ venv_key() {
         uname -m
         sed -n 's/^VERSION_ID=//p' /etc/os-release
         head -n 1 "${NV_TEGRA_RELEASE_FILE:-/etc/nv_tegra_release}" 2>/dev/null || true
+        if [ -f "${DOCKERENV_FILE:-/.dockerenv}" ]; then
+            grep '^FROM ' docker/ci.Dockerfile
+        fi
     } | sha256sum | cut -c1-16
 }
 

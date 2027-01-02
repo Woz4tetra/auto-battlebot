@@ -113,7 +113,9 @@ Set up a dev machine's remotes, `forgejo` SSH host and branch prefix with
 - Venvs live in `~ci/venvs/<key>`. The key is the first 16 hex of a sha256 over `pyproject.toml`,
   `install/python_constraints.txt`, `scripts/setup_python.sh`, the three `install/` scripts it
   sources, `uname -m`, the `/etc/os-release` `VERSION_ID`, and the first line of
-  `/etc/nv_tegra_release`. A pin change gets its own venv, so it never changes another branch's.
+  `/etc/nv_tegra_release`. In a container it also covers the Dockerfile's `FROM` lines, because
+  some packages are compiled against the image's CUDA and ZED SDK. A pin change gets its own venv,
+  so it never changes another branch's.
   - A missing key runs `scripts/setup_python.sh --no-recreate` with `AUTO_BATTLEBOT_VENV_DIR`
     set to that path, under `flock ~ci/venvs/.lock`, with the output in `~ci/venvs/<key>.log`.
     A full build downloads torch, so it adds minutes to that job.
