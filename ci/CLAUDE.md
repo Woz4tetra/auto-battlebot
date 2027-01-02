@@ -100,8 +100,11 @@ Set up a dev machine's remotes, `forgejo` SSH host and branch prefix with
     version, which keep its optimized depth models and camera calibrations. Nothing else in `~ci`
     is in there. A new mount also has to be in `container.valid_volumes` in `~ci/runner/config.yml`;
     the runner drops any other with only a warning in the log.
-  - The GPUs and the 8 GB of shared memory come from `container.options` in the same file. The runner
-    ignores them in a workflow's `options:` without saying so.
+  - The GPUs, the 8 GB of shared memory and `seccomp=unconfined`, which `setarch -R` in the TSan step
+    needs, come from `container.options` in the same file. The runner ignores them in a workflow's
+    `options:` without saying so.
+  - A new image takes about 10 min on megamind, because it compiles OpenCV. The ZED base image
+    downloads only once per SDK version.
   - An input without an image runs the job directly on the machine, which is how `verify.yml` serves
     the Jetson.
 - `ci/link_data.sh` links `~ci/ci-data/{svo,models,third_party/foxglove}` and a venv into the
