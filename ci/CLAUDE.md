@@ -87,9 +87,11 @@ Set up a dev machine's remotes, `forgejo` SSH host and branch prefix with
   comment's text to a `comment` job on x86, which posts it with `forge issue comment`. Start it from
   Actions > compare > Run workflow.
 - `ci/link_data.sh` links `~ci/ci-data/{svo,models,third_party/foxglove}` and a venv into the
-  checkout, re-points the venv's editable install at it (`pip install -e . --no-deps`), and runs
-  `npm ci --prefix web` with a cache in `~ci/ci-data/npm`. `--data-only` links `~ci/venv` and
-  builds nothing.
+  checkout, sets `PYTHONPATH` to the checkout for the job's later steps (through `$GITHUB_ENV`),
+  and runs `npm ci --prefix web` with a cache in `~ci/ci-data/npm`. `--data-only` links the venv of
+  the checkout the script is in and builds nothing.
+- Jobs share a venv, so a job never installs into it. `PYTHONPATH` comes before the venv's editable
+  install on `sys.path`, so each job imports its own `auto_battlebot`.
 - Venvs live in `~ci/venvs/<key>`. The key is the first 16 hex of a sha256 over `pyproject.toml`,
   `install/python_constraints.txt`, `scripts/setup_python.sh`, the three `install/` scripts it
   sources, `uname -m`, the `/etc/os-release` `VERSION_ID`, and the first line of
@@ -100,8 +102,12 @@ Set up a dev machine's remotes, `forgejo` SSH host and branch prefix with
   - `.complete` marks a finished build. A directory without it is deleted and rebuilt; a failed
     build is deleted and fails the step.
   - `~ci/venv` points at the last venv a job used. The 3 most recently used venvs stay
-    (`CI_KEEP_VENVS`); older ones and failed builds are deleted. A venv is 2.8 GB on compute-1
+    (`CI_KEEP_VENVS`); older ones are deleted once no job uses them, failed builds at once. A venv is 2.8 GB on compute-1
     and 13 GB on megamind. The first builds took about 2 min and 8 min.
+  - A job holds a shared `flock` on `~ci/venvs/<key>.lock` while its checkout's `venv` link exists,
+    and pruning needs the exclusive one. A detached `ci-venv-lock` process holds it across steps and
+    exits within 1 s of the runner deleting the checkout, when the runner service stops, or after
+    3 h (the job timeout is 90 min).
   - Never edit a venv under `~ci/venvs/` by hand: the key would no longer describe it.
 
 ## What each run tests
