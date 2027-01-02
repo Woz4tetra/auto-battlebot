@@ -67,8 +67,9 @@ def test_name_match_is_whole_component_only(cache, tmp_path: Path) -> None:
 def test_own_process_chain_is_skipped_by_busy_scan(cache, tmp_path: Path, monkeypatch) -> None:
     import subprocess
     import sys
+    import uuid
 
-    dataset = tmp_path / "unique_dataset_name_7731"
+    dataset = tmp_path / f"dataset_{uuid.uuid4().hex}"
     dataset.mkdir()
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", dataset.name])
     try:
