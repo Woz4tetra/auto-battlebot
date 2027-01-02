@@ -103,6 +103,10 @@ Set up a dev machine's remotes, `forgejo` SSH host and branch prefix with
   - The GPUs, the 8 GB of shared memory and `seccomp=unconfined`, which `setarch -R` in the TSan step
     needs, come from `container.options` in the same file. The runner ignores them in a workflow's
     `options:` without saying so.
+  - When a lockstep clip's two runs disagree night after night, its optimized depth model may be a
+    bad copy. With no job running, delete it as `ci` with `docker volume rm zed-resources-<version>`;
+    the next nightly makes a new one in about 4 min. Measurements:
+    `docs/experiments/platform/2027-01-02_zed_depth_model_copies.md`.
   - A new image takes about 10 min on megamind, because it compiles OpenCV. The ZED base image
     downloads only once per SDK version.
   - An input without an image runs the job directly on the machine, which is how `verify.yml` serves
