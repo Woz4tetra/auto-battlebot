@@ -17,16 +17,13 @@ Topology diagram: `docs/diagrams/forgejo_ci_topology.svg`.
 - Forgejo: `https://genericservername.tail291fd.ts.net/forgejo/`, repo `beb/auto-battlebot`. SSH
   on the tailnet IP only, `100.97.149.90:2222`. Pinned to the 17 major.
 - Runners: forgejo-runner 13.2.2, host mode (`jetson:host`, `x86:host`), `capacity: 1`, 90 min
-  timeout. Unit: `ci/forgejo-runner.service`; megamind adds `ci/forgejo-runner-x86-limits.conf`
-  (`CPUQuota=1600%`, `MemoryMax=32G`, `IOWeight=10`).
+  timeout. The services, megamind's CPU and memory limits, the firewall files and the setup steps
+  are in `beb/forge-cli`, `runner/README.md`.
 - compute-1: JetPack 6.2.1 (R36.4.4), CUDA 12.6, TensorRT 10.3, ZED SDK 5.2.3. `ci` is in the
   `zed` group (`/usr/local/zed` is `ben:zed 0770`).
 - megamind: Ubuntu 24.04.5, kernel 6.8, Python 3.12, gcc 13.3, NVIDIA driver 595.112.07, CUDA 13.0
   in `/usr/local/cuda`, ZED SDK 5.4.0. The app loads the ZED SDK's TensorRT 10.13.2; apt's
   `libnvinfer-dev` is 10.16 and the venv wheel is 10.14.1.
-- Runner v13 has no `register`: Site administration > Actions > Runners > Create new runner gives
-  a UUID and token for `~ci/runner/config.yml`. `POST /repos/beb/auto-battlebot/actions/runners`
-  with a `name` returns the same pair for a repo-level runner.
 - `review-runner` (`home-apps-review-runner`) on genericservername: a service in the home-apps
   stack, since any Forgejo repo can use it. Dockerfile, config and deploy steps:
   `~/home-apps/review-runner/README.md`. Label `review:host`, Claude Code CLI, 20 min timeout,
@@ -190,13 +187,9 @@ Both runners keep the same layout under `~ci/ci-data/`. megamind holds no ccache
 
 Jobs run any pushed code, so `ci` reaches Forgejo and the public internet and nothing else.
 
-- `/etc/nftables.d/ci_egress.nft`: table `inet ci_egress`, output chain, `meta skuid != "ci"
-  accept`, `lo` accept, `100.97.149.90 tcp 443` accept, then `drop` for RFC 1918, link-local,
-  `100.64.0.0/10`, `fc00::/7` and `fe80::/10`. Load with `nft -f` on that file; never restart
-  `nftables.service`, whose `flush ruleset` drops the tailscaled and Docker rules. Create `ci`
-  before loading, since nft resolves `skuid` at load.
-- L4T 5.15 lacks `CONFIG_NFT_REJECT`, so the rules `drop`: a blocked connection times out
-  (`curl -m 5` exits 28).
+- Both runners load `/etc/nftables.d/ci_egress.nft`, which allows `ci` only `lo`,
+  `100.97.149.90` port 443 and public addresses. A blocked connection times out. Load a change with
+  `nft -f` on that file and never restart `nftables.service`: `beb/forge-cli`, `runner/README.md`.
 - compute-1 is tagged `tag:ci`; the tailnet grant lets `tag:ci` reach only
   `genericservername:443`. megamind has no tag (it would drop my own access), so only nftables
   confines it there.
