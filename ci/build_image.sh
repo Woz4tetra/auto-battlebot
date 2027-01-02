@@ -8,6 +8,7 @@ inputs=(
     .protobuf-version
     install/base_packages.txt
     install/install_llvm_toolchain.sh
+    install/install_opencv.sh
     install/install_packages.sh
     install/install_protobuf.sh
     install/install_taplo.sh

@@ -9,9 +9,11 @@ SHELL ["/bin/bash", "-c"]
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
     ca-certificates \
+    ffmpeg \
     file \
     git \
     lsb-release \
+    rsync \
     "libnvinfer-dev=${TENSORRT_VERSION}" \
     "libnvinfer-headers-dev=${TENSORRT_VERSION}" \
     "libnvinfer-plugin10=${TENSORRT_VERSION}" \
@@ -21,6 +23,12 @@ RUN apt-get update \
     && rm -f /usr/local/cuda/targets/x86_64-linux/lib/libnv{infer,onnxparser}* \
     /usr/local/cuda/targets/x86_64-linux/include/Nv{Infer,Onnx}*.h \
     && ldconfig
+
+COPY install/install_opencv.sh /install/
+RUN source /install/install_opencv.sh \
+    && install_opencv --build-folder /tmp/opencv_build \
+    && [ -n "$(opencv_installed_version)" ] \
+    && rm -rf /tmp/opencv_build
 
 COPY install/install_packages.sh install/base_packages.txt install/ubuntu_24_packages.txt /install/
 RUN apt-get update \
@@ -44,5 +52,6 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 
 ENV HOME=/home/ci
+ENV USER=root
 ENV PLATFORMIO_CORE_DIR=/home/ci/ci-data/platformio
 RUN mkdir -p /home/ci
