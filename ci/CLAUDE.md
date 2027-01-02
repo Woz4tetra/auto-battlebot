@@ -16,9 +16,13 @@ Topology diagram: `docs/diagrams/forgejo_ci_topology.svg`.
 
 - Forgejo: `https://genericservername.tail291fd.ts.net/forgejo/`, repo `beb/auto-battlebot`. SSH
   on the tailnet IP only, `100.97.149.90:2222`. Server setup: `~/home-apps/forgejo/README.md`.
-- Runners: forgejo-runner 13.2.2, host mode (`jetson:host`, `x86:host`), `capacity: 1`, 90 min
-  timeout. The services, megamind's CPU and memory limits, the firewall files and the setup steps
-  are in `beb/forge-cli`, `runner/README.md`.
+- Runners: forgejo-runner 13.2.2, host mode (`jetson:host`, `x86:host`), 90 min timeout. The
+  services, megamind's CPU and memory limits, the firewall files and the setup steps are in
+  `beb/forge-cli`, `runner/README.md`.
+- Jobs at once (`capacity` in `~ci/runner/config.yml`): 1 on the Jetson, which has 16 GB and runs
+  the real-time playback tier, and 4 on megamind. megamind's four share 32 cores and 128 GB. Don't
+  start a nightly by hand while another runs: both could pick the same free GPU or build the same
+  engine in `~ci/ci-data/engines/`.
 - compute-1: JetPack 6.2.1 (R36.4.4), CUDA 12.6, TensorRT 10.3, ZED SDK 5.2.3. `ci` is in the
   `zed` group (`/usr/local/zed` is `ben:zed 0770`).
 - megamind: Ubuntu 24.04.5, kernel 6.8, Python 3.12, gcc 13.3, NVIDIA driver 595.112.07, CUDA 13.0
