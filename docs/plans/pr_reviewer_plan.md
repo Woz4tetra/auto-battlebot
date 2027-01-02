@@ -87,8 +87,7 @@ workflows run.
 | --- | --- |
 | Runner services, limits, the `ci_egress.nft` firewall, setup steps | `beb/forge-cli`, `runner/` |
 | The GitHub mirror's script, `Dockerfile` and tests | `beb/forge-cli`, `github-sync/` |
-| `review-runner`, and the deployed copies of the mirror | `home-apps` |
-| `ci/CLAUDE.md` "Forgejo setup" | still to move to the home-apps README's Forgejo row |
+| The server (`forgejo/README.md`), `review-runner`, and the deployed copy of the mirror | `home-apps` |
 
 - Stays in auto-battlebot: `.forgejo/workflows/`, `ci/link_data.sh`, `ci/build_engines.sh`,
   `ci/tests/`, and the parts of `ci/CLAUDE.md` about this repo's machines, workflows, venvs, CI data
@@ -111,6 +110,5 @@ workflows run.
    `/review` to settle the event name.
 3. Create the bot account and the `REVIEW_BOT_TOKEN` and `ANTHROPIC_API_KEY` secrets.
 4. Build the Claude Code job in `review.yml`.
-5. Move `ci/CLAUDE.md` "Forgejo setup" to the home-apps README.
-6. Point opencode at the megamind vLLM endpoint, then add the megamind job with its GPU-busy
+5. Point opencode at the megamind vLLM endpoint, then add the megamind job with its GPU-busy
    reply.

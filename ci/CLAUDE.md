@@ -15,7 +15,7 @@ Topology diagram: `docs/diagrams/forgejo_ci_topology.svg`.
 | megamind | `x86` runner, user `ci` | |
 
 - Forgejo: `https://genericservername.tail291fd.ts.net/forgejo/`, repo `beb/auto-battlebot`. SSH
-  on the tailnet IP only, `100.97.149.90:2222`. Pinned to the 17 major.
+  on the tailnet IP only, `100.97.149.90:2222`. Server setup: `~/home-apps/forgejo/README.md`.
 - Runners: forgejo-runner 13.2.2, host mode (`jetson:host`, `x86:host`), `capacity: 1`, 90 min
   timeout. The services, megamind's CPU and memory limits, the firewall files and the setup steps
   are in `beb/forge-cli`, `runner/README.md`.
@@ -209,19 +209,8 @@ to GitHub. The script, its settings and deploy steps are in `beb/forge-cli`, `gi
 - A diverged GitHub `main` is never overwritten: the service logs `error main` until Forgejo
   catches up. Branches made on GitHub (`amro/playback`) stay.
 - No GitHub ruleset. The only way left to diverge is GitHub's web UI; don't edit or merge there.
-- `~/home-apps/github-sync/` on genericservername holds `sync.env` (`FORGEJO_TOKEN` read-only,
-  `WEBHOOK_SECRET`), `github_deploy_key`, `data/`, and the deployed copies of the script and
-  `Dockerfile`. Logs: `ssh genericservername 'docker logs home-apps-github-sync'`.
+- Its secrets, data and deployed copy are in `~/home-apps/github-sync/` on genericservername. Logs:
+  `ssh genericservername 'docker logs home-apps-github-sync'`.
 - Fork PRs on GitHub: read the whole diff first (`.forgejo/workflows/`, `scripts/`, `install/`,
   CMake, `conftest.py`), then `git fetch github pull/<N>/head:pr-<N>`, push it to `origin`, and
   open a Forgejo PR. GitHub marks the fork PR merged once `main` syncs.
-
-## Forgejo setup
-
-- Compose env beyond the defaults: SQLite, `ROOT_URL` with `/forgejo/`, `SSH_DOMAIN` and
-  `SSH_PORT=2222`, `DISABLE_REGISTRATION`, `REQUIRE_SIGNIN_VIEW`, `actions ENABLED`,
-  `DEFAULT_PRIVATE=private`, `webhook ALLOWED_HOST_LIST=github-sync`. Data in
-  `~/home-apps/forgejo/data`, no backup: the dev box and GitHub hold the code.
-- Caddy: `redir /forgejo /forgejo/ 301` and `handle_path /forgejo/*` to `forgejo:3000` with
-  `flush_interval -1` (live logs) and a 200 MB body limit.
-- Forgejo has its own login; the home-apps passcode does not cover it.
