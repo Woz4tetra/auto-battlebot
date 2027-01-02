@@ -29,14 +29,19 @@ jobs:
       runs-on: jetson
       args: --nightly --playback --target jetson
       playback-data: true
-  x86:
+  image:
     needs: changed
+    if: needs.changed.outputs.run == 'true'
+    uses: ./.forgejo/workflows/image.yml
+  x86:
+    needs: [changed, image]
     if: needs.changed.outputs.run == 'true'
     uses: ./.forgejo/workflows/verify.yml
     with:
       runs-on: x86
       args: --nightly --playback --target x86
       playback-data: true
+      image: ${{ needs.image.outputs.image }}
   record:
     needs: [changed, jetson, x86]
     if: ${{ success() && needs.changed.outputs.run == 'true' }}
@@ -47,7 +52,7 @@ jobs:
           SHA: ${{ github.sha }}
         run: echo "$SHA" > ~/ci-data/nightly_last_sha
   report:
-    needs: [changed, jetson, x86]
+    needs: [changed, jetson, image, x86]
     if: ${{ failure() && needs.changed.outputs.run == 'true' }}
     runs-on: x86
     steps:

@@ -11,10 +11,20 @@ on:
       playback-data:
         type: boolean
         default: false
+      image:
+        type: string
+        default: ""
 jobs:
   verify:
     name: verify ${{ inputs.runs-on }}
     runs-on: ${{ inputs.runs-on }}
+    container:
+      image: ${{ inputs.image }}
+      volumes:
+        - /home/ci/ci-data:/home/ci/ci-data
+        - /home/ci/venvs:/home/ci/venvs
+        - zed-resources-5.4.1:/usr/local/zed/resources
+        - zed-settings-5.4.1:/usr/local/zed/settings
     env:
       CI: "true"
     steps:

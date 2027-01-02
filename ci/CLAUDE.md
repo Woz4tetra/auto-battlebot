@@ -17,8 +17,10 @@ Topology diagram: `docs/diagrams/forgejo_ci_topology.svg`.
 - Forgejo: `https://genericservername.tail291fd.ts.net/forgejo/`, repo `beb/auto-battlebot`. SSH
   on the tailnet IP only, `100.97.149.90:2222`. Server setup: `~/home-apps/forgejo/README.md`.
 - Runners: forgejo-runner 13.2.2, host mode (`jetson:host`, `x86:host`), 90 min timeout. The
-  services, megamind's CPU and memory limits, the firewall files and the setup steps are in
-  `beb/forge-cli`, `runner/README.md`.
+  services, megamind's rootless Docker, CPU and memory limits, the firewall files and the setup
+  steps are in `beb/forge-cli`, `runner/README.md`.
+- `verify x86` runs in a container (`container:` in `verify.yml`), as root inside it, which is `ci`
+  outside. The Jetson jobs, and every other job on megamind, run directly as `ci`.
 - Jobs at once (`capacity` in `~ci/runner/config.yml`): 1 on the Jetson, which has 16 GB and runs
   the real-time playback tier, and 4 on megamind. megamind's four share 32 cores and 128 GB. Don't
   start a nightly by hand while another runs: both could pick the same free GPU or build the same
@@ -62,6 +64,7 @@ Set up a dev machine's remotes, `forgejo` SSH host and branch prefix with
 | `.forgejo/workflows/push.yml` | every branch push | `verify jetson`: `--fast --target jetson`; `verify x86`: `--fast --target x86` |
 | `.forgejo/workflows/nightly.yml` | 03:00 America/New_York, `workflow_dispatch` | `verify jetson`: `--nightly --playback --target jetson`; `verify x86`: `--nightly --playback --target x86`; `report` on x86 when either fails |
 | `.forgejo/workflows/compare.yml` | `workflow_dispatch` with `pr` | `compare PR <n>` on the Jetson: lockstep clips at the PR's merge base and head, one PR comment, both documents to the metrics app |
+| `.forgejo/workflows/image.yml` | `workflow_call` | `image` on x86: `ci/build_image.sh`, whose image name goes to `verify x86` |
 | `.forgejo/workflows/verify.yml` | `workflow_call` | checkout, `ci/link_data.sh`, with `playback-data` (the Jetson on push and nightly, x86 nightly) `ci_clips check` and `ci/build_engines.sh`, then one `scripts/verify <args> --stream --group <name>` step per group, gated on `runs-on` and `--nightly` |
 
 - Checkout is plain `git fetch --depth=1` with `github.token`. `actions/checkout` drops the
@@ -90,6 +93,17 @@ Set up a dev machine's remotes, `forgejo` SSH host and branch prefix with
   is gated on it with `--runs 1`. Neither side's gate fails the run. The Jetson job passes the
   comment's text to a `comment` job on x86, which posts it with `forge issue comment`. Start it from
   Actions > compare > Run workflow.
+- `ci/build_image.sh` builds `auto-battlebot-ci:<key>` from `docker/ci.Dockerfile` in `ci`'s rootless
+  Docker. The key is the first 16 hex of a sha256 over the Dockerfile and the files it copies, so a
+  change gets its own image. The 3 newest stay (`CI_KEEP_IMAGES`).
+  - The container gets `~ci/ci-data`, `~ci/venvs`, all GPUs, and two volumes named after the ZED SDK
+    version, which keep its optimized depth models and camera calibrations. Nothing else in `~ci`
+    is in there. A new mount also has to be in `container.valid_volumes` in `~ci/runner/config.yml`;
+    the runner drops any other with only a warning in the log.
+  - The GPUs and the 8 GB of shared memory come from `container.options` in the same file. The runner
+    ignores them in a workflow's `options:` without saying so.
+  - An input without an image runs the job directly on the machine, which is how `verify.yml` serves
+    the Jetson.
 - `ci/link_data.sh` links `~ci/ci-data/{svo,models,third_party/foxglove}` and a venv into the
   checkout, sets `PYTHONPATH` to the checkout for the job's later steps (through `$GITHUB_ENV`),
   and runs `npm ci --prefix web` with a cache in `~ci/ci-data/npm`. `--data-only` links the venv of

@@ -1,0 +1,27 @@
+name: image
+on:
+  workflow_call:
+    outputs:
+      image:
+        value: ${{ jobs.image.outputs.image }}
+jobs:
+  image:
+    name: image
+    runs-on: x86
+    outputs:
+      image: ${{ steps.build.outputs.image }}
+    steps:
+      - name: checkout
+        env:
+          TOKEN: ${{ github.token }}
+          SERVER: ${{ github.server_url }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          git -c init.defaultBranch=main init -q .
+          git -c http.extraHeader="Authorization: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)" \
+            fetch -q --depth=1 "$SERVER/$REPO.git" "$SHA"
+          git checkout -q --detach FETCH_HEAD
+      - name: build
+        id: build
+        run: ci/build_image.sh
